@@ -281,6 +281,16 @@ void Weights::insert(std::string name, Tensor tensor) {
   }
 }
 
+void Weights::replace(std::string_view name, Tensor tensor) {
+  const auto it = tensors_.find(name);
+  if (it == tensors_.end()) {
+    throw std::runtime_error("Weights: cannot replace '" + std::string(name) +
+                             "': no tensor by that name (" + std::to_string(tensors_.size()) +
+                             " tensors loaded)");
+  }
+  it->second = std::move(tensor);
+}
+
 std::vector<std::string> Weights::names() const {
   std::vector<std::string> out;
   out.reserve(tensors_.size());
@@ -292,16 +302,11 @@ std::size_t Weights::size() const { return tensors_.size(); }
 
 std::size_t Weights::bytes() const {
   std::size_t total = 0;
-  for (const auto& [name, tensor] : tensors_) {
-    total += static_cast<std::size_t>(tensor.numel()) * dtype_size(tensor.dtype());
-  }
+  for (const auto& [name, tensor] : tensors_) total += tensor.nbytes();
   return total;
 }
 
 Tensor convert_to_f32(const Tensor& src) {
-  if (src.dtype() == DType::Q8_0) {
-    throw std::invalid_argument("convert_to_f32: Q8_0 is reserved and not implemented");
-  }
   if (src.is_empty()) return Tensor();
   if (src.dtype() == DType::F32) return src.copy_contiguous();
 
@@ -311,7 +316,16 @@ Tensor convert_to_f32(const Tensor& src) {
   const auto* raw = static_cast<const std::byte*>(in.data());
   float* dst = out.f32();
   const std::int64_t n = in.numel();
-  if (in.dtype() == DType::BF16) {
+  if (in.dtype() == DType::Q8_0) {
+    // q * d is exact in float: |q| <= 127 needs 7 significant bits and d 11.
+    const auto* blocks = in.data_as<BlockQ8_0>();
+    for (std::int64_t b = 0; b < n / kQ8_0Block; ++b) {
+      const float d = f16_to_f32(blocks[b].d);
+      for (std::int64_t j = 0; j < kQ8_0Block; ++j) {
+        dst[b * kQ8_0Block + j] = static_cast<float>(blocks[b].qs[j]) * d;
+      }
+    }
+  } else if (in.dtype() == DType::BF16) {
     for (std::int64_t i = 0; i < n; ++i) dst[i] = bf16_to_f32(load_u16(raw, i));
   } else {
     for (std::int64_t i = 0; i < n; ++i) dst[i] = f16_to_f32(load_u16(raw, i));

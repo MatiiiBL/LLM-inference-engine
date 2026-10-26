@@ -44,9 +44,11 @@ add_library(minillm_attention STATIC
   attention/kv_cache.cpp)
 target_link_libraries(minillm_attention PUBLIC minillm_ops)
 
-# --- loader: config.json + safetensors -> fp32 tensors (workflow 01) -------
+# --- loader: config.json + safetensors -> fp32 tensors, and the Q8_0
+#     quantizer (workflows 01, 15) ------------------------------------------
 add_library(minillm_loader STATIC
   loader/config.cpp
+  loader/quantize.cpp
   loader/safetensors.cpp)
 target_link_libraries(minillm_loader PUBLIC minillm_tensor PRIVATE nlohmann_json::nlohmann_json)
 

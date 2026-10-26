@@ -24,6 +24,15 @@ std::array<std::int64_t, kMaxDims> packed_strides(const Shape& shape) {
   return strides;
 }
 
+/// Bytes from the first element of a tensor to the one `elements` further
+/// on. For Q8_0 that is a whole number of blocks: every view keeps rows on
+/// block boundaries, so only multiples of kQ8_0Block are ever passed.
+std::size_t byte_offset(std::int64_t elements, DType dtype) {
+  return dtype == DType::Q8_0
+             ? static_cast<std::size_t>(elements / kQ8_0Block) * sizeof(BlockQ8_0)
+             : static_cast<std::size_t>(elements) * dtype_size(dtype);
+}
+
 /// Rejects any shape a `dtype` tensor cannot have, and returns its byte count.
 ///
 /// Besides the rank and the sign of each extent, every product a tensor of
@@ -33,6 +42,9 @@ std::array<std::int64_t, kMaxDims> packed_strides(const Shape& shape) {
 /// element count. A zero extent zeroes everything outside it, which is why
 /// {2^62, 0, 2^62} is a valid empty tensor while {0, 2^62, 2^62}, whose
 /// dimension 0 would need a stride of 2^124, is not.
+///
+/// A Q8_0 shape also needs a last dimension that is a whole number of blocks,
+/// so that every row starts on one.
 std::size_t check_shape(const Shape& shape, DType dtype) {
   if (shape.ndim() < 1 || shape.ndim() > kMaxDims) {
     throw std::invalid_argument("Tensor: rank must be 1.." + std::to_string(kMaxDims) + ", got " +
@@ -50,12 +62,26 @@ std::size_t check_shape(const Shape& shape, DType dtype) {
                                   " is too large: its strides or element count overflow int64");
     }
   }
-  const auto esize = static_cast<std::int64_t>(dtype_size(dtype));  // rejects Q8_0
+  if (dtype == DType::Q8_0) {
+    if (shape[shape.ndim() - 1] % kQ8_0Block != 0) {
+      throw std::invalid_argument("Tensor: q8_0" + shape.to_string() +
+                                  " needs a last dimension that is a multiple of " +
+                                  std::to_string(kQ8_0Block) + ", the block size");
+    }
+  }
   std::int64_t bytes = 0;
-  if (__builtin_mul_overflow(count, esize, &bytes)) {
+  const bool overflow =
+      dtype == DType::Q8_0
+          ? __builtin_mul_overflow(count / kQ8_0Block,
+                                   static_cast<std::int64_t>(sizeof(BlockQ8_0)), &bytes)
+          : __builtin_mul_overflow(count, static_cast<std::int64_t>(dtype_size(dtype)), &bytes);
+  if (overflow) {
+    const std::string per = dtype == DType::Q8_0
+                                ? " elements in 34-byte blocks of 32"
+                                : " elements of " + std::to_string(dtype_size(dtype)) + " bytes";
     throw std::invalid_argument("Tensor: " + std::string(dtype_name(dtype)) + shape.to_string() +
-                                " is too large: " + std::to_string(count) + " elements of " +
-                                std::to_string(esize) + " bytes overflow int64");
+                                " is too large: " + std::to_string(count) + per +
+                                " overflow int64");
   }
   return static_cast<std::size_t>(bytes);
 }
@@ -72,7 +98,35 @@ std::size_t dtype_size(DType dt) {
     case DType::Q8_0:
       break;
   }
-  throw std::invalid_argument("dtype_size: Q8_0 is reserved and not implemented");
+  throw std::invalid_argument(
+      "dtype_size: q8_0 has no per-element size (32 elements share a 34-byte block); use "
+      "dtype_nbytes");
+}
+
+std::size_t dtype_nbytes(DType dt, std::int64_t numel) {
+  if (numel < 0) {
+    throw std::invalid_argument("dtype_nbytes: negative element count " + std::to_string(numel));
+  }
+  if (dt == DType::Q8_0) {
+    if (numel % kQ8_0Block != 0) {
+      throw std::invalid_argument("dtype_nbytes: " + std::to_string(numel) +
+                                  " q8_0 elements are not a whole number of " +
+                                  std::to_string(kQ8_0Block) + "-element blocks");
+    }
+    std::int64_t bytes = 0;
+    if (__builtin_mul_overflow(numel / kQ8_0Block, static_cast<std::int64_t>(sizeof(BlockQ8_0)),
+                               &bytes)) {
+      throw std::invalid_argument("dtype_nbytes: " + std::to_string(numel) +
+                                  " q8_0 elements overflow int64 bytes");
+    }
+    return static_cast<std::size_t>(bytes);
+  }
+  std::int64_t bytes = 0;
+  if (__builtin_mul_overflow(numel, static_cast<std::int64_t>(dtype_size(dt)), &bytes)) {
+    throw std::invalid_argument("dtype_nbytes: " + std::to_string(numel) + " " +
+                                dtype_name(dt) + " elements overflow int64 bytes");
+  }
+  return static_cast<std::size_t>(bytes);
 }
 
 const char* dtype_name(DType dt) {
@@ -196,8 +250,7 @@ Tensor Tensor::empty(const Shape& shape, DType dtype) {
 Tensor Tensor::zeros(const Shape& shape, DType dtype) {
   Tensor t = empty(shape, dtype);
   // empty() has checked that this product fits.
-  const std::size_t bytes = static_cast<std::size_t>(shape.numel()) * dtype_size(dtype);
-  std::memset(t.data_, 0, bytes);
+  std::memset(t.data_, 0, t.nbytes());
   return t;
 }
 
@@ -205,6 +258,11 @@ Tensor Tensor::wrap(void* data, const Shape& shape, DType dtype) {
   check_shape(shape, dtype);
   if (data == nullptr && shape.numel() != 0) {
     throw std::invalid_argument("Tensor::wrap: null data for non-empty shape " + shape.to_string());
+  }
+  // BlockQ8_0 holds a uint16_t, so kernels read blocks through 2-byte loads.
+  if (dtype == DType::Q8_0 && reinterpret_cast<std::uintptr_t>(data) % alignof(BlockQ8_0) != 0) {
+    throw std::invalid_argument("Tensor::wrap: q8_0 data must be " +
+                                std::to_string(alignof(BlockQ8_0)) + "-byte aligned");
   }
   Tensor t;
   t.data_ = data;
@@ -221,6 +279,8 @@ std::int64_t Tensor::stride(int i) const {
   }
   return strides_[static_cast<std::size_t>(i)];
 }
+
+std::size_t Tensor::nbytes() const { return dtype_nbytes(dtype_, numel()); }
 
 bool Tensor::is_contiguous() const {
   const std::array<std::int64_t, kMaxDims> packed = packed_strides(shape_);
@@ -275,6 +335,10 @@ Tensor Tensor::slice(int dim, std::int64_t start, std::int64_t count) const {
                             std::to_string(start) + " out of range for dimension " +
                             std::to_string(dim) + " of " + to_string());
   }
+  if (dtype_ == DType::Q8_0 && dim == shape_.ndim() - 1) {
+    throw std::invalid_argument("Tensor::slice: cannot slice the last dimension of " + to_string() +
+                                ": q8_0 elements are stored in blocks along it");
+  }
   Tensor t = *this;
   t.shape_[dim] = count;
   // An empty tensor addresses nothing, and its strides can step far past the
@@ -282,8 +346,7 @@ Tensor Tensor::slice(int dim, std::int64_t start, std::int64_t count) const {
   // pointer.
   if (numel() != 0) {
     t.data_ = static_cast<std::byte*>(data_) +
-              static_cast<std::size_t>(start * strides_[static_cast<std::size_t>(dim)]) *
-                  dtype_size(dtype_);
+              byte_offset(start * strides_[static_cast<std::size_t>(dim)], dtype_);
   }
   return t;
 }
@@ -301,8 +364,7 @@ Tensor Tensor::row(std::int64_t index) const {
 
   Tensor t;
   t.storage_ = storage_;
-  t.data_ = static_cast<std::byte*>(data_) +
-            static_cast<std::size_t>(index * strides_[0]) * dtype_size(dtype_);
+  t.data_ = static_cast<std::byte*>(data_) + byte_offset(index * strides_[0], dtype_);
   t.shape_ = Shape(dims, shape_.ndim() - 1);
   for (int i = 1; i < shape_.ndim(); ++i) {
     t.strides_[static_cast<std::size_t>(i - 1)] = strides_[static_cast<std::size_t>(i)];
@@ -317,9 +379,31 @@ Tensor Tensor::row(std::int64_t index) const {
 Tensor Tensor::copy_contiguous() const {
   if (is_empty()) return Tensor();
   Tensor out = empty(shape_, dtype_);
-  const std::size_t esz = dtype_size(dtype_);
   const auto* src = static_cast<const std::byte*>(data_);
   auto* dst = static_cast<std::byte*>(out.data_);
+
+  if (dtype_ == DType::Q8_0) {
+    // A block is the smallest unit there is, so copy whole rows of blocks.
+    // No view slices the last dimension, so its stride is always 1 and each
+    // row is one run of bytes.
+    const int last = shape_.ndim() - 1;
+    const std::int64_t rows = numel() == 0 ? 0 : numel() / shape_[last];
+    const std::size_t row_bytes = byte_offset(shape_[last], dtype_);
+    std::int64_t index[kMaxDims] = {};
+    for (std::int64_t r = 0; r < rows; ++r) {
+      const std::int64_t off = offset(index[0], index[1], index[2], index[3]);
+      std::memcpy(dst + static_cast<std::size_t>(r) * row_bytes, src + byte_offset(off, dtype_),
+                  row_bytes);
+      // Advance the index over every dimension but the last, odometer style.
+      for (int d = last - 1; d >= 0; --d) {
+        if (++index[d] < shape_[d]) break;
+        index[d] = 0;
+      }
+    }
+    return out;
+  }
+
+  const std::size_t esz = dtype_size(dtype_);
 
   // Walk the logical index space; rank is at most 4, so four nested loops
   // cover every case. Missing dimensions have extent 1.
