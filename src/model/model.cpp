@@ -5,7 +5,9 @@
 // its own arguments and then runs straight through.
 //
 // Memory: the weights are held by handle (Tensor copies share storage, so
-// nothing is copied, including the tied LM head). The KV cache and one Arena
+// nothing is copied, including the tied LM head). Each matmul weight and the
+// embedding may be F32 or Q8_0; ops::matmul and ops::embedding dispatch on
+// the dtype, so the forward pass is the same code for both. The KV cache and one Arena
 // are allocated in the constructor, both sized for max_seq_len; forward()
 // rewinds the arena and carves its buffers from it (src/model/scratch.h), so
 // a pass never touches the heap.
@@ -66,14 +68,15 @@ class TensorBinder {
  public:
   explicit TensorBinder(const Weights& weights) : weights_(weights) {}
 
-  /// The tensor `name`, which must exist with exactly `shape`.
-  const Tensor& require(const std::string& name, const Shape& shape) {
+  /// The tensor `name`, which must exist with exactly `shape`, as F32 or, if
+  /// `q8_0_ok`, as Q8_0.
+  const Tensor& require(const std::string& name, const Shape& shape, bool q8_0_ok = false) {
     const Tensor* t = weights_.find(name);
     if (t == nullptr) {
-      fail("missing tensor '" + name + "': expected f32" + shape.to_string() +
+      fail("missing tensor '" + name + "': expected " + expected(shape, q8_0_ok) +
            ", the checkpoint has none");
     }
-    check(name, *t, shape);
+    check(name, *t, shape, q8_0_ok);
     used_.insert(name);
     return *t;
   }
@@ -92,12 +95,20 @@ class TensorBinder {
 
   void mark_used(const std::string& name) { used_.insert(name); }
 
-  static void check(const std::string& name, const Tensor& t, const Shape& shape) {
-    if (t.dtype() != DType::F32 || t.shape() != shape) {
+  static void check(const std::string& name, const Tensor& t, const Shape& shape,
+                    bool q8_0_ok = false) {
+    const bool dtype_ok = t.dtype() == DType::F32 || (q8_0_ok && t.dtype() == DType::Q8_0);
+    if (!dtype_ok || t.shape() != shape) {
       fail("tensor '" + name + "' is " + dtype_name(t.dtype()) + t.shape().to_string() +
-           ", expected f32" + shape.to_string());
+           ", expected " + expected(shape, q8_0_ok));
     }
     if (!t.is_contiguous()) fail("tensor '" + name + "' is not contiguous: " + t.to_string());
+  }
+
+  /// "f32[576, 576]", or "f32[576, 576] or q8_0[576, 576]".
+  static std::string expected(const Shape& shape, bool q8_0_ok) {
+    const std::string f32 = "f32" + shape.to_string();
+    return q8_0_ok ? f32 + " or q8_0" + shape.to_string() : f32;
   }
 
  private:
@@ -119,6 +130,41 @@ struct LayerWeights {
 };
 
 }  // namespace
+
+void quantize_weights_q8_0(Weights& weights, const ModelConfig& cfg) {
+  cfg.validate();
+  std::vector<std::string> names{"model.embed_tokens.weight"};
+  for (std::int64_t i = 0; i < cfg.num_hidden_layers; ++i) {
+    const std::string p = "model.layers." + std::to_string(i) + ".";
+    for (const char* proj : {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
+                             "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj",
+                             "mlp.down_proj"}) {
+      names.push_back(p + proj + ".weight");
+    }
+  }
+  if (weights.has("lm_head.weight")) names.emplace_back("lm_head.weight");
+
+  for (const std::string& name : names) {
+    const Tensor* t = weights.find(name);
+    if (t == nullptr) {
+      fail("quantize_weights_q8_0: missing tensor '" + name + "'");
+    }
+    if (t->dtype() != DType::F32) {
+      fail("quantize_weights_q8_0: tensor '" + name + "' is " + t->to_string() +
+           ", expected f32");
+    }
+    Tensor q;
+    try {
+      q = quantize_q8_0(*t);
+    } catch (const std::invalid_argument& e) {
+      throw std::invalid_argument("Model: quantize_weights_q8_0: tensor '" + name + "': " +
+                                  e.what());
+    }
+    // Drops the F32 tensor now, so quantizing never holds more than one
+    // tensor's worth of extra memory.
+    weights.replace(name, std::move(q));
+  }
+}
 
 struct Model::Impl {
   Impl(ModelConfig cfg, std::int64_t max_seq_len)
@@ -146,21 +192,25 @@ Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len) {
   // a bad checkpoint fails before claiming any more memory.
   const std::int64_t hidden = cfg.hidden_size;
   const std::int64_t inter = cfg.intermediate_size;
+  // Matmul weights and the embedding may be Q8_0 (quantize_weights_q8_0);
+  // the norm weights are always F32.
+  constexpr bool kQ8_0Ok = true;
   TensorBinder bind(weights);
-  Tensor embed_tokens = bind.require("model.embed_tokens.weight", Shape{cfg.vocab_size, hidden});
+  Tensor embed_tokens =
+      bind.require("model.embed_tokens.weight", Shape{cfg.vocab_size, hidden}, kQ8_0Ok);
   std::vector<LayerWeights> layers(static_cast<std::size_t>(cfg.num_hidden_layers));
   for (std::int64_t i = 0; i < cfg.num_hidden_layers; ++i) {
     const std::string p = "model.layers." + std::to_string(i) + ".";
     LayerWeights& lw = layers[static_cast<std::size_t>(i)];
     lw.input_norm = bind.require(p + "input_layernorm.weight", Shape{hidden});
-    lw.q_proj = bind.require(p + "self_attn.q_proj.weight", Shape{cfg.q_dim(), hidden});
-    lw.k_proj = bind.require(p + "self_attn.k_proj.weight", Shape{cfg.kv_dim(), hidden});
-    lw.v_proj = bind.require(p + "self_attn.v_proj.weight", Shape{cfg.kv_dim(), hidden});
-    lw.o_proj = bind.require(p + "self_attn.o_proj.weight", Shape{hidden, cfg.q_dim()});
+    lw.q_proj = bind.require(p + "self_attn.q_proj.weight", Shape{cfg.q_dim(), hidden}, kQ8_0Ok);
+    lw.k_proj = bind.require(p + "self_attn.k_proj.weight", Shape{cfg.kv_dim(), hidden}, kQ8_0Ok);
+    lw.v_proj = bind.require(p + "self_attn.v_proj.weight", Shape{cfg.kv_dim(), hidden}, kQ8_0Ok);
+    lw.o_proj = bind.require(p + "self_attn.o_proj.weight", Shape{hidden, cfg.q_dim()}, kQ8_0Ok);
     lw.post_norm = bind.require(p + "post_attention_layernorm.weight", Shape{hidden});
-    lw.gate_proj = bind.require(p + "mlp.gate_proj.weight", Shape{inter, hidden});
-    lw.up_proj = bind.require(p + "mlp.up_proj.weight", Shape{inter, hidden});
-    lw.down_proj = bind.require(p + "mlp.down_proj.weight", Shape{hidden, inter});
+    lw.gate_proj = bind.require(p + "mlp.gate_proj.weight", Shape{inter, hidden}, kQ8_0Ok);
+    lw.up_proj = bind.require(p + "mlp.up_proj.weight", Shape{inter, hidden}, kQ8_0Ok);
+    lw.down_proj = bind.require(p + "mlp.down_proj.weight", Shape{hidden, inter}, kQ8_0Ok);
   }
   Tensor final_norm = bind.require("model.norm.weight", Shape{hidden});
 
@@ -170,18 +220,20 @@ Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len) {
   // accept it only if it is bit for bit embed_tokens, because anything else
   // means the config and the checkpoint disagree about the model, and picking
   // either one silently computes plausible but wrong logits. An accepted copy
-  // is dropped with the rest of `weights` when the constructor returns.
+  // is dropped with the rest of `weights` when the constructor returns. The
+  // quantizer is deterministic, so a quantized copy is still bit for bit the
+  // quantized embed_tokens, and comparing dtypes and bytes covers both.
   Tensor lm_head;
   const std::string lm_head_name = "lm_head.weight";
   if (!cfg.tie_word_embeddings) {
-    lm_head = bind.require(lm_head_name, Shape{cfg.vocab_size, hidden});
+    lm_head = bind.require(lm_head_name, Shape{cfg.vocab_size, hidden}, kQ8_0Ok);
   } else {
     lm_head = embed_tokens;
     if (const Tensor* extra = weights.find(lm_head_name)) {
-      TensorBinder::check(lm_head_name, *extra, embed_tokens.shape());
-      const auto bytes = static_cast<std::size_t>(embed_tokens.numel()) * sizeof(float);
-      if (extra->data() != embed_tokens.data() &&
-          std::memcmp(extra->data(), embed_tokens.data(), bytes) != 0) {
+      TensorBinder::check(lm_head_name, *extra, embed_tokens.shape(), kQ8_0Ok);
+      if (extra->dtype() != embed_tokens.dtype() ||
+          (extra->data() != embed_tokens.data() &&
+           std::memcmp(extra->data(), embed_tokens.data(), embed_tokens.nbytes()) != 0)) {
         fail("tie_word_embeddings is true, but the checkpoint's lm_head.weight differs from "
              "model.embed_tokens.weight; the config and the checkpoint disagree");
       }
@@ -207,12 +259,18 @@ Model::~Model() = default;
 Model::Model(Model&&) noexcept = default;
 Model& Model::operator=(Model&&) noexcept = default;
 
-Model Model::from_dir(const std::filesystem::path& model_dir, std::int64_t max_seq_len) {
+Model Model::from_dir(const std::filesystem::path& model_dir, std::int64_t max_seq_len,
+                      DType weight_dtype) {
+  if (weight_dtype != DType::F32 && weight_dtype != DType::Q8_0) {
+    bad_argument(std::string("from_dir: weight_dtype must be f32 or q8_0, got ") +
+                 dtype_name(weight_dtype));
+  }
   ModelConfig cfg = ModelConfig::from_json_file(model_dir / "config.json");
   check_config(cfg);
   // A bad argument should not wait on reading the weights.
   checked_max_seq_len(cfg, max_seq_len);
   Weights weights = load_checkpoint(model_dir);
+  if (weight_dtype == DType::Q8_0) quantize_weights_q8_0(weights, cfg);
   return Model(std::move(cfg), std::move(weights), max_seq_len);
 }
 
