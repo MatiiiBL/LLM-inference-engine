@@ -1373,3 +1373,256 @@ TEST_CASE("SmolLM2-135M weight samples match torch: shape, first 16 values, fp32
                     tol::kReduction, name + " sum_f32");
   }
 }
+
+// ===========================================================================
+// Q8_0: quantize_q8_0, convert_to_f32, Weights::replace
+// ===========================================================================
+
+namespace {
+
+/// The quantizer as loader.h states it, written out again independently of
+/// src/loader/quantize.cpp: quantize_q8_0 must produce exactly these bytes.
+BlockQ8_0 spec_block(const float* x) {
+  float amax = 0.0f;
+  for (int j = 0; j < 32; ++j) amax = std::fabs(x[j]) > amax ? std::fabs(x[j]) : amax;
+  BlockQ8_0 b{};
+  b.d = f32_to_f16(amax / 127.0f);
+  const float d = f16_to_f32(b.d);
+  const float id = d >= std::numeric_limits<float>::min() ? 1.0f / d : 0.0f;
+  for (int j = 0; j < 32; ++j) {
+    float q = std::round(x[j] * id);
+    q = q > 127.0f ? 127.0f : q < -127.0f ? -127.0f : q;
+    b.qs[j] = static_cast<std::int8_t>(q);
+  }
+  return b;
+}
+
+Tensor f32_tensor(const Shape& shape, const std::vector<float>& values) {
+  Tensor t = Tensor::empty(shape);
+  REQUIRE(static_cast<std::int64_t>(values.size()) == t.numel());
+  std::copy(values.begin(), values.end(), t.f32());
+  return t;
+}
+
+const BlockQ8_0& block_at(const Tensor& q, std::int64_t b) { return q.data_as<BlockQ8_0>()[b]; }
+
+/// N(0, sigma) values with one heavy outlier per block, so blocks differ in
+/// scale and in which element sets it. sigma is 10^u, u uniform in
+/// [lo_exp, 1]: from -6, some scales are f16 subnormals or round to zero.
+std::vector<float> random_weights(std::size_t n, std::uint32_t seed, float lo_exp = -6.0f) {
+  std::mt19937 rng(seed);
+  std::normal_distribution<float> normal(0.0f, 1.0f);
+  std::uniform_real_distribution<float> scale(lo_exp, 1.0f);
+  std::vector<float> v(n);
+  for (std::size_t i = 0; i < n; i += 32) {
+    const float sigma = std::pow(10.0f, scale(rng));
+    for (std::size_t j = i; j < i + 32 && j < n; ++j) v[j] = normal(rng) * sigma;
+    v[i + rng() % 32] *= 8.0f;
+  }
+  return v;
+}
+
+}  // namespace
+
+TEST_CASE("quantize_q8_0: a known block, with ties rounded away from zero") {
+  // max |x| = 63.5 makes d = 63.5 / 127 = 0.5 exactly, so q = round(2x):
+  // every x on a multiple of 0.25 is a tie or exact, and torch.round's ties
+  // to even would get 0.25, -0.25, 1.25 and -1.25 wrong.
+  std::vector<float> x(32, 0.0f);
+  const float values[] = {-63.5f, 0.25f, -0.25f, 0.75f, -0.75f, 1.25f, -1.25f, 0.2f,
+                          63.5f,  10.0f, -0.3f,  0.0f,  -0.0f,  31.0f, 0.24f,  -63.25f};
+  std::copy(std::begin(values), std::end(values), x.begin());
+  const std::int8_t expected[] = {-127, 1, -1, 2, -2, 3, -3, 0, 127, 20, -1, 0, 0, 62, 0, -127};
+
+  const Tensor q = quantize_q8_0(f32_tensor({1, 32}, x));
+  REQUIRE(q.dtype() == DType::Q8_0);
+  CHECK(q.shape() == Shape{1, 32});
+  CHECK(q.owns_data());
+  CHECK(block_at(q, 0).d == 0x3800u);  // 0.5
+  for (int j = 0; j < 16; ++j) {
+    CAPTURE(j);
+    CHECK(block_at(q, 0).qs[j] == expected[j]);
+  }
+  for (int j = 16; j < 32; ++j) CHECK(block_at(q, 0).qs[j] == 0);
+
+  // convert_to_f32 gives q * d back, exactly.
+  const Tensor back = convert_to_f32(q);
+  REQUIRE(back.dtype() == DType::F32);
+  CHECK(back.shape() == q.shape());
+  for (int j = 0; j < 16; ++j) CHECK(back.f32()[j] == static_cast<float>(expected[j]) * 0.5f);
+}
+
+TEST_CASE("quantize_q8_0 is the stated quantizer, byte for byte, on random blocks") {
+  const std::vector<float> x = random_weights(64 * 1024, 7);
+  const Tensor q = quantize_q8_0(f32_tensor({64, 1024}, x));
+  REQUIRE(q.nbytes() == x.size() / 32 * sizeof(BlockQ8_0));
+  std::int64_t wrong = 0;
+  for (std::size_t b = 0; b < x.size() / 32; ++b) {
+    const BlockQ8_0 want = spec_block(x.data() + b * 32);
+    if (std::memcmp(&want, &block_at(q, static_cast<std::int64_t>(b)), sizeof(BlockQ8_0)) != 0) {
+      ++wrong;
+    }
+  }
+  CHECK(wrong == 0);
+  // Deterministic: the same input, the same bytes.
+  const Tensor again = quantize_q8_0(f32_tensor({64, 1024}, x));
+  CHECK(std::memcmp(again.data(), q.data(), q.nbytes()) == 0);
+}
+
+TEST_CASE("quantize_q8_0 round-trips every element to within half a step") {
+  // The scale is rounded to f16 before quantizing against it, so the bound
+  // is the STORED d / 2, plus the rounding of x * (1 / d) itself. It holds
+  // wherever d is a normal f16; below that the clamp can bite (see the
+  // subnormal-scale case).
+  const std::vector<float> x = random_weights(32 * 4096, 11, -2.0f);
+  const Tensor q = quantize_q8_0(f32_tensor({4096, 32}, x));
+  const Tensor back = convert_to_f32(q);
+  double worst = 0.0;
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    const float d = f16_to_f32(block_at(q, static_cast<std::int64_t>(i / 32)).d);
+    REQUIRE(d >= 0x1p-14f);
+    worst = std::max(worst, std::fabs(static_cast<double>(x[i]) - back.f32()[i]) / d);
+  }
+  MESSAGE("max |x - q*d| / d = " << worst);
+  CHECK(worst <= 0.5 + std::ldexp(1.0, -15));
+}
+
+TEST_CASE("quantize_q8_0: zero, tiny and subnormal-scale blocks") {
+  std::vector<float> x(4 * 32, 0.0f);
+  // Block 1: max |x| / 127 is below half the smallest f16 subnormal, so d
+  // rounds to 0 and the block is all zeros although x is not.
+  for (int j = 0; j < 32; ++j) x[32 + j] = (j % 2 ? 1e-6f : -1e-6f);
+  // Block 2: max |x| / 127 = 1.4 * 2^-24 rounds DOWN to the subnormal 2^-24,
+  // so the largest element quantizes to round(1.4 * 127) = 178 and must be
+  // clamped to 127; the rest round normally.
+  x[64] = 127.0f * 1.4f * 0x1p-24f;
+  x[65] = -x[64];
+  x[66] = 3.0f * 0x1p-24f;
+  // Block 3: d = 2^-24 exactly, the smallest scale there is.
+  x[96] = 127.0f * 0x1p-24f;
+
+  const Tensor q = quantize_q8_0(f32_tensor({4, 32}, x));
+  for (int b : {0, 1}) {
+    CAPTURE(b);
+    CHECK(block_at(q, b).d == 0);
+    for (int j = 0; j < 32; ++j) CHECK(block_at(q, b).qs[j] == 0);
+  }
+  CHECK(block_at(q, 2).d == 0x0001u);
+  CHECK(block_at(q, 2).qs[0] == 127);
+  CHECK(block_at(q, 2).qs[1] == -127);
+  CHECK(block_at(q, 2).qs[2] == 3);
+  CHECK(block_at(q, 3).d == 0x0001u);
+  CHECK(block_at(q, 3).qs[0] == 127);
+}
+
+TEST_CASE("quantize_q8_0 rejects what it cannot represent, naming the block") {
+  std::vector<float> x(3 * 32, 1.0f);
+  const auto with = [&](std::size_t i, float v) {
+    std::vector<float> y = x;
+    y[i] = v;
+    return f32_tensor({3, 32}, y);
+  };
+  CHECK_THROWS_WITH_AS(quantize_q8_0(with(40, std::numeric_limits<float>::quiet_NaN())),
+                       doctest::Contains("block 1 (elements 32..63)"), std::invalid_argument);
+  CHECK_THROWS_WITH_AS(quantize_q8_0(with(95, -std::numeric_limits<float>::infinity())),
+                       doctest::Contains("non-finite"), std::invalid_argument);
+  // max |x| / 127 = 65520 is the f16 midpoint above 65504, and ties to even
+  // round it to inf. Just below, it rounds to 65504 and is fine.
+  CHECK_THROWS_WITH_AS(quantize_q8_0(with(0, 65520.0f * 127.0f)),
+                       doctest::Contains("overflows f16"), std::invalid_argument);
+  CHECK_NOTHROW(quantize_q8_0(with(0, 8321039.0f)));
+
+  CHECK_THROWS_WITH_AS(quantize_q8_0(Tensor::zeros({2, 48})), doctest::Contains("multiple of 32"),
+                       std::invalid_argument);
+  CHECK_THROWS_WITH_AS(quantize_q8_0(Tensor::zeros({2, 32}, DType::BF16)),
+                       doctest::Contains("must be f32"), std::invalid_argument);
+  CHECK_THROWS_AS(quantize_q8_0(Tensor::zeros({32}, DType::Q8_0)), std::invalid_argument);
+  CHECK(quantize_q8_0(Tensor()).is_empty());
+  const Tensor none = quantize_q8_0(Tensor::zeros({0, 64}));
+  CHECK(none.dtype() == DType::Q8_0);
+  CHECK(none.shape() == Shape{0, 64});
+}
+
+TEST_CASE("quantize_q8_0 and convert_to_f32 take strided input") {
+  // A column slice is not contiguous; it quantizes as its contiguous copy
+  // does.
+  const std::vector<float> x = random_weights(3 * 128, 13);
+  const Tensor full = f32_tensor({3, 128}, x);
+  const Tensor cols = full.slice(1, 32, 64);
+  REQUIRE_FALSE(cols.is_contiguous());
+  const Tensor q = quantize_q8_0(cols);
+  const Tensor expected = quantize_q8_0(cols.copy_contiguous());
+  CHECK(q.shape() == Shape{3, 64});
+  CHECK(std::memcmp(q.data(), expected.data(), q.nbytes()) == 0);
+
+  // A strided Q8_0 view dequantizes to the matching rows.
+  const Tensor q3 = quantize_q8_0(f32_tensor({3, 128}, x)).reshape({3, 2, 64});
+  const Tensor view = q3.slice(1, 1, 1);
+  REQUIRE_FALSE(view.is_contiguous());
+  const Tensor back = convert_to_f32(view);
+  CHECK(back.shape() == Shape{3, 1, 64});
+  const Tensor all = convert_to_f32(q3);
+  for (int r = 0; r < 3; ++r) {
+    CHECK(std::memcmp(back.f32() + r * 64, all.f32() + r * 128 + 64, 64 * sizeof(float)) == 0);
+  }
+}
+
+TEST_CASE("Weights::replace swaps a tensor in place and counts Q8_0 bytes") {
+  Weights w;
+  w.insert("a", Tensor::zeros({2, 64}));
+  w.insert("b", Tensor::zeros({3}));
+  CHECK(w.bytes() == (128 + 3) * sizeof(float));
+
+  w.replace("a", quantize_q8_0(w.get("a")));
+  CHECK(w.get("a").dtype() == DType::Q8_0);
+  CHECK(w.get("a").shape() == Shape{2, 64});
+  CHECK(w.size() == 2);
+  CHECK(w.bytes() == 4 * 34 + 3 * sizeof(float));
+
+  CHECK_THROWS_WITH_AS(w.replace("c", Tensor::zeros({1})), doctest::Contains("'c'"),
+                       std::runtime_error);
+  CHECK(w.size() == 2);
+}
+
+TEST_CASE("SmolLM2-135M: every matmul weight quantizes within the round-trip bound") {
+  // The real weights, all 4.2 million blocks of them: no block comes out all
+  // zeros, the error is at most d / 2 (so the clamp never bit), and the
+  // relative Frobenius error is 5.7e-3 (5.55e-3 over the projections alone,
+  // as the design spike measured).
+  if (skip_without_model({"model.safetensors"})) return;
+  const Weights& w = smollm2_weights();
+  std::int64_t blocks = 0;
+  std::int64_t zero_blocks = 0;
+  double worst = 0.0;
+  double err2 = 0.0;
+  double norm2 = 0.0;
+  for (const std::string& name : w.names()) {
+    if (name.ends_with("norm.weight")) continue;
+    const Tensor& x = w.get(name);
+    const Tensor q = quantize_q8_0(x);
+    const Tensor back = convert_to_f32(q);
+    const float* px = x.f32();
+    const float* pb = back.f32();
+    for (std::int64_t b = 0; b < x.numel() / 32; ++b) {
+      const float d = f16_to_f32(block_at(q, b).d);
+      ++blocks;
+      if (d == 0.0f) {
+        ++zero_blocks;
+        continue;
+      }
+      for (std::int64_t i = b * 32; i < b * 32 + 32; ++i) {
+        const double e = static_cast<double>(px[i]) - pb[i];
+        worst = std::max(worst, std::fabs(e) / d);
+        err2 += e * e;
+        norm2 += static_cast<double>(px[i]) * px[i];
+      }
+    }
+  }
+  const double rel = std::sqrt(err2 / norm2);
+  MESSAGE(blocks << " blocks; max |x - q*d| / d = " << worst << "; relative Frobenius error "
+                 << rel);
+  CHECK(blocks == 4202496);
+  CHECK(zero_blocks == 0);
+  CHECK(worst <= 0.5 + std::ldexp(1.0, -15));
+  CHECK(rel < 6e-3);
+}
