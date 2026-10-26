@@ -53,13 +53,16 @@ minillm_add_test(tokenizer
   SOURCES tokenizer/test_tokenizer.cpp
   LIBS minillm_tokenizer)
 
+# The loader is for quantize_q8_0 and convert_to_f32 (the Q8_0 embedding).
 minillm_add_test(norm
   SOURCES norm/test_norm.cpp
-  LIBS minillm_ops)
+  LIBS minillm_ops minillm_loader)
 
+# The loader is for quantize_q8_0 and convert_to_f32, which build and check
+# the Q8_0 weights.
 minillm_add_test(matmul
   SOURCES matmul/test_matmul.cpp
-  LIBS minillm_ops)
+  LIBS minillm_ops minillm_loader)
 
 minillm_add_test(rope
   SOURCES rope/test_rope.cpp

@@ -19,6 +19,7 @@
 #include "common/oracle.h"
 #include "common/random.h"
 #include "common/thread_invariant.h"
+#include "minillm/loader.h"
 #include "minillm/ops.h"
 
 using namespace minillm;
@@ -536,4 +537,45 @@ TEST_CASE("ops:: kernels accept zero-size inputs") {
   ops::silu_mul(no_rows, no_rows, no_rows_out);
   Tensor no_cols = Tensor::zeros({0});
   ops::softmax(no_cols);
+}
+
+TEST_CASE("ops::embedding with a Q8_0 table is ref's lookup, bit for bit") {
+  // Each element is q * d, the same single multiply in both namespaces, so
+  // the rows must be exactly convert_to_f32(table)'s.
+  Tensor values = random_tensor({kVocab, kHidden}, 31);
+  for (std::int64_t i = 0; i < values.numel(); ++i) values.f32()[i] *= 0.05f;
+  const Tensor table = quantize_q8_0(values);
+  const Tensor dequantized = convert_to_f32(table);
+  const std::vector<std::int32_t> ids = {0, 1, 5, 49151, 5, 1234, 0, 40000};
+  const auto n = static_cast<std::int64_t>(ids.size());
+
+  Tensor expected = Tensor::zeros({n, kHidden});
+  Tensor from_ref = Tensor::zeros({n, kHidden});
+  Tensor actual = Tensor::zeros({n, kHidden});
+  ops::embedding(dequantized, ids, expected);
+  ref::embedding(table, ids, from_ref);
+  ops::embedding(table, ids, actual);
+  assert_identical(from_ref, expected, "ref::embedding q8_0 vs the dequantized table");
+  assert_identical(actual, expected, "ops::embedding q8_0 vs the dequantized table");
+}
+
+TEST_CASE("ops::embedding with a Q8_0 table rejects bad ids and shapes") {
+  const Tensor table = quantize_q8_0(random_tensor({4, 64}, 32));
+  Tensor one = Tensor::zeros({1, 64});
+  for (auto* fn : {&ops::embedding, &ref::embedding}) {
+    CHECK_THROWS_AS(fn(table, std::vector<std::int32_t>{4}, one), std::out_of_range);
+    CHECK_THROWS_AS(fn(table, std::vector<std::int32_t>{-1}, one), std::out_of_range);
+    Tensor narrow = Tensor::zeros({1, 32});
+    CHECK_THROWS_AS(fn(table, std::vector<std::int32_t>{0}, narrow), std::invalid_argument);
+    Tensor out_q = Tensor::zeros({1, 64}, DType::Q8_0);
+    CHECK_THROWS_AS(fn(table, std::vector<std::int32_t>{0}, out_q), std::invalid_argument);
+    CHECK_THROWS_AS(fn(table.row(0), std::vector<std::int32_t>{0}, one), std::invalid_argument);
+    CHECK_THROWS_AS(fn(table.reshape({2, 2, 64}), std::vector<std::int32_t>{0}, one),
+                    std::invalid_argument);
+  }
+  // A rejected id leaves out untouched in ops::, as for F32.
+  Tensor two = Tensor::zeros({2, 64});
+  std::fill_n(two.f32(), 128, 7.0f);
+  CHECK_THROWS_AS(ops::embedding(table, std::vector<std::int32_t>{0, 9}, two), std::out_of_range);
+  CHECK(two.f32()[0] == 7.0f);
 }
