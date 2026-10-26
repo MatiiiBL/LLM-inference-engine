@@ -7,10 +7,17 @@
 // refuses to run from a sanitizer or unoptimized build):
 //   * every op in ops.h at the model's real shapes, ops:: against ref::, so
 //     the speedup of each optimization is visible and attributable
-//   * prefill and decode tokens/s for the whole model
-//   * peak resident memory
+//   * ops::matmul on Q8_0 weights against the same weights in F32
+//   * prefill and decode tokens/s for the whole model, F32 and Q8_0
+//   * peak resident memory, and the bytes each weight format keeps resident
 // each at one or more kernel thread counts (--threads), so the scaling of the
 // threaded kernels is measured the same way as their speedup over ref::.
+//
+// It also runs the Q8_0 quality gate (docs/proposals/14-q8_0.md, section
+// 5.3, layer 4): the KL divergence of the Q8_0 model's next-token
+// distribution from the F32 model's, teacher-forced over bench/quality/
+// ids.txt. That is a property of the weight format, not a timing, and a run
+// whose KL exceeds a set's threshold exits 1.
 //
 // Each measurement prints a row of a human-readable table as it finishes, and
 // the run ends with one machine-readable line per measurement:
@@ -20,7 +27,8 @@
 // The README section "Reading the benchmark output" explains both.
 //
 // Exit status: 0 when everything requested was measured or skipped as not
-// implemented yet, 1 on any error, 2 when the model directory is missing.
+// implemented yet, 1 on any error or a failed quality gate, 2 when the model
+// directory is missing.
 
 #include <sys/resource.h>
 
@@ -33,12 +41,14 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <numeric>
 #include <optional>
 #include <random>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -47,6 +57,7 @@
 #include <vector>
 
 #include "minillm/config.h"
+#include "minillm/loader.h"
 #include "minillm/model.h"
 #include "minillm/ops.h"
 #include "minillm/runtime.h"
@@ -119,8 +130,11 @@ struct Options {
 constexpr const char* kUsage = R"(usage: minillm_bench [options]
 
 Benchmarks every op in ops.h (ops:: vs ref::) at the model's real shapes, then
-prefill and decode throughput for the whole model, then peak resident memory.
-Run it from the repository root on the release preset:
+ops::matmul on Q8_0 weights against F32 ones, then prefill and decode
+throughput for the whole model with F32 and Q8_0 weights, then peak resident
+memory. Ends with the Q8_0 quality gate (KL against the F32 model), which
+fails the run if exceeded. Run it from the repository root on the release
+preset:
 
   cmake --preset release && cmake --build --preset release
   ./build/release/bench/minillm_bench
@@ -128,7 +142,7 @@ Run it from the repository root on the release preset:
 options:
   --model-dir DIR       checkpoint directory (default: models/SmolLM2-135M)
   --filter TEXT         only run benchmarks whose name contains TEXT,
-                        e.g. "matmul", "decode", "model."
+                        e.g. "matmul", "decode", "model.", "q8_0", "quality"
   --samples N           timed samples per measurement, >= 3 (default: 5)
   --min-time-ms MS      minimum duration of one op sample (default: 50)
   --prompt-tokens N     prefill length (default: 128)
@@ -140,7 +154,7 @@ options:
                         smoke-test this program; its numbers are meaningless
   -h, --help            this text
 
-exit status: 0 ok, 1 error, 2 model directory missing
+exit status: 0 ok, 1 error or failed quality gate, 2 model directory missing
 )";
 
 std::int64_t parse_int(std::string_view flag, const char* text, std::int64_t min) {
@@ -686,6 +700,104 @@ int run_op_benches(const ModelConfig& cfg, const Options& opt, Report& report) {
 }
 
 // ---------------------------------------------------------------------------
+// Q8_0 weights: ops::matmul on a Q8_0 w against the same w in F32
+// ---------------------------------------------------------------------------
+
+/// Every matmul shape a forward pass runs, with its weight quantized and in
+/// F32, timed against each other with interleaved samples at each thread
+/// count. Q8_0 moves 3.76x fewer bytes; the speedup column says how much of
+/// that a kernel turns into time. Returns how many benchmarks matched.
+///
+/// Unlike the ops:: vs ref:: table, consecutive calls here read different
+/// weights: one matrix per layer, num_hidden_layers of each shape, called in
+/// turn, as a forward pass does. A single matrix of a projection's shape
+/// (0.4-3.5 MB in F32) would stay in L2 across calls, which a real pass never
+/// lets it do, and the comparison would measure the kernels' arithmetic
+/// instead of the bytes Q8_0 saves.
+int run_q8_0_op_benches(const ModelConfig& cfg, const Options& opt, Report& report) {
+  struct MatmulShape {
+    std::string name;  ///< "decode.matmul_q8_0.gate_up"
+    std::int64_t rows;
+    std::int64_t n;
+    std::int64_t k;
+  };
+  const std::int64_t hidden = cfg.hidden_size;
+  const std::int64_t q_dim = cfg.num_attention_heads * cfg.head_dim;
+  const std::int64_t kv_dim = cfg.num_key_value_heads * cfg.head_dim;
+  std::vector<MatmulShape> shapes;
+  for (const auto& [regime, rows] : {std::pair<const char*, std::int64_t>{"decode", 1},
+                                     std::pair<const char*, std::int64_t>{"prefill", opt.prompt_tokens}}) {
+    const std::string pre = std::string(regime) + ".matmul_q8_0.";
+    shapes.push_back({pre + "q_proj", rows, q_dim, hidden});
+    shapes.push_back({pre + "kv_proj", rows, kv_dim, hidden});
+    shapes.push_back({pre + "o_proj", rows, hidden, q_dim});
+    shapes.push_back({pre + "gate_up", rows, cfg.intermediate_size, hidden});
+    shapes.push_back({pre + "down_proj", rows, hidden, cfg.intermediate_size});
+  }
+  shapes.push_back({"last_token.matmul_q8_0.lm_head", 1, cfg.vocab_size, hidden});
+  std::erase_if(shapes, [&](const MatmulShape& m) { return !selected(opt, "op." + m.name); });
+  if (shapes.empty()) return 0;
+
+  std::printf("\n== ops::matmul, Q8_0 weights vs the same weights in F32 — median time per call, "
+              "each call on the next of %lld matrices of its shape; speedup = median of f32/q8_0 "
+              "over interleaved samples; GB/s = weight bytes read ==\n\n",
+              static_cast<long long>(cfg.num_hidden_layers));
+  std::printf("%-30s %-24s %3s %10s %6s %10s %6s  %8s %6s  %7s %7s\n", "op", "shape", "thr",
+              "q8_0", "+/-", "f32", "+/-", "speedup", "+/-", "q8 GB/s", "f32 GB/s");
+  std::fflush(stdout);
+
+  std::mt19937 rng(20);
+  for (const MatmulShape& m : shapes) {
+    // The LM head is one matrix, and at 113 MB (30 MB in Q8_0) it streams
+    // from memory anyway.
+    const std::int64_t copies = m.n == cfg.vocab_size ? 1 : cfg.num_hidden_layers;
+    std::vector<Tensor> w;
+    std::vector<Tensor> wq;
+    for (std::int64_t c = 0; c < copies; ++c) {
+      w.push_back(random_tensor({m.n, m.k}, rng));
+      wq.push_back(quantize_q8_0(w.back()));
+    }
+    const Tensor x = random_tensor({m.rows, m.k}, rng);
+    Tensor y = Tensor::empty(Shape{m.rows, m.n});
+    std::vector<Contender> contenders;
+    for (const int threads : opt.threads) {
+      contenders.push_back({use_threads(threads), [&, next = std::int64_t{0}]() mutable {
+                              ops::matmul(x, wq[static_cast<std::size_t>(next)], y);
+                              next = (next + 1) % copies;
+                              keep_alive(y.data());
+                            }});
+      contenders.push_back({use_threads(threads), [&, next = std::int64_t{0}]() mutable {
+                              ops::matmul(x, w[static_cast<std::size_t>(next)], y);
+                              next = (next + 1) % copies;
+                              keep_alive(y.data());
+                            }});
+    }
+    Rounds rounds;
+    const std::vector<Timing> t = time_round_robin(contenders, opt, rounds);
+
+    const std::string name = "op." + m.name;
+    const std::string shape = dims({m.rows, m.k}) + "x" + dims({m.n, m.k}) + "^T";
+    for (std::size_t i = 0; i < opt.threads.size(); ++i) {
+      const int threads = opt.threads[i];
+      const Timing& q8 = t[2 * i];
+      const Timing& f32 = t[2 * i + 1];
+      const Stats speedup = ratio_stats(rounds[2 * i + 1], rounds[2 * i]);
+      std::printf("%-30s %-24s %3d %10s %5.1f%% %10s %5.1f%%  %7.2fx %5.1f%%  %7.1f %7.1f\n",
+                  m.name.c_str(), shape.c_str(), threads, human_time(q8.per_call.median()).c_str(),
+                  q8.per_call.spread() * 100.0, human_time(f32.per_call.median()).c_str(),
+                  f32.per_call.spread() * 100.0, speedup.median(), speedup.spread() * 100.0,
+                  static_cast<double>(wq[0].nbytes()) / q8.per_call.median() / 1e9,
+                  static_cast<double>(w[0].nbytes()) / f32.per_call.median() / 1e9);
+      report.add_time(name + ".ops", threads, q8);
+      report.add_time(name + ".f32", threads, f32);
+      report.add_ratio(name + ".speedup", threads, speedup);
+    }
+    std::fflush(stdout);
+  }
+  return static_cast<int>(shapes.size());
+}
+
+// ---------------------------------------------------------------------------
 // Whole-model benchmarks
 // ---------------------------------------------------------------------------
 
@@ -695,17 +807,28 @@ std::int32_t greedy(std::span<const float> logits) {
   return ops::argmax(row);
 }
 
-/// Prefill and decode throughput, then the peak RSS they needed. Returns how
-/// many benchmarks matched the filter.
+/// Prefill and decode throughput, then the peak RSS they needed; then the
+/// same with Q8_0 weights, timed against F32 runs interleaved with them.
+/// Returns how many benchmarks matched the filter.
 int run_model_benches(const Options& opt, Report& report) {
   const bool want_prefill = selected(opt, "model.prefill");
   const bool want_decode = selected(opt, "model.decode");
-  if (!want_prefill && !want_decode) return 0;
-  const int matched = (want_prefill ? 1 : 0) + (want_decode ? 1 : 0);
+  const bool want_prefill_q8 = selected(opt, "model.prefill.q8_0");
+  const bool want_decode_q8 = selected(opt, "model.decode.q8_0");
+  if (!want_prefill && !want_decode && !want_prefill_q8 && !want_decode_q8) return 0;
+  const int matched = (want_prefill ? 1 : 0) + (want_decode ? 1 : 0) +
+                      (want_prefill_q8 ? 1 : 0) + (want_decode_q8 ? 1 : 0);
 
+  // The weights are loaded once and shared by handle: the F32 model and the
+  // F32 tensors here are the same storage, and the Q8_0 model below gets
+  // copies of only what quantize_weights_q8_0 replaces.
+  const ModelConfig cfg = ModelConfig::from_json_file(opt.model_dir / "config.json");
+  const std::int64_t max_seq = opt.prompt_tokens + opt.decode_tokens;
+  Weights weights;
   std::optional<Model> model;
   try {
-    model.emplace(Model::from_dir(opt.model_dir, opt.prompt_tokens + opt.decode_tokens));
+    weights = load_checkpoint(opt.model_dir);
+    model.emplace(cfg, weights, max_seq);
   } catch (const std::logic_error& e) {
     if (!is_not_implemented(e)) throw;
     report.skip("model.prefill, model.decode, memory.peak_rss.model", e.what());
@@ -722,20 +845,21 @@ int run_model_benches(const Options& opt, Report& report) {
 
   // One run is a prefill of the prompt from an empty cache, then a greedy
   // decode of decode_tokens tokens, each step timed with its argmax.
-  auto run = [&](double& prefill_s, double& decode_s) {
-    model->reset();
+  auto run_model = [&](Model& m, double& prefill_s, double& decode_s) {
+    m.reset();
     const Clock::time_point t0 = Clock::now();
-    std::span<const float> logits = model->forward(prompt, 0);
+    std::span<const float> logits = m.forward(prompt, 0);
     prefill_s = seconds_since(t0);
 
     const Clock::time_point t1 = Clock::now();
     for (std::int64_t i = 0; i < opt.decode_tokens; ++i) {
       const std::int32_t next = greedy(logits);
-      logits = model->forward(std::span<const std::int32_t>(&next, 1), opt.prompt_tokens + i);
+      logits = m.forward(std::span<const std::int32_t>(&next, 1), opt.prompt_tokens + i);
     }
     keep_alive(logits.data());
     decode_s = seconds_since(t1);
   };
+  auto run = [&](double& prefill_s, double& decode_s) { run_model(*model, prefill_s, decode_s); };
 
   std::printf("\n== whole model — %lld layers, %lld-token synthetic prompt, greedy decode ==\n\n",
               static_cast<long long>(model->config().num_hidden_layers),
@@ -788,7 +912,231 @@ int run_model_benches(const Options& opt, Report& report) {
   std::printf("%-26s %8.1f MiB  (load + prefill + decode)\n", "peak RSS", rss);
   std::fflush(stdout);
   report.add_value("memory.peak_rss.model", most, rss, "MiB", 1);
+  if (!want_prefill_q8 && !want_decode_q8) return matched;
+
+  // Q8_0: every run of the quantized model is paired with an F32 run at the
+  // same thread count in the same round, and the speedups are the ratios
+  // within each pair.
+  Weights q8_weights = weights;
+  quantize_weights_q8_0(q8_weights, cfg);
+  const double mib = 1024.0 * 1024.0;
+  std::printf("\n== whole model, Q8_0 weights — speedup = median of q8_0/f32 tok/s over runs "
+              "interleaved with F32 ones ==\n\n");
+  std::printf("%-26s %8.1f MiB  (f32: %.1f MiB)\n", "resident weights, q8_0",
+              static_cast<double>(q8_weights.bytes()) / mib,
+              static_cast<double>(weights.bytes()) / mib);
+  report.add_value("memory.weights.f32", most, static_cast<double>(weights.bytes()) / mib, "MiB", 1);
+  report.add_value("memory.weights.q8_0", most, static_cast<double>(q8_weights.bytes()) / mib, "MiB",
+                   1);
+  Model q8(cfg, std::move(q8_weights), max_seq);
+  for (const int threads : opt.threads) {
+    set_num_threads(threads);
+    run_model(q8, prefill_s, decode_s);  // warm-up
+  }
+  std::vector<std::vector<double>> q8_prefill_tps(n_counts), q8_decode_tps(n_counts);
+  std::vector<std::vector<double>> prefill_gain(n_counts), decode_gain(n_counts);
+  for (int s = 0; s < opt.samples; ++s) {
+    for (std::size_t i = 0; i < n_counts; ++i) {
+      set_num_threads(opt.threads[i]);
+      double f32_prefill = 0.0, f32_decode = 0.0;
+      run(f32_prefill, f32_decode);
+      run_model(q8, prefill_s, decode_s);
+      q8_prefill_tps[i].push_back(static_cast<double>(opt.prompt_tokens) / prefill_s);
+      q8_decode_tps[i].push_back(static_cast<double>(opt.decode_tokens) / decode_s);
+      prefill_gain[i].push_back(f32_prefill / prefill_s);
+      decode_gain[i].push_back(f32_decode / decode_s);
+    }
+  }
+  std::printf("%-26s %3s %14s %6s %14s %14s %5s %9s %6s\n", "", "thr", "median", "+/-", "min",
+              "max", "runs", "speedup", "+/-");
+  auto q8_row = [&](const std::string& label, int threads, const Stats& st, const Stats& gain) {
+    std::printf("%-26s %3d %8.1f tok/s %5.1f%% %8.1f tok/s %8.1f tok/s %5d %8.2fx %5.1f%%\n",
+                label.c_str(), threads, st.median(), st.spread() * 100.0, st.min(), st.max(),
+                st.count(), gain.median(), gain.spread() * 100.0);
+  };
+  for (std::size_t i = 0; i < n_counts; ++i) {
+    const int threads = opt.threads[i];
+    const Stats prefill(q8_prefill_tps[i]);
+    const Stats decode(q8_decode_tps[i]);
+    const Stats p_gain(prefill_gain[i]);
+    const Stats d_gain(decode_gain[i]);
+    if (want_prefill_q8) {
+      q8_row("q8_0 prefill (" + std::to_string(opt.prompt_tokens) + " tokens)", threads, prefill,
+             p_gain);
+      report.add({"model.prefill.q8_0", threads, prefill.median(), "tok/s", opt.samples,
+                  prefill.count(), prefill.min(), prefill.max()});
+      report.add_ratio("model.prefill.q8_0.speedup", threads, p_gain);
+    }
+    if (want_decode_q8) {
+      q8_row("q8_0 decode (" + std::to_string(opt.decode_tokens) + " tokens)", threads, decode,
+             d_gain);
+      report.add({"model.decode.q8_0", threads, decode.median(), "tok/s", opt.samples,
+                  decode.count(), decode.min(), decode.max()});
+      report.add_ratio("model.decode.q8_0.speedup", threads, d_gain);
+    }
+  }
+  std::fflush(stdout);
   return matched;
+}
+
+// ---------------------------------------------------------------------------
+// The Q8_0 quality gate
+// ---------------------------------------------------------------------------
+
+/// A set of sequences in bench/quality/ids.txt and the most its mean KL may
+/// be: about 1.3x what the design spike measured (docs/proposals/14-q8_0.md,
+/// section 5.3), which a quantizer that truncates instead of rounding
+/// exceeds 2.8-3.4x. Kernel reassociation moves these by about 1e-8, so
+/// only a change to the format or the quantizer can move them.
+struct QualitySet {
+  const char* name;
+  double max_kl;
+};
+constexpr QualitySet kQualitySets[] = {{"oracle", 1.0e-2}, {"prose", 4.0e-3}, {"code", 2.5e-3}};
+
+struct Sequence {
+  std::string set;
+  std::string name;
+  std::vector<std::int32_t> ids;
+};
+
+std::vector<Sequence> read_quality_ids(const fs::path& file) {
+  std::ifstream in(file);
+  if (!in) throw std::runtime_error("cannot open " + file.string());
+  std::vector<Sequence> seqs;
+  for (std::string line; std::getline(in, line);) {
+    if (line.empty() || line[0] == '#') continue;
+    std::istringstream fields(line);
+    Sequence s;
+    fields >> s.set >> s.name;
+    for (std::int32_t id = 0; fields >> id;) s.ids.push_back(id);
+    if (!fields.eof() || s.ids.empty()) {
+      throw std::runtime_error(file.string() + ": malformed line for '" + s.name + "'");
+    }
+    seqs.push_back(std::move(s));
+  }
+  return seqs;
+}
+
+/// log softmax of one row of logits, in double.
+void log_softmax(const float* logits, std::int64_t n, std::vector<double>& out) {
+  double max = logits[0];
+  for (std::int64_t i = 1; i < n; ++i) max = std::max(max, static_cast<double>(logits[i]));
+  double sum = 0.0;
+  for (std::int64_t i = 0; i < n; ++i) sum += std::exp(logits[i] - max);
+  const double lse = max + std::log(sum);
+  out.resize(static_cast<std::size_t>(n));
+  for (std::int64_t i = 0; i < n; ++i) out[static_cast<std::size_t>(i)] = logits[i] - lse;
+}
+
+/// KL(p_f32 || p_q8_0) of the next-token distributions at every position of
+/// every sequence, teacher-forced, averaged per set. Returns how many
+/// benchmarks matched; sets `failed` if a set exceeds its threshold.
+int run_quality_gate(const Options& opt, Report& report, bool& failed) {
+  std::vector<const QualitySet*> sets;
+  for (const QualitySet& q : kQualitySets) {
+    if (selected(opt, std::string("quality.q8_0.kl.") + q.name)) sets.push_back(&q);
+  }
+  if (sets.empty()) return 0;
+
+  const fs::path ids_file = MINILLM_BENCH_QUALITY_IDS;
+  const std::vector<Sequence> seqs = read_quality_ids(ids_file);
+  const ModelConfig cfg = ModelConfig::from_json_file(opt.model_dir / "config.json");
+  std::int64_t longest = 0;
+  for (const Sequence& s : seqs) longest = std::max<std::int64_t>(longest, s.ids.size());
+
+  // Both models see the same sequences in one prefill each; the hook keeps
+  // every position's final hidden state, and the LM head turns those into
+  // logits in blocks of rows (all of them at once would be 49152 floats a
+  // position).
+  const Weights weights = load_checkpoint(opt.model_dir);
+  Weights q8_weights = weights;
+  quantize_weights_q8_0(q8_weights, cfg);
+  const char* head = cfg.tie_word_embeddings ? "model.embed_tokens.weight" : "lm_head.weight";
+  const Tensor lm_head = weights.get(head);
+  const Tensor lm_head_q8 = q8_weights.get(head);
+  Model f32_model(cfg, weights, longest);
+  Model q8_model(cfg, std::move(q8_weights), longest);
+  const int threads = *std::max_element(opt.threads.begin(), opt.threads.end());
+  set_num_threads(threads);
+
+  const auto final_hidden = [&](Model& m, const std::vector<std::int32_t>& ids) {
+    Tensor h;
+    m.set_hidden_state_hook([&](std::int64_t index, const Tensor& hidden) {
+      if (index == cfg.num_hidden_layers) h = hidden.copy_contiguous();
+    });
+    m.reset();
+    m.forward(ids, 0);
+    m.set_hidden_state_hook({});
+    return h;
+  };
+
+  struct Totals {
+    double kl = 0.0;
+    std::int64_t positions = 0;
+    std::int64_t top1_agree = 0;
+  };
+  std::vector<Totals> totals(sets.size());
+  constexpr std::int64_t kRows = 64;
+  const std::int64_t vocab = cfg.vocab_size;
+  Tensor logits_f32 = Tensor::empty(Shape{kRows, vocab});
+  Tensor logits_q8 = Tensor::empty(Shape{kRows, vocab});
+  std::vector<double> lp_f32, lp_q8;
+  const Clock::time_point start = Clock::now();
+  for (const Sequence& seq : seqs) {
+    const auto it = std::find_if(sets.begin(), sets.end(),
+                                 [&](const QualitySet* q) { return seq.set == q->name; });
+    if (it == sets.end()) continue;
+    Totals& tot = totals[static_cast<std::size_t>(it - sets.begin())];
+    const Tensor h_f32 = final_hidden(f32_model, seq.ids);
+    const Tensor h_q8 = final_hidden(q8_model, seq.ids);
+    const std::int64_t n = h_f32.dim(0);
+    for (std::int64_t r0 = 0; r0 < n; r0 += kRows) {
+      const std::int64_t rows = std::min(kRows, n - r0);
+      Tensor out_f32 = logits_f32.slice(0, 0, rows);
+      Tensor out_q8 = logits_q8.slice(0, 0, rows);
+      ops::matmul(h_f32.slice(0, r0, rows), lm_head, out_f32);
+      ops::matmul(h_q8.slice(0, r0, rows), lm_head_q8, out_q8);
+      for (std::int64_t r = 0; r < rows; ++r) {
+        log_softmax(out_f32.f32() + r * vocab, vocab, lp_f32);
+        log_softmax(out_q8.f32() + r * vocab, vocab, lp_q8);
+        double kl = 0.0;
+        std::size_t best_f32 = 0, best_q8 = 0;
+        for (std::size_t v = 0; v < lp_f32.size(); ++v) {
+          kl += std::exp(lp_f32[v]) * (lp_f32[v] - lp_q8[v]);
+          if (lp_f32[v] > lp_f32[best_f32]) best_f32 = v;
+          if (lp_q8[v] > lp_q8[best_q8]) best_q8 = v;
+        }
+        tot.kl += kl;
+        tot.top1_agree += best_f32 == best_q8 ? 1 : 0;
+      }
+      tot.positions += rows;
+    }
+  }
+
+  std::printf("\n== Q8_0 quality gate — KL(p_f32 || p_q8_0) per position, teacher-forced over %s, "
+              "%d thread(s), %.1f s ==\n\n",
+              ids_file.filename().string().c_str(), threads, seconds_since(start));
+  std::printf("%-10s %9s %12s %12s %10s  %s\n", "set", "positions", "mean KL", "threshold",
+              "top-1", "verdict");
+  for (std::size_t i = 0; i < sets.size(); ++i) {
+    const Totals& tot = totals[i];
+    if (tot.positions == 0) {
+      throw std::runtime_error(ids_file.string() + " has no sequences in set '" + sets[i]->name +
+                               "'");
+    }
+    const double mean = tot.kl / static_cast<double>(tot.positions);
+    const bool pass = mean <= sets[i]->max_kl;
+    failed = failed || !pass;
+    std::printf("%-10s %9lld %12.3e %12.1e %9.1f%%  %s\n", sets[i]->name,
+                static_cast<long long>(tot.positions), mean, sets[i]->max_kl,
+                100.0 * static_cast<double>(tot.top1_agree) / static_cast<double>(tot.positions),
+                pass ? "pass" : "FAIL");
+    report.add_value(std::string("quality.q8_0.kl.") + sets[i]->name, threads, mean, "nats",
+                     tot.positions);
+  }
+  std::fflush(stdout);
+  return static_cast<int>(sets.size());
 }
 
 // ---------------------------------------------------------------------------
@@ -825,6 +1173,9 @@ int run(const Options& opt) {
   // benchmarks' buffers.
   int matched = run_model_benches(opt, report);
   matched += run_op_benches(cfg, opt, report);
+  matched += run_q8_0_op_benches(cfg, opt, report);
+  bool quality_failed = false;
+  matched += run_quality_gate(opt, report, quality_failed);
   if (matched == 0) {
     std::fprintf(stderr, "minillm_bench: --filter '%s' matched no benchmark\n", opt.filter.c_str());
     return kExitError;
@@ -837,6 +1188,13 @@ int run(const Options& opt) {
 
   report.print_summary();
   report.print_machine_lines();
+  if (quality_failed) {
+    std::fflush(stdout);
+    std::fprintf(stderr,
+                 "minillm_bench: the Q8_0 quality gate failed: a set's mean KL is over its "
+                 "threshold (see the table above)\n");
+    return kExitError;
+  }
   return 0;
 }
 
