@@ -2,7 +2,8 @@
 
 A small LLM inference engine in C++20. Target model:
 [HuggingFaceTB/SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M)
-(Llama architecture, safetensors weights). Compute is fp32 throughout.
+(Llama architecture, safetensors weights). Compute is fp32 throughout. Weights
+are fp32 too by default, or 8-bit [Q8_0](#q8_0-weights) with `--weights q8_0`.
 
 Correctness over speed. Every kernel exists twice: a naive scalar reference
 that is checked against PyTorch, and an optimized version that is checked
@@ -78,7 +79,7 @@ oracle/.venv/bin/python oracle/generate.py
 
 One command, idempotent, fixed seeds. It downloads the checkpoint (~270 MB)
 into `models/SmolLM2-135M/`, loads it with transformers in float32 with
-`attn_implementation="eager"`, and writes ~215 files into `oracle/data/`:
+`attn_implementation="eager"`, and writes ~320 files into `oracle/data/`:
 
 | Directory | What |
 | --- | --- |
@@ -87,6 +88,7 @@ into `models/SmolLM2-135M/`, loads it with transformers in float32 with
 | `weights/` | per-layer-type samples: shape, stored dtype, first 16 values, fp32 sum |
 | `attention/` | layers 0 and 15 stage by stage: q/k/v projections, post-RoPE q/k, attention output, o_proj |
 | `model/` | 3 prompts: input ids, all 31 hidden states, logits, 64-token greedy generation |
+| `model_q8_0/` | the same, with every projection and the embedding replaced by its Q8_0 round trip |
 | `manifest.json` | every file with its shape, dtype and description, plus the versions used |
 
 Use `--skip-download` to regenerate from an already-downloaded checkpoint
@@ -121,7 +123,8 @@ A run fails on:
   workflow's module are listed but not counted; they are an explicit list,
   `PENDING_SKIPS` in `ci/run.sh`, and every other skip fails the run however
   it is worded. `MINILLM_ALLOW_ORACLE_SKIPS=1` turns the failure into a report.
-- The benchmark exiting non-zero.
+- The benchmark exiting non-zero, which includes a failed
+  [Q8_0 quality gate](#the-q8_0-quality-gate).
 
 A second job, `fresh clone, no oracle`, runs the three commands from
 [Build and test](#build-and-test) verbatim, with no oracle and no caches. It
@@ -138,6 +141,7 @@ cmake --preset release && cmake --build --preset release
 ./build/release/bench/minillm_bench                   # from the repo root
 ./build/release/bench/minillm_bench --filter matmul   # a subset; see --help
 ./build/release/bench/minillm_bench --threads 1,4,10  # kernel thread scaling
+./build/release/bench/minillm_bench --filter q8_0     # only the Q8_0 rows
 ```
 
 Quote numbers from the `release` preset only. The binary refuses to run from a
@@ -181,6 +185,20 @@ its row shows is therefore the noise floor: about ±1% on a quiet machine, and a
 lot more while other jobs are running. An optimization that does not clear the
 noise floor has not been measured.
 
+**Q8_0 vs F32** has one row per matmul shape, `ops::matmul` on Q8_0 weights
+against the same weights in F32, interleaved. Unlike the table above, each
+call reads the next of 30 matrices of its shape, one per layer, so the weights
+stream from memory as they do in a forward pass. `speedup` is f32 / q8_0; Q8_0
+reads 3.76x fewer bytes, so that is the ceiling. `GB/s` is weight bytes read
+per second.
+
+**Whole model, Q8_0 weights** runs the quantized model, each run paired with
+an F32 run at the same thread count; `speedup` is the median ratio within the
+pairs. It also prints the resident weight bytes of both formats.
+
+**The Q8_0 quality gate** closes the run; see
+[below](#the-q8_0-quality-gate).
+
 **Machine-readable lines** close the run, one per measurement:
 
 ```
@@ -201,13 +219,95 @@ Names follow these patterns:
 | `op.<regime>.<op>.ops` / `.ref` | µs per call |
 | `op.<regime>.<op>.speedup` | ratio |
 | `op.<regime>.<op>.scaling` | ratio, only with several `--threads` counts |
+| `op.<regime>.matmul_q8_0.<op>.ops` / `.f32` | µs per call, Q8_0 / F32 weights |
+| `op.<regime>.matmul_q8_0.<op>.speedup` | ratio, f32 / q8_0 |
 | `model.prefill`, `model.decode` | tok/s |
+| `model.prefill.q8_0`, `model.decode.q8_0` | tok/s |
+| `model.prefill.q8_0.speedup`, `model.decode.q8_0.speedup` | ratio, q8_0 / f32 tok/s |
 | `memory.peak_rss.model` | MiB, after load + prefill + decode |
 | `memory.peak_rss.process` | MiB, whole run |
+| `memory.weights.f32`, `memory.weights.q8_0` | MiB of resident weights |
+| `quality.q8_0.kl.<set>` | nats, mean KL per position (see below) |
 
 `ci/run.sh bench` writes them to `build/release/bench-results.jsonl`, and CI
 uploads that file as an artifact on every run, so drift can be tracked over
 time.
+
+## Q8_0 weights
+
+```sh
+./build/release/src/minillm --model models/SmolLM2-135M --prompt "Once upon a time" \
+    --weights q8_0 --threads 4
+```
+
+`--weights q8_0` quantizes the weights at load time to Q8_0, llama.cpp's
+format: blocks of 32 int8 values with one fp16 scale, 34 bytes per block.
+Every linear projection and the embedding are quantized; the embedding is
+also the tied LM head, so it is quantized once and used for both. The norm
+weights stay fp32. Resident weights drop from 538 MB to 143 MB, and each
+decoded token reads 3.76x fewer bytes.
+
+Only the weights are quantized. Activations stay fp32, and a Q8_0 weight
+stands for exactly the fp32 matrix of its `q * d` values
+(`include/minillm/ops.h`). The quantized model is therefore an ordinary fp32
+model with slightly different weights, which keeps the repo's correctness rule
+intact:
+
+1. **Format, bitwise.** `quantize_q8_0` (`include/minillm/loader.h`) is
+   specified exactly, and its tests hold it to an independent copy byte for
+   byte, plus the round-trip bound (`|x − q·d| ≤ d/2`) on all 4.2 million
+   blocks of the checkpoint.
+2. **Kernels, within `tol::kMatmul`.** `ops::matmul` and `ops::embedding` on
+   Q8_0 weights against their `ref::` versions.
+3. **Model, to the token.** `oracle/generate.py` runs torch on the same
+   quantized weights (`model_q8_0/`). The engine matches every hidden state
+   and the logits within the fp32 path's tolerances, and all 3 × 64 greedy
+   tokens id for id.
+4. **Format quality, against fp32.** The quality gate below.
+
+Q8_0 does not reproduce the fp32 model's output. On prompt 2 the greedy
+continuations part at token 20, where fp32's top two logits are 0.11 apart.
+
+### Speed
+
+Measured on the development machine (M4, 4 performance + 6 efficiency cores)
+with `minillm_bench`, release preset. Q8_0 / F32 ratios come from interleaved
+runs.
+
+| `--threads` | F32 decode | Q8_0 decode | Q8_0 / F32 |
+| --- | --- | --- | --- |
+| 1 | 91 tok/s | 133 tok/s | 1.51x |
+| 4 | 126 tok/s | 322 tok/s | 2.59x |
+| 10 (the default) | 141 tok/s | 270 tok/s | 1.94x |
+
+Decode with fp32 weights is memory-bound: every token streams all the
+weights. The Q8_0 decode kernel converts int8 to fp32 in registers, about 20 G
+weights/s per performance core, so one thread is compute-bound below memory
+speed. With four threads it reads at 60–70 GB/s, near the machine's limit.
+On this machine Q8_0 decodes fastest at `--threads 4`: the efficiency cores
+slow the per-matmul barriers more than they add. Prefill is compute-bound,
+and it runs at fp32 speed (0.95–1.1x): each 4-row weight panel is
+dequantized once into L1 and fed to the fp32 kernel.
+
+### The Q8_0 quality gate
+
+`minillm_bench` ends by running the fp32 and Q8_0 models teacher-forced over
+`bench/quality/ids.txt` (4026 positions). It reports the mean
+KL(p_fp32 ‖ p_q8_0) of the next-token distributions per set:
+
+| Set | What | Measured | Threshold |
+| --- | --- | --- | --- |
+| `oracle` | the 3 oracle prompts and their 64 greedy fp32 tokens | 7.71e-3 | 1.0e-2 |
+| `prose` | three public-domain passages, `bench/quality/text/` | 2.89e-3 | 4.0e-3 |
+| `code` | `src/ops/matmul.cpp` as of `a4bb4c0` | 1.86e-3 | 2.5e-3 |
+
+A set over its threshold makes the benchmark exit 1, which fails CI. The
+thresholds are about 1.3x the measured values. A quantizer that truncates
+instead of rounding exceeds them by 2.8–3.4x, while kernel reassociation moves
+KL by about 1e-8. Only a change to the format or the quantizer can trip the
+gate. `bench/quality/make_ids.py` regenerates the ids. The design behind all
+of this is proposal 14 (`docs/proposals/14-q8_0.md`, local-only like the rest
+of `docs/`).
 
 ## Working on a module
 
@@ -247,4 +347,6 @@ You may freely add private headers and sources inside your own
 The forward pass is assembled. `minillm` runs SmolLM2-135M end to end, and
 its 64-token greedy generations match the PyTorch oracle's id for id; every
 hidden state and the final logits are checked against torch layer by layer
-(`tests/model/`).
+(`tests/model/`). The same holds with `--weights q8_0` against a torch model
+on the same quantized weights, which decodes 2.6x faster at 4 threads in a
+quarter of the memory.
