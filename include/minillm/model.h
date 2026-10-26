@@ -20,6 +20,17 @@
 
 namespace minillm {
 
+/// Replaces every weight a forward pass multiplies by — the seven linear
+/// projections of each layer, model.embed_tokens.weight, and lm_head.weight
+/// when the checkpoint has one — with its quantize_q8_0 copy, freeing each
+/// F32 tensor as soon as its copy exists. Norm weights stay F32. The tied LM
+/// head stays tied: it is embed_tokens, so it is quantized once.
+///
+/// Throws std::runtime_error naming the tensor if one is missing or is not
+/// F32, and std::invalid_argument naming it if quantize_q8_0 rejects it;
+/// `weights` is then partly quantized and should be dropped.
+void quantize_weights_q8_0(Weights& weights, const ModelConfig& cfg);
+
 /// A loaded model plus its KV cache.
 ///
 /// One forward pass (see docs/ARCHITECTURE.md for the full data flow):
@@ -29,7 +40,9 @@ namespace minillm {
 class Model {
  public:
   /// Takes ownership of the weights. `max_seq_len` sizes the KV cache and is
-  /// capped by cfg.max_position_embeddings.
+  /// capped by cfg.max_position_embeddings. The projections, the embedding and
+  /// lm_head may each be F32 or Q8_0 (quantize_weights_q8_0); the norm weights
+  /// must be F32.
   ///
   /// Throws std::runtime_error if a required tensor is missing or has the
   /// wrong shape for `cfg` — all shape checking happens here, so the forward
@@ -43,7 +56,10 @@ class Model {
   Model& operator=(const Model&) = delete;
 
   /// Loads config.json + the safetensors checkpoint from a model directory.
-  static Model from_dir(const std::filesystem::path& model_dir, std::int64_t max_seq_len);
+  /// `weight_dtype` is F32 (the checkpoint as loaded) or Q8_0 (through
+  /// quantize_weights_q8_0); anything else throws std::invalid_argument.
+  static Model from_dir(const std::filesystem::path& model_dir, std::int64_t max_seq_len,
+                        DType weight_dtype = DType::F32);
 
   /// Runs `tokens` through the model, appending their keys and values to the
   /// KV cache at positions [start_pos, start_pos + tokens.size()).

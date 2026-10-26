@@ -2,6 +2,9 @@
 //
 // Reads safetensors checkpoints into named fp32 tensors. Everything is
 // converted to F32 at load time: the rest of the engine never sees bf16/f16.
+// A caller that wants Q8_0 weights quantizes F32 ones with quantize_q8_0 and
+// swaps them in with Weights::replace (model.h's quantize_weights_q8_0 does
+// that for a whole model).
 //
 // Expected tensor names (Hugging Face Llama):
 //   model.embed_tokens.weight                      [vocab_size, hidden_size]
@@ -35,7 +38,8 @@
 
 namespace minillm {
 
-/// A bag of named tensors, all F32 and contiguous, each owning its storage.
+/// A bag of named tensors, each contiguous and owning its storage. F32 unless
+/// a caller replaced one with quantize_q8_0's output.
 class Weights {
  public:
   Weights() = default;
@@ -49,10 +53,15 @@ class Weights {
   /// Takes ownership of a tensor. Throws std::runtime_error on duplicates.
   void insert(std::string name, Tensor tensor);
 
+  /// Replaces an existing tensor, dropping this bag's reference to the old
+  /// one (its storage is freed unless another handle shares it). Throws
+  /// std::runtime_error naming the tensor if it is absent.
+  void replace(std::string_view name, Tensor tensor);
+
   /// Names in sorted order.
   std::vector<std::string> names() const;
   std::size_t size() const;
-  /// Total bytes of tensor data held.
+  /// Total bytes of tensor data held: the sum of Tensor::nbytes().
   std::size_t bytes() const;
 
  private:
@@ -60,8 +69,25 @@ class Weights {
 };
 
 /// Converts a tensor to a newly allocated contiguous F32 tensor. F32 input is
-/// copied unchanged. Throws std::invalid_argument for Q8_0.
+/// copied unchanged; Q8_0 is dequantized, element j of a block being
+/// qs[j] * d, which is exact in float.
 Tensor convert_to_f32(const Tensor& src);
+
+/// Quantizes an F32 tensor whose last dimension is a multiple of kQ8_0Block
+/// into a new contiguous Q8_0 tensor of the same shape. Per block of 32
+/// consecutive elements along the last dimension:
+///
+///   d = f32_to_f16(max |x| / 127)                    the stored scale
+///   q = clamp(round(x * (1 / d)), -127, 127)          ties away from zero
+///
+/// computed in float, with 1 / d and the scale d as stored (so every element
+/// round-trips to within d / 2 unless clamped); a block whose stored d is
+/// below FLT_MIN is all zeros. Deterministic: the same input gives the same
+/// bytes on every platform. Throws std::invalid_argument for a non-F32 input,
+/// a last dimension that is not a multiple of 32, a non-finite element, or a
+/// block whose scale rounds to infinity in f16 (max |x| above about 8.3e6),
+/// naming the offending block.
+Tensor quantize_q8_0(const Tensor& src);
 
 /// Loads one .safetensors file, converting every tensor to F32.
 /// Throws std::runtime_error on a missing file, a malformed header, or a

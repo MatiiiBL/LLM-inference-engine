@@ -11,7 +11,13 @@
 //
 // Rules that apply to EVERY op in BOTH namespaces:
 //   * All tensors are DType::F32 unless stated otherwise. Passing another
-//     dtype throws std::invalid_argument.
+//     dtype throws std::invalid_argument. The only exceptions are the weight
+//     arguments of embedding() and matmul(), which also accept Q8_0 (see
+//     BlockQ8_0 in tensor.h): a Q8_0 tensor stands for exactly the F32 tensor
+//     convert_to_f32() makes of it, whose elements are q * d.
+//   * Activations are never quantized. A Q8_0 weight changes what is stored,
+//     not how the op computes: the result is the F32 op on the dequantized
+//     weight, within that op's usual tolerance.
 //   * All inputs and outputs must be contiguous (is_contiguous()). The one
 //     exception is the K/V cache views passed to attention(), which are
 //     documented individually below.
@@ -38,7 +44,9 @@ namespace minillm::ops {
 
 /// Embedding lookup: out[i, :] = table[ids[i], :]
 ///
-///   table  [vocab_size, hidden_size]  F32
+///   table  [vocab_size, hidden_size]  F32, or Q8_0 (each row dequantized as
+///                                     q * d, bit for bit the same in both
+///                                     namespaces)
 ///   ids    [n_tokens]                 token ids, each in [0, vocab_size)
 ///   out    [n_tokens, hidden_size]    F32, fully overwritten
 ///
@@ -48,9 +56,9 @@ void embedding(const Tensor& table, std::span<const std::int32_t> ids, Tensor& o
 /// Matrix multiply against a transposed weight: out = x · Wᵀ
 ///
 ///   x    [m, k]  F32
-///   w    [n, k]  F32 — Linear weights are stored [out_features, in_features],
-///                      exactly as in the HF checkpoint. Row j of w is the
-///                      weight vector for output feature j.
+///   w    [n, k]  F32 or Q8_0 — Linear weights are stored [out_features,
+///                      in_features], exactly as in the HF checkpoint. Row j
+///                      of w is the weight vector for output feature j.
 ///   out  [m, n]  F32, fully overwritten
 ///
 ///   out[i, j] = sum over p in [0, k) of x[i, p] * w[j, p]
@@ -60,6 +68,10 @@ void embedding(const Tensor& table, std::span<const std::int32_t> ids, Tensor& o
 /// Accumulation is in float. The reference accumulates in source order
 /// (p ascending); optimized versions may reassociate, which is why matmul
 /// tolerances are looser than elementwise ones (see tests/common/tolerances.h).
+///
+/// A Q8_0 w stands for the F32 matrix convert_to_f32(w): the reference reads
+/// w[j, p] as q * d inside the same p-ascending loop, and an optimized
+/// version is within tol::kMatmul of that, as for F32.
 void matmul(const Tensor& x, const Tensor& w, Tensor& out);
 
 /// Root-mean-square layer norm, row-wise over the last dimension:
