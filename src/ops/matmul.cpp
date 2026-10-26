@@ -192,12 +192,6 @@ void panel(const float* x, const float* w, float* out, std::int64_t m, std::int6
 // one thread is compute-bound below memory speed, and decode gains from
 // Q8_0's 3.76x fewer bytes once several threads share the matrix.
 
-/// Rows below which the fused kernel beats dequantizing a panel. A
-/// measurement (bench/, op.*.q8_0.*): the panel path's fixed cost per panel
-/// is k conversions plus a k-float round trip through L1, which one fused
-/// row costs too, so the panel only wins once it is reused.
-constexpr std::int64_t kFusedMaxRows = 2;
-
 /// f16 -> f32 for a block scale. tensor.h's f16_to_f32 is exact for every
 /// input but branches on the exponent; every normal f16 instead converts by
 /// moving its fields into place and rebiasing the exponent (+112), which is
@@ -213,6 +207,14 @@ inline float scale_of(std::uint16_t h) {
 }
 
 #if defined(__aarch64__)
+/// Rows below which the fused kernel beats dequantizing a panel. Measured
+/// with minillm_bench --prompt-tokens m on the op.prefill.matmul_q8_0 rows,
+/// one thread: at m = 2 the panel kernel already wins (q_proj 28.8 us
+/// against 35.5 us fused), at m = 3 they tie, and at m = 4 the panel kernel
+/// takes 0.6x the fused time. Dequantizing a panel costs about what one
+/// fused row does, so it pays off from the second row that reuses it.
+constexpr std::int64_t kFusedMaxRows = 2;
+
 /// TBL indices that move byte i of a 16-byte vector into the top byte of
 /// 32-bit lane i % 4 (index 255 is out of range and reads as 0), for the four
 /// groups of four bytes.
