@@ -39,6 +39,23 @@ inline void require_rank(const char* op, const char* name, const Tensor& t, int 
   }
 }
 
+/// Q8_0 + contiguous + exact rank: a quantized weight argument.
+inline void require_q8_0_contiguous_rank(const char* op, const char* name, const Tensor& t,
+                                         int rank) {
+  if (t.dtype() != DType::Q8_0) {
+    fail(op, std::string(name) + " must be q8_0, got " + t.to_string());
+  }
+  require_contiguous(op, name, t);
+  require_rank(op, name, t, rank);
+}
+
+/// Element e (row-major, in elements) of a contiguous Q8_0 tensor: q * d,
+/// which is exact in float.
+inline float q8_0_at(const Tensor& t, std::int64_t e) {
+  const BlockQ8_0& b = t.data_as<BlockQ8_0>()[e / kQ8_0Block];
+  return static_cast<float>(b.qs[e % kQ8_0Block]) * f16_to_f32(b.d);
+}
+
 /// f32 + contiguous + exact rank, the combination almost every op wants.
 inline void require_f32_contiguous_rank(const char* op, const char* name, const Tensor& t,
                                         int rank) {

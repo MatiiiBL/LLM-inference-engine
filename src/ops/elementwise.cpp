@@ -50,7 +50,11 @@ void parallel_units(std::int64_t n, std::int64_t min_floats, const Fn& fn) {
 }  // namespace
 
 void embedding(const Tensor& table, std::span<const std::int32_t> ids, Tensor& out) {
-  detail::require_f32_contiguous_rank("embedding", "table", table, 2);
+  if (table.dtype() != DType::Q8_0) {
+    detail::require_f32_contiguous_rank("embedding", "table", table, 2);
+  } else if (!table.is_contiguous() || table.ndim() != 2) {
+    detail::fail("embedding", "table must be contiguous with rank 2, got " + table.to_string());
+  }
   detail::require_f32_contiguous_rank("embedding", "out", out, 2);
 
   const std::int64_t n_tokens = static_cast<std::int64_t>(ids.size());
@@ -72,6 +76,25 @@ void embedding(const Tensor& table, std::span<const std::int32_t> ids, Tensor& o
   // A zero-width table may be a wrap() of nullptr, and memcpy must not see one.
   const std::size_t row_bytes = static_cast<std::size_t>(hidden) * sizeof(float);
   if (row_bytes == 0) return;
+
+  if (table.dtype() == DType::Q8_0) {
+    // Each element is q * d, exactly ref's arithmetic. A row is hidden / 32
+    // whole blocks, since a Q8_0 tensor's last dimension is a multiple of 32.
+    const auto* blocks = table.data_as<BlockQ8_0>();
+    const std::int64_t nb = hidden / kQ8_0Block;
+    float* dst = out.f32();
+    for (std::int64_t t = 0; t < n_tokens; ++t) {
+      const BlockQ8_0* row = blocks + ids[static_cast<std::size_t>(t)] * nb;
+      float* o = dst + t * hidden;
+      for (std::int64_t b = 0; b < nb; ++b) {
+        const float d = f16_to_f32(row[b].d);
+        for (std::int64_t j = 0; j < kQ8_0Block; ++j) {
+          o[b * kQ8_0Block + j] = static_cast<float>(row[b].qs[j]) * d;
+        }
+      }
+    }
+    return;
+  }
 
   const float* src = table.f32();
   float* dst = out.f32();

@@ -20,12 +20,19 @@
 //
 // Lanes and accumulator sets reassociate the sum relative to ref::matmul's
 // source order; ops.h allows that and tol::kMatmul is sized for it.
+//
+// A Q8_0 W (see the section near the end) reuses the same tile: each NR-row
+// panel is dequantized into an fp32 scratch panel once and then multiplied
+// exactly as an F32 W would be, except at m = 1 on AArch64, where a fused
+// kernel converts the int8 weights on the fly instead.
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -41,8 +48,11 @@ namespace {
   throw std::invalid_argument("ops::matmul: " + message);
 }
 
-void require_matrix(const char* name, const Tensor& t) {
-  if (t.dtype() != DType::F32) fail(std::string(name) + " must be f32, got " + t.to_string());
+void require_matrix(const char* name, const Tensor& t, bool q8_0_ok = false) {
+  if (t.dtype() != DType::F32 && !(q8_0_ok && t.dtype() == DType::Q8_0)) {
+    fail(std::string(name) + " must be f32" + (q8_0_ok ? " or q8_0" : "") + ", got " +
+         t.to_string());
+  }
   if (!t.is_contiguous()) fail(std::string(name) + " must be contiguous, got " + t.to_string());
   if (t.ndim() != 2) fail(std::string(name) + " must have rank 2, got " + t.to_string());
 }
@@ -160,11 +170,153 @@ void panel(const float* x, const float* w, float* out, std::int64_t m, std::int6
   }
 }
 
+// ---------------------------------------------------------------------------
+// Q8_0 weights
+// ---------------------------------------------------------------------------
+//
+// ops.h defines a Q8_0 w as the F32 matrix of its q * d values. Both paths
+// below compute with exactly those values, so they differ from ref::matmul
+// only by reassociation, like the F32 kernel.
+//
+// Prefill (m >= kFusedMaxRows, or any m off AArch64) dequantizes one NR-row
+// panel of W at a time into a per-thread fp32 scratch panel (NR * k floats,
+// 9-25 KB here, so it stays in L1) and runs panel<NR> on it. The conversion
+// is paid once per panel and spread over all m rows, and the arithmetic is
+// then bit for bit the F32 kernel's on convert_to_f32(w).
+//
+// Decode (m < kFusedMaxRows on AArch64) has one row of x to spread the
+// conversion over, so a scratch panel would only add a store and a reload.
+// The fused kernel instead widens each block's 32 int8 to fp32 in registers,
+// multiplies them against x, and applies the block's scale once to the
+// block's partial sum. On an M4 P-core it converts about 17 G weights/s, so
+// one thread is compute-bound below memory speed, and decode gains from
+// Q8_0's 3.76x fewer bytes once several threads share the matrix.
+
+/// Rows below which the fused kernel beats dequantizing a panel. A
+/// measurement (bench/, op.*.q8_0.*): the panel path's fixed cost per panel
+/// is k conversions plus a k-float round trip through L1, which one fused
+/// row costs too, so the panel only wins once it is reused.
+constexpr std::int64_t kFusedMaxRows = 2;
+
+/// f16 -> f32 for a block scale. tensor.h's f16_to_f32 is exact for every
+/// input but branches on the exponent; every normal f16 instead converts by
+/// moving its fields into place and rebiasing the exponent (+112), which is
+/// all a quantizer's scales ever are, apart from all-zero or tiny blocks.
+inline float scale_of(std::uint16_t h) {
+  const std::uint32_t exp = h & 0x7c00u;
+  if (exp == 0 || exp == 0x7c00u) return f16_to_f32(h);
+  const std::uint32_t bits = (static_cast<std::uint32_t>(h & 0x8000u) << 16) |
+                             ((static_cast<std::uint32_t>(h & 0x7fffu) << 13) + 0x38000000u);
+  float out;
+  std::memcpy(&out, &bits, sizeof(out));
+  return out;
+}
+
+/// `rows` consecutive rows of a Q8_0 matrix with nb blocks per row, as fp32
+/// rows of nb * 32 floats at dst. Each element is q * d, which is exact.
+void dequantize_rows(const BlockQ8_0* w, std::int64_t nb, std::int64_t rows, float* dst) {
+  for (std::int64_t i = 0; i < rows * nb; ++i) {
+    const BlockQ8_0& blk = w[i];
+    const float d = scale_of(blk.d);
+    float* o = dst + i * kQ8_0Block;
+#if defined(__aarch64__)
+    const int8x16_t q[2] = {vld1q_s8(blk.qs), vld1q_s8(blk.qs + 16)};
+    for (int h = 0; h < 2; ++h) {
+      const int16x8_t lo = vmovl_s8(vget_low_s8(q[h]));
+      const int16x8_t hi = vmovl_high_s8(q[h]);
+      vst1q_f32(o + 16 * h, vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo))), d));
+      vst1q_f32(o + 16 * h + 4, vmulq_n_f32(vcvtq_f32_s32(vmovl_high_s16(lo)), d));
+      vst1q_f32(o + 16 * h + 8, vmulq_n_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi))), d));
+      vst1q_f32(o + 16 * h + 12, vmulq_n_f32(vcvtq_f32_s32(vmovl_high_s16(hi)), d));
+    }
+#else
+    for (std::int64_t j = 0; j < kQ8_0Block; ++j) o[j] = static_cast<float>(blk.qs[j]) * d;
+#endif
+  }
+}
+
+#if defined(__aarch64__)
+/// sum_j q[j] * x[j] over one block, unscaled, as 4 lanes. xv holds the
+/// block's 32 activations.
+inline float32x4_t block_dot(const std::int8_t* qs, const float32x4_t* xv) {
+  const int8x16_t q0 = vld1q_s8(qs);
+  const int8x16_t q1 = vld1q_s8(qs + 16);
+  const int16x8_t h[4] = {vmovl_s8(vget_low_s8(q0)), vmovl_high_s8(q0), vmovl_s8(vget_low_s8(q1)),
+                          vmovl_high_s8(q1)};
+  // Two chains, so the eight multiply-adds are not one dependency chain.
+  float32x4_t a = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(h[0]))), xv[0]);
+  float32x4_t b = vmulq_f32(vcvtq_f32_s32(vmovl_high_s16(h[0])), xv[1]);
+  for (int i = 1; i < 4; ++i) {
+    a = vfmaq_f32(a, vcvtq_f32_s32(vmovl_s16(vget_low_s16(h[i]))), xv[2 * i]);
+    b = vfmaq_f32(b, vcvtq_f32_s32(vmovl_high_s16(h[i])), xv[2 * i + 1]);
+  }
+  return vaddq_f32(a, b);
+}
+
+/// out[r] = x · w[r] for r < NR: one row of x against NR consecutive Q8_0
+/// rows with nb blocks each.
+template <int NR>
+void fused_rows(const float* x, const BlockQ8_0* w, float* out, std::int64_t nb) {
+  float32x4_t acc[NR];
+  for (int r = 0; r < NR; ++r) acc[r] = vdupq_n_f32(0.0f);
+  for (std::int64_t b = 0; b < nb; ++b) {
+    float32x4_t xv[8];
+    for (int i = 0; i < 8; ++i) xv[i] = vld1q_f32(x + b * kQ8_0Block + 4 * i);
+    for (int r = 0; r < NR; ++r) {
+      const BlockQ8_0& blk = w[r * nb + b];
+      acc[r] = vfmaq_n_f32(acc[r], block_dot(blk.qs, xv), scale_of(blk.d));
+    }
+  }
+  for (int r = 0; r < NR; ++r) out[r] = vaddvq_f32(acc[r]);
+}
+#endif
+
+/// The Q8_0 matmul. Threads split the output features exactly as for F32
+/// below, so here too the result does not depend on the thread count.
+void matmul_q8_0(const float* px, const BlockQ8_0* pw, float* po, std::int64_t m, std::int64_t k,
+                 std::int64_t n) {
+  const std::int64_t nb = k / kQ8_0Block;
+  const auto run = [&](std::int64_t begin, std::int64_t end) {
+    const std::int64_t j_end = std::min(end * kCols, n);
+#if defined(__aarch64__)
+    if (m < kFusedMaxRows) {
+      for (std::int64_t i = 0; i < m; ++i) {
+        const float* xi = px + i * k;
+        float* oi = po + i * n;
+        std::int64_t j = begin * kCols;
+        for (; j + kCols <= j_end; j += kCols) fused_rows<kCols>(xi, pw + j * nb, oi + j, nb);
+        for (; j < j_end; ++j) fused_rows<1>(xi, pw + j * nb, oi + j, nb);
+      }
+      return;
+    }
+#endif
+    // One scratch panel per thread, reused across calls; it grows to the
+    // largest NR * k seen and is never shrunk.
+    thread_local std::vector<float> scratch;
+    if (scratch.size() < static_cast<std::size_t>(kCols * k)) {
+      scratch.resize(static_cast<std::size_t>(kCols * k));
+    }
+    float* panel_w = scratch.data();
+    for (std::int64_t j = begin * kCols; j < j_end; j += kCols) {
+      const std::int64_t rows = std::min<std::int64_t>(kCols, j_end - j);
+      dequantize_rows(pw + j * nb, nb, rows, panel_w);
+      if (rows == kCols) {
+        panel<kCols>(px, panel_w, po + j, m, k, n);
+      } else {
+        for (std::int64_t r = 0; r < rows; ++r) panel<1>(px, panel_w + r * k, po + j + r, m, k, n);
+      }
+    }
+  };
+  const std::int64_t unit_macs = std::max<std::int64_t>(1, m * k * kCols);
+  kernel_parallel_for((n + kCols - 1) / kCols, (kMinChunkMacs + unit_macs - 1) / unit_macs,
+                      std::ref(run));
+}
+
 }  // namespace
 
 void matmul(const Tensor& x, const Tensor& w, Tensor& out) {
   require_matrix("x", x);
-  require_matrix("w", w);
+  require_matrix("w", w, /*q8_0_ok=*/true);
   require_matrix("out", out);
 
   const std::int64_t m = x.shape()[0];
@@ -174,6 +326,11 @@ void matmul(const Tensor& x, const Tensor& w, Tensor& out) {
   require_dim("w", w, 1, k, "in_features must match x width");
   require_dim("out", out, 0, m, "rows of x");
   require_dim("out", out, 1, n, "out_features of w");
+
+  if (w.dtype() == DType::Q8_0) {
+    matmul_q8_0(x.f32(), w.data_as<BlockQ8_0>(), out.f32(), m, k, n);
+    return;
+  }
 
   const float* px = x.f32();
   const float* pw = w.f32();

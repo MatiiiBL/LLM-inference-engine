@@ -16,7 +16,42 @@ using detail::require_dim;
 using detail::require_f32_contiguous_rank;
 using detail::require_same_shape;
 
+namespace {
+
+// embedding() for a Q8_0 table: the same loop, each element read as q * d.
+// Kept apart so the F32 path below stays exactly as it was.
+void embedding_q8_0(const Tensor& table, std::span<const std::int32_t> ids, Tensor& out) {
+  detail::require_q8_0_contiguous_rank("embedding", "table", table, 2);
+  require_f32_contiguous_rank("embedding", "out", out, 2);
+
+  const std::int64_t n_tokens = static_cast<std::int64_t>(ids.size());
+  const std::int64_t vocab_size = table.shape()[0];
+  const std::int64_t hidden = table.shape()[1];
+
+  require_dim("embedding", "out", out, 0, n_tokens, "one row per id");
+  require_dim("embedding", "out", out, 1, hidden, "table width");
+
+  float* dst = out.f32();
+
+  for (std::int64_t t = 0; t < n_tokens; ++t) {
+    const std::int64_t id = ids[static_cast<std::size_t>(t)];
+    if (id < 0 || id >= vocab_size) {
+      throw std::out_of_range("ref::embedding: token id " + std::to_string(id) +
+                              " out of range for vocab size " + std::to_string(vocab_size));
+    }
+    for (std::int64_t j = 0; j < hidden; ++j) {
+      dst[t * hidden + j] = detail::q8_0_at(table, id * hidden + j);
+    }
+  }
+}
+
+}  // namespace
+
 void embedding(const Tensor& table, std::span<const std::int32_t> ids, Tensor& out) {
+  if (table.dtype() == DType::Q8_0) {
+    embedding_q8_0(table, ids, out);
+    return;
+  }
   require_f32_contiguous_rank("embedding", "table", table, 2);
   require_f32_contiguous_rank("embedding", "out", out, 2);
 
