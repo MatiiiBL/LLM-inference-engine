@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
+import os
 import platform
 import sys
 from pathlib import Path
@@ -725,6 +726,14 @@ def gen_attention(w: Writer, model: Any, cfg: Any, tokenizer: Any, rot: Any) -> 
 
 def gen_model(w: Writer, model: Any, cfg: Any, tokenizer: Any, n_generate: int = 64) -> None:
     print("model/")
+    run_prompts(w, "model", "", model, cfg, tokenizer, n_generate)
+
+
+def run_prompts(
+    w: Writer, subdir: str, what_model: str, model: Any, cfg: Any, tokenizer: Any, n_generate: int
+) -> None:
+    """PROMPTS through `model`: ids, every hidden state, logits and a greedy
+    continuation per prompt, plus prompts.json, all under `subdir`/."""
     prompt_records = []
 
     for i, prompt in enumerate(PROMPTS):
@@ -739,14 +748,14 @@ def gen_model(w: Writer, model: Any, cfg: Any, tokenizer: Any, n_generate: int =
             f"expected {cfg.num_hidden_layers + 1} hidden states, got {len(hidden_states)}"
         )
 
-        w.array(f"model/p{i}_input_ids.npy", np.asarray(ids, dtype=np.int64), f"prompt {i} ids")
+        w.array(f"{subdir}/p{i}_input_ids.npy", np.asarray(ids, dtype=np.int64), f"prompt {i} ids{what_model}")
         for j, h in enumerate(hidden_states):
             if j < cfg.num_hidden_layers:
                 what = f"input to decoder layer {j}" + (" (embedding output)" if j == 0 else "")
             else:
                 what = "after the final norm"
-            w.array(f"model/p{i}_hidden_{j}.npy", h.squeeze(0), f"prompt {i}: {what}")
-        w.array(f"model/p{i}_logits.npy", out.logits.squeeze(0), f"prompt {i}: logits [n, vocab]")
+            w.array(f"{subdir}/p{i}_hidden_{j}.npy", h.squeeze(0), f"prompt {i}{what_model}: {what}")
+        w.array(f"{subdir}/p{i}_logits.npy", out.logits.squeeze(0), f"prompt {i}{what_model}: logits [n, vocab]")
 
         # Greedy continuation, one token at a time with the KV cache, exactly
         # what the engine does. argmax over the last position's logits.
@@ -767,9 +776,9 @@ def gen_model(w: Writer, model: Any, cfg: Any, tokenizer: Any, n_generate: int =
                 generated.append(next_id)
 
         w.array(
-            f"model/p{i}_greedy_ids.npy",
+            f"{subdir}/p{i}_greedy_ids.npy",
             np.asarray(generated, dtype=np.int64),
-            f"prompt {i}: {n_generate} greedy tokens (argmax, KV cache, no sampling)",
+            f"prompt {i}{what_model}: {n_generate} greedy tokens (argmax, KV cache, no sampling)",
         )
         prompt_records.append(
             {
@@ -785,7 +794,7 @@ def gen_model(w: Writer, model: Any, cfg: Any, tokenizer: Any, n_generate: int =
         print(f"  prompt {i}: {len(ids)} tokens, {len(hidden_states)} hidden states")
 
     w.json(
-        "model/prompts.json",
+        f"{subdir}/prompts.json",
         {
             "note": (
                 "hidden_{j} indices match transformers' output_hidden_states: "
@@ -796,9 +805,78 @@ def gen_model(w: Writer, model: Any, cfg: Any, tokenizer: Any, n_generate: int =
             "n_generate": n_generate,
             "prompts": prompt_records,
         },
-        "prompt texts, ids and greedy continuations",
+        f"prompt texts, ids and greedy continuations{what_model}",
     )
 
+
+# --------------------------------------------------------------------------
+# model_q8_0/: the same prompts on Q8_0-quantized weights
+# --------------------------------------------------------------------------
+
+QK8_0 = 32  # elements per Q8_0 block
+
+
+def round_half_away(v: torch.Tensor) -> torch.Tensor:
+    """std::round: to nearest, ties away from zero. torch.round ties to even."""
+    t = torch.trunc(v)
+    return t + torch.sign(v) * ((v - t).abs() >= 0.5).to(v.dtype)
+
+
+def q8_0_roundtrip(x: torch.Tensor, name: str) -> torch.Tensor:
+    """dequantize(quantize_q8_0(x)), the quantizer of include/minillm/loader.h.
+
+    Per block of 32 consecutive elements along the last dimension:
+      d = f16(max|x| / 127)       rounded to nearest even
+      q = clamp(round(x * (1 / d)), -127, 127), ties away from zero;
+          all zeros when d is below FLT_MIN
+    and the value the engine computes with is q * d, exact in float32. Every
+    step is one exactly rounded float32 operation (a division by a tensor,
+    not a Python scalar, so no reciprocal-multiply shortcut), so this is the
+    C++ quantizer bit for bit.
+    """
+    if x.dtype != torch.float32 or x.shape[-1] % QK8_0 != 0:
+        raise ValueError(f"{name}: need float32 with a last dimension divisible by {QK8_0}")
+    if not torch.isfinite(x).all():
+        raise ValueError(f"{name}: non-finite value")
+    b = x.reshape(-1, QK8_0)
+    amax = b.abs().amax(dim=1, keepdim=True)
+    d = (amax / torch.full_like(amax, 127.0)).to(torch.float16).to(torch.float32)
+    if torch.isinf(d).any():
+        raise ValueError(f"{name}: a block scale overflows float16")
+    tiny = torch.finfo(torch.float32).tiny
+    inv = torch.where(d >= tiny, torch.ones_like(d) / d, torch.zeros_like(d))
+    q = round_half_away(b * inv).clamp(-127.0, 127.0)
+    return (q * d).reshape(x.shape)
+
+
+def gen_model_q8_0(w: Writer, model: Any, cfg: Any, tokenizer: Any, n_generate: int = 64) -> None:
+    """model/ again, with every linear projection and the embedding (which is
+    also the tied LM head) replaced by its Q8_0 round trip; the norms stay
+    fp32. A Q8_0 model is an fp32 model with different weights, so this is
+    exactly what the engine's --weights q8_0 path must reproduce, at the
+    fp32 path's tolerances."""
+    print("model_q8_0/")
+    import copy
+
+    qmodel = copy.deepcopy(model)
+    with torch.no_grad():
+        for i, layer in enumerate(qmodel.model.layers):
+            for parent, projs in (
+                (layer.self_attn, ("q_proj", "k_proj", "v_proj", "o_proj")),
+                (layer.mlp, ("gate_proj", "up_proj", "down_proj")),
+            ):
+                for proj in projs:
+                    lin = getattr(parent, proj)
+                    lin.weight.copy_(q8_0_roundtrip(lin.weight, f"layer {i} {proj}"))
+        emb = qmodel.model.embed_tokens.weight
+        tied = qmodel.lm_head.weight.data_ptr() == emb.data_ptr()
+        if tied != bool(cfg.tie_word_embeddings):
+            raise RuntimeError("lm_head tying does not match config.tie_word_embeddings")
+        emb.copy_(q8_0_roundtrip(emb, "embed_tokens"))
+        if not tied:
+            qmodel.lm_head.weight.copy_(q8_0_roundtrip(qmodel.lm_head.weight, "lm_head"))
+    qmodel.eval()
+    run_prompts(w, "model_q8_0", " (q8_0 weights)", qmodel, cfg, tokenizer, n_generate)
 
 # --------------------------------------------------------------------------
 
@@ -869,11 +947,12 @@ def main(argv: Iterable[str] | None = None) -> int:
     gen_weights(w, model_dir, cfg)
     gen_attention(w, model, cfg, tokenizer, rot)
     gen_model(w, model, cfg, tokenizer)
+    gen_model_q8_0(w, model, cfg, tokenizer)
 
     w.finish(
         {
             "model_id": args.model_id,
-            "model_dir": str(model_dir.relative_to(REPO_ROOT)),
+            "model_dir": os.path.relpath(model_dir, REPO_ROOT),
             "generated_with": {
                 "python": platform.python_version(),
                 "torch": torch.__version__,
