@@ -571,15 +571,22 @@ struct EndToEnd {
   RunResult stop_at_eos;            ///< kOraclePrompts[1] again, stopping at eos
   RunResult multibyte;              ///< kMultiBytePrompt
   RunResult threaded;               ///< kOraclePrompts[0] again, at threaded_count()
+  RunResult q8_0;                   ///< kOraclePrompts[2] again, --weights q8_0
 };
 
+/// The prompt whose Q8_0 greedy continuation leaves the f32 one earliest
+/// (at token 20), so a Q8_0 run that matches it cannot be an f32 run.
+constexpr std::size_t kQ8_0Prompt = 2;
+
 std::vector<std::string> greedy_args(std::string_view prompt, std::size_t max_tokens,
-                                     bool ignore_eos, int threads) {
+                                     bool ignore_eos, int threads,
+                                     std::string_view weights = "f32") {
   std::vector<std::string> args = {"--model",       checkpoint_dir().string(),
                                    "--prompt",      std::string(prompt),
                                    "--max-tokens",  std::to_string(max_tokens),
                                    "--temperature", "0",
                                    "--threads",     std::to_string(threads),
+                                   "--weights",     std::string(weights),
                                    "--print-ids"};
   if (ignore_eos) args.emplace_back("--ignore-eos");
   return args;
@@ -612,13 +619,17 @@ const EndToEnd& end_to_end() {
       return r;
     }
     std::string missing;
+    std::vector<std::string> needed;
     for (std::size_t i = 0; i < kOraclePrompts.size(); ++i) {
       for (const char* kind : {"input_ids", "greedy_ids"}) {
-        const std::string rel = "model/p" + std::to_string(i) + "_" + kind + ".npy";
-        if (oracle_has(rel)) continue;
-        if (!missing.empty()) missing += ", ";
-        missing += rel;
+        needed.push_back("model/p" + std::to_string(i) + "_" + kind + ".npy");
       }
+    }
+    needed.push_back("model_q8_0/p" + std::to_string(kQ8_0Prompt) + "_greedy_ids.npy");
+    for (const std::string& rel : needed) {
+      if (oracle_has(rel)) continue;
+      if (!missing.empty()) missing += ", ";
+      missing += rel;
     }
     if (!missing.empty()) {
       r.skip_reason = "missing oracle data: " + missing + " — run `python oracle/generate.py`";
@@ -642,16 +653,19 @@ const EndToEnd& end_to_end() {
     }
     batch.push_back(greedy_args(kOraclePrompts[1], n_oracle[1], false, 1));
     batch.push_back(greedy_args(kMultiBytePrompt, kMultiByteTokens, false, 1));
+    batch.push_back(greedy_args(kOraclePrompts[kQ8_0Prompt], n_oracle[kQ8_0Prompt], true, 1,
+                                "q8_0"));
     std::vector<RunResult> results = run_all(batch, kRunsAtOnce);
     for (std::size_t i = 0; i < kOraclePrompts.size(); ++i) r.oracle[i] = std::move(results[i]);
     r.stop_at_eos = std::move(results[3]);
     r.multibyte = std::move(results[4]);
+    r.q8_0 = std::move(results[5]);
     r.threaded = run_cli(greedy_args(kOraclePrompts[0], n_oracle[0], true, threaded_count()));
 
     // Until every module the binary uses is implemented, it stops at the
     // first stub it reaches and says so.
     for (const RunResult* run : {&r.oracle[0], &r.oracle[1], &r.oracle[2], &r.stop_at_eos,
-                                 &r.multibyte, &r.threaded}) {
+                                 &r.multibyte, &r.threaded, &r.q8_0}) {
       if (run->exit_code != 0 && contains(run->err, "not implemented")) {
         r.skip_reason =
             "the engine is incomplete — " + line_containing(run->err, "not implemented");
@@ -684,7 +698,7 @@ struct FlagSpec {
   std::string_view name;
   bool takes_value;
 };
-constexpr std::array<FlagSpec, 12> kFlags = {{
+constexpr std::array<FlagSpec, 13> kFlags = {{
     {"--model", true},
     {"--prompt", true},
     {"--max-tokens", true},
@@ -694,6 +708,7 @@ constexpr std::array<FlagSpec, 12> kFlags = {{
     {"--repetition-penalty", true},
     {"--seed", true},
     {"--threads", true},
+    {"--weights", true},
     {"--ignore-eos", false},
     {"--print-ids", false},
     {"--help", false},
@@ -716,6 +731,7 @@ TEST_CASE("parse_args: defaults are the documented ones") {
   CHECK(o.sampling.repetition_penalty == 1.0f);
   CHECK(o.sampling.seed == 42u);
   CHECK(o.threads == 0);
+  CHECK(o.weights == DType::F32);
   CHECK_FALSE(o.ignore_eos);
   CHECK_FALSE(o.print_ids);
   CHECK_FALSE(o.help);
@@ -732,6 +748,7 @@ TEST_CASE("parse_args: every flag round-trips, as two arguments or as --flag=val
     CHECK(o.sampling.repetition_penalty == 1.3f);
     CHECK(o.sampling.seed == 18446744073709551615ull);
     CHECK(o.threads == 4);
+    CHECK(o.weights == DType::Q8_0);
     CHECK(o.ignore_eos);
     CHECK(o.print_ids);
     CHECK_FALSE(o.help);
@@ -739,10 +756,11 @@ TEST_CASE("parse_args: every flag round-trips, as two arguments or as --flag=val
   check_all(parse({"--model", "/m", "--prompt", "東京 = Tokyo", "--max-tokens", "7",
                    "--temperature", "0.7", "--top-k", "40", "--top-p", "0.9",
                    "--repetition-penalty", "1.3", "--seed", "18446744073709551615", "--threads",
-                   "4", "--ignore-eos", "--print-ids"}));
-  check_all(parse({"--print-ids", "--ignore-eos", "--threads=4", "--seed=18446744073709551615",
-                   "--repetition-penalty=1.3", "--top-p=0.9", "--top-k=40", "--temperature=0.7",
-                   "--max-tokens=7", "--prompt=東京 = Tokyo", "--model=/m"}));
+                   "4", "--weights", "q8_0", "--ignore-eos", "--print-ids"}));
+  check_all(parse({"--print-ids", "--ignore-eos", "--weights=q8_0", "--threads=4",
+                   "--seed=18446744073709551615", "--repetition-penalty=1.3", "--top-p=0.9",
+                   "--top-k=40", "--temperature=0.7", "--max-tokens=7", "--prompt=東京 = Tokyo",
+                   "--model=/m"}));
 }
 
 TEST_CASE("parse_args: boundary values are accepted") {
@@ -840,6 +858,10 @@ TEST_CASE("parse_args: malformed or out-of-range values name the flag and the va
       {"--threads", "-1", "an integer >= 0"},
       {"--threads", "4294967296", "an integer >= 0"},
       {"--threads", "many", "an integer >= 0"},
+      {"--weights", "q8", "f32 or q8_0"},
+      {"--weights", "Q8_0", "f32 or q8_0"},
+      {"--weights", "bf16", "f32 or q8_0"},
+      {"--weights", "", "f32 or q8_0"},
   };
   for (const Bad& c : cases) {
     const std::string arg = std::string(c.flag) + "=" + std::string(c.value);
@@ -893,6 +915,7 @@ TEST_CASE("the usage text lists exactly the flags the parser accepts, with their
   const std::pair<std::string_view, std::string_view> defaults[] = {
       {"--max-tokens", "64"}, {"--temperature", "0"}, {"--top-k", "0"},  {"--top-p", "1"},
       {"--repetition-penalty", "1"}, {"--seed", "42"}, {"--threads", "0"},
+      {"--weights", "f32"},
   };
   for (const auto& [flag, value] : defaults) {
     const std::string line = line_containing(std::string(cli::kUsage), std::string(flag) + " ");
@@ -1493,4 +1516,25 @@ TEST_CASE("end to end: streamed stdout is byte for byte a one-call decode of the
   CHECK(std::any_of(ids.begin(), ids.end(),
                     [&](std::int32_t id) { return !is_valid_utf8(tok->decode_token(id)); }));
   CHECK(is_valid_utf8(e2e->multibyte.out));
+}
+
+TEST_CASE("end to end: --weights q8_0 reproduces torch's Q8_0 model, not the f32 one") {
+  const EndToEnd* e2e = e2e_or_skip();
+  if (!e2e) return;
+  const std::string base = "p" + std::to_string(kQ8_0Prompt) + "_greedy_ids.npy";
+  const std::vector<std::int32_t> q8 = oracle_npy("model_q8_0/" + base).as_i32_narrowing();
+  const std::vector<std::int32_t> f32 = oracle_npy("model/" + base).as_i32_narrowing();
+  REQUIRE_MESSAGE(q8 != f32, "the q8_0 and f32 oracles agree on prompt "
+                                 << kQ8_0Prompt << ", so this run could not tell them apart");
+
+  const RunResult& run = e2e->q8_0;
+  assert_equal(generated_ids(run), q8, "prompt 2 greedy ids at --weights q8_0");
+  // The banner names the format and the resident weight bytes: 143 MB for
+  // Q8_0 against 538 MB for f32.
+  const std::string q8_banner = line_containing(run.err, "minillm: loaded ");
+  const std::string f32_banner = line_containing(e2e->oracle[kQ8_0Prompt].err, "minillm: loaded ");
+  CAPTURE(q8_banner);
+  CAPTURE(f32_banner);
+  CHECK(contains(q8_banner, "; q8_0 weights, 143 MB)"));
+  CHECK(contains(f32_banner, "; f32 weights, 538 MB)"));
 }
