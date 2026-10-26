@@ -10,6 +10,9 @@
 //     every hidden state in layer order, the final logits, the 64-token
 //     greedy generation id for id, prefill-then-decode against one-shot
 //     prefill, reset(), and the post-RoPE keys the cache ends up holding.
+//   * The same model with Q8_0 weights (quantize_weights_q8_0) against
+//     oracle/data/model_q8_0/, which torch computed on the same quantized
+//     weights: hidden states, logits and greedy ids, to the same tolerances.
 //
 // The SmolLM2 cases print the measured error per prompt (max abs, max rel,
 // and the share of the tolerance the worst element uses). Run them on the
@@ -21,7 +24,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
+#include <functional>
 #include <initializer_list>
 #include <numeric>
 #include <span>
@@ -35,6 +40,7 @@
 #include "common/allclose.h"
 #include "common/oracle.h"
 #include "common/random.h"
+#include "common/thread_invariant.h"
 #include "common/tolerances.h"
 #include "minillm/config.h"
 #include "minillm/kv_cache.h"
@@ -305,15 +311,33 @@ Model smollm2(std::int64_t max_seq_len = kMaxSeq) {
   return Model(smollm2_config(), smollm2_weights(), max_seq_len);
 }
 
-std::string prompt_file(int p, const std::string& what) {
-  return "model/p" + std::to_string(p) + "_" + what + ".npy";
+/// smollm2_weights() through quantize_weights_q8_0, once per process. The
+/// copy shares the F32 tensors until each is replaced, so the F32 set is
+/// untouched.
+const Weights& smollm2_q8_0_weights() {
+  static const Weights weights = [] {
+    Weights w = smollm2_weights();
+    quantize_weights_q8_0(w, smollm2_config());
+    return w;
+  }();
+  return weights;
 }
 
-std::vector<std::string> prompt_files(int p) {
-  std::vector<std::string> files = {prompt_file(p, "input_ids"), prompt_file(p, "logits"),
-                                    prompt_file(p, "greedy_ids")};
+Model smollm2_q8_0(std::int64_t max_seq_len = kMaxSeq) {
+  return Model(smollm2_config(), smollm2_q8_0_weights(), max_seq_len);
+}
+
+/// An oracle file of prompt p: `dir` is "model" for the F32 weights and
+/// "model_q8_0" for the quantized ones.
+std::string prompt_file(int p, const std::string& what, const std::string& dir = "model") {
+  return dir + "/p" + std::to_string(p) + "_" + what + ".npy";
+}
+
+std::vector<std::string> prompt_files(int p, const std::string& dir = "model") {
+  std::vector<std::string> files = {prompt_file(p, "input_ids", dir), prompt_file(p, "logits", dir),
+                                    prompt_file(p, "greedy_ids", dir)};
   for (std::int64_t j = 0; j <= smollm2_config().num_hidden_layers; ++j) {
-    files.push_back(prompt_file(p, "hidden_" + std::to_string(j)));
+    files.push_back(prompt_file(p, "hidden_" + std::to_string(j), dir));
   }
   return files;
 }
@@ -658,18 +682,22 @@ TEST_CASE("the tiny model matches a ref:: forward pass, tied and untied, prefill
 // SmolLM2-135M against the oracle
 // ===========================================================================
 
-TEST_CASE("SmolLM2: every hidden state matches torch in layer order, and so do the logits") {
-  if (skip_without_checkpoint()) return;
+namespace {
+
+/// Every hidden state of each prompt, in layer order, and the last row of
+/// the logits, from `make`'s model against the oracle files in `dir`.
+void check_against_torch(const std::function<Model()>& make, const std::string& dir) {
   const std::int64_t n_layers = smollm2_config().num_hidden_layers;
   const std::int64_t vocab = smollm2_config().vocab_size;
 
   for (int p = 0; p < kPrompts; ++p) {
-    MINILLM_SKIP_WITHOUT_ORACLE((prompt_files(p)));
+    MINILLM_SKIP_WITHOUT_ORACLE((prompt_files(p, dir)));
     const std::vector<std::int32_t> ids = prompt_ids(p);
     const auto n = static_cast<std::int64_t>(ids.size());
-    const std::string label = "p" + std::to_string(p) + " (" + std::to_string(n) + " tokens)";
+    const std::string label =
+        dir + " p" + std::to_string(p) + " (" + std::to_string(n) + " tokens)";
 
-    Model model = smollm2();
+    Model model = make();
     HookRecorder rec;
     model.set_hidden_state_hook(rec.hook());
     const std::span<const float> logits = model.forward(ids, 0);
@@ -681,7 +709,8 @@ TEST_CASE("SmolLM2: every hidden state matches torch in layer order, and so do t
     std::int64_t abs_at = 0, use_at = 0;
     for (std::int64_t j = 0; j <= n_layers; ++j) {
       const Tensor& actual = rec.states[static_cast<std::size_t>(j)];
-      const Tensor expected = oracle_npy(prompt_file(p, "hidden_" + std::to_string(j))).to_tensor();
+      const Tensor expected =
+          oracle_npy(prompt_file(p, "hidden_" + std::to_string(j), dir)).to_tensor();
       const CloseResult r = compare(actual, expected, tol::kHiddenState);
       const double use = tolerance_use(span_of(actual), span_of(expected), tol::kHiddenState);
       if (r.max_abs_error > max_abs) {
@@ -701,7 +730,7 @@ TEST_CASE("SmolLM2: every hidden state matches torch in layer order, and so do t
       }
     }
 
-    const std::vector<float> all = oracle_npy(prompt_file(p, "logits")).as_f32();
+    const std::vector<float> all = oracle_npy(prompt_file(p, "logits", dir)).as_f32();
     REQUIRE(all.size() == static_cast<std::size_t>(n * vocab));
     const std::span<const float> last(all.data() + (n - 1) * vocab, static_cast<std::size_t>(vocab));
     const CloseResult lr = compare(logits, last, tol::kLogits);
@@ -715,13 +744,13 @@ TEST_CASE("SmolLM2: every hidden state matches torch in layer order, and so do t
   }
 }
 
-TEST_CASE("SmolLM2: 64 greedy tokens reproduce torch's, id for id, for every prompt") {
-  if (skip_without_checkpoint()) return;
-  Model model = smollm2();
+/// kGenerate greedy tokens per prompt from `model`, against `dir`'s ids.
+void check_greedy(Model& model, const std::string& dir) {
   for (int p = 0; p < kPrompts; ++p) {
-    MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(p, "input_ids"), prompt_file(p, "greedy_ids")});
+    MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(p, "input_ids"), prompt_file(p, "greedy_ids", dir)});
     const std::vector<std::int32_t> ids = prompt_ids(p);
-    const std::vector<std::int32_t> expected = oracle_npy(prompt_file(p, "greedy_ids")).as_i32_narrowing();
+    const std::vector<std::int32_t> expected =
+        oracle_npy(prompt_file(p, "greedy_ids", dir)).as_i32_narrowing();
     REQUIRE(static_cast<std::int64_t>(expected.size()) == kGenerate);
 
     model.reset();
@@ -732,8 +761,21 @@ TEST_CASE("SmolLM2: 64 greedy tokens reproduce torch's, id for id, for every pro
       got.push_back(next);
       if (i + 1 < kGenerate) logits = model.forward(std::span(&next, 1), model.kv_cache().seq_len());
     }
-    assert_equal(got, expected, "p" + std::to_string(p) + " greedy ids");
+    assert_equal(got, expected, dir + " p" + std::to_string(p) + " greedy ids");
   }
+}
+
+}  // namespace
+
+TEST_CASE("SmolLM2: every hidden state matches torch in layer order, and so do the logits") {
+  if (skip_without_checkpoint()) return;
+  check_against_torch([] { return smollm2(); }, "model");
+}
+
+TEST_CASE("SmolLM2: 64 greedy tokens reproduce torch's, id for id, for every prompt") {
+  if (skip_without_checkpoint()) return;
+  Model model = smollm2();
+  check_greedy(model, "model");
 }
 
 TEST_CASE("SmolLM2: prefill then one decode step agrees with a one-shot prefill") {
@@ -855,4 +897,211 @@ TEST_CASE("SmolLM2: a moved-to model keeps its weights, cache and position") {
   CHECK(moved.kv_cache().seq_len() == n - 1);
   const std::span<const float> got = moved.forward(std::span(ids).last(1), n - 1);
   CHECK(std::equal(got.begin(), got.end(), expected.begin(), expected.end()));
+}
+
+// ===========================================================================
+// Q8_0 weights
+// ===========================================================================
+
+namespace {
+
+/// tiny_config() with every matmul width a whole number of Q8_0 blocks:
+/// hidden 64, intermediate 96, q_dim 32, kv_dim 16.
+ModelConfig tiny_q8_0_config() {
+  ModelConfig c = tiny_config();
+  c.hidden_size = 64;
+  c.intermediate_size = 96;
+  c.head_dim = 8;
+  return c;
+}
+
+bool is_matmul_weight(const std::string& name) {
+  return !name.ends_with("norm.weight");
+}
+
+}  // namespace
+
+TEST_CASE("quantize_weights_q8_0 quantizes the matmul weights and the embedding, nothing else") {
+  for (const bool tied : {true, false}) {
+    CAPTURE(tied);
+    ModelConfig cfg = tiny_q8_0_config();
+    cfg.tie_word_embeddings = tied;
+    const Weights original = random_weights(cfg, 300);
+    Weights w = original;
+    quantize_weights_q8_0(w, cfg);
+
+    REQUIRE(w.names() == original.names());
+    std::size_t expected_bytes = 0;
+    for (const std::string& name : w.names()) {
+      CAPTURE(name);
+      const Tensor& t = w.get(name);
+      const Tensor& before = original.get(name);
+      CHECK(t.shape() == before.shape());
+      if (is_matmul_weight(name)) {
+        REQUIRE(t.dtype() == DType::Q8_0);
+        const Tensor want = quantize_q8_0(before);
+        CHECK(std::memcmp(t.data(), want.data(), t.nbytes()) == 0);
+        expected_bytes += static_cast<std::size_t>(t.numel()) / 32 * 34;
+      } else {
+        CHECK(t.dtype() == DType::F32);
+        CHECK(t.data() == before.data());  // the same tensor, not a copy
+        expected_bytes += static_cast<std::size_t>(t.numel()) * 4;
+      }
+      // The F32 originals are untouched: replace() swaps handles.
+      CHECK(before.dtype() == DType::F32);
+    }
+    CHECK(w.bytes() == expected_bytes);
+  }
+}
+
+TEST_CASE("quantize_weights_q8_0 names the tensor it cannot quantize") {
+  const ModelConfig cfg = tiny_q8_0_config();
+  const Weights w = random_weights(cfg, 310);
+
+  Weights missing = edited(w, {"model.layers.1.mlp.up_proj.weight"});
+  CHECK_THROWS_WITH_AS(quantize_weights_q8_0(missing, cfg),
+                       doctest::Contains("missing tensor 'model.layers.1.mlp.up_proj.weight'"),
+                       std::runtime_error);
+
+  Weights twice = w;
+  quantize_weights_q8_0(twice, cfg);
+  CHECK_THROWS_WITH_AS(quantize_weights_q8_0(twice, cfg),
+                       doctest::Contains("'model.embed_tokens.weight' is q8_0"),
+                       std::runtime_error);
+
+  Tensor bad = w.get("model.layers.0.self_attn.v_proj.weight").copy_contiguous();
+  bad.f32()[5] = std::numeric_limits<float>::infinity();
+  Weights with_inf = edited(w, {}, {{"model.layers.0.self_attn.v_proj.weight", bad}});
+  CHECK_THROWS_WITH_AS(quantize_weights_q8_0(with_inf, cfg),
+                       doctest::Contains("tensor 'model.layers.0.self_attn.v_proj.weight'"),
+                       std::invalid_argument);
+
+  // Widths that are not whole blocks: tiny_config() has hidden 12.
+  Weights narrow = random_weights(tiny_config(), 311);
+  CHECK_THROWS_WITH_AS(quantize_weights_q8_0(narrow, tiny_config()),
+                       doctest::Contains("multiple of 32"), std::invalid_argument);
+}
+
+TEST_CASE("a Q8_0 tiny model matches a ref:: forward pass on the same weights") {
+  // ref::matmul and ref::embedding read Q8_0 too, so ref_forward on the
+  // quantized Weights is the obvious forward pass of the quantized model.
+  for (const bool tied : {true, false}) {
+    CAPTURE(tied);
+    ModelConfig cfg = tiny_q8_0_config();
+    cfg.tie_word_embeddings = tied;
+    Weights w = random_weights(cfg, tied ? 320 : 330);
+    quantize_weights_q8_0(w, cfg);
+    const std::vector<std::int32_t> ids = random_ids(9, 40, 21);
+    const RefPass expected = ref_forward(cfg, w, ids);
+
+    Model model(cfg, w, 16);
+    HookRecorder rec;
+    model.set_hidden_state_hook(rec.hook());
+    model.forward(std::span(ids).first(6), 0);
+    for (std::size_t j = 0; j < rec.states.size(); ++j) {
+      assert_allclose(rec.states[j], expected.hidden[j].slice(0, 0, 6).copy_contiguous(),
+                      tol::kHiddenState,
+                      "tiny q8_0 prefill, " + hidden_state_name(static_cast<std::int64_t>(j), 2));
+    }
+    std::span<const float> logits;
+    for (std::int64_t t = 6; t < 9; ++t) {
+      logits = model.forward(std::span(ids).subspan(static_cast<std::size_t>(t), 1), t);
+    }
+    assert_allclose(logits, expected.logits, tol::kLogits, "tiny q8_0 logits after decode");
+  }
+}
+
+TEST_CASE("Q8_0 weights: the model checks dtypes per tensor") {
+  const ModelConfig cfg = tiny_q8_0_config();
+  const Weights w = random_weights(cfg, 340);
+
+  // Any mix of F32 and Q8_0 matmul weights is a valid model.
+  const std::string q = "model.layers.0.self_attn.q_proj.weight";
+  CHECK_NOTHROW(Model(cfg, edited(w, {q}, {{q, quantize_q8_0(w.get(q))}}), 16));
+
+  // Norm weights must stay F32.
+  const std::string norm = "model.layers.1.post_attention_layernorm.weight";
+  const Tensor norm_q8 = quantize_q8_0(random_tensor(Shape{cfg.hidden_size}, 341));
+  CHECK(contains(constructor_error(cfg, edited(w, {norm}, {{norm, norm_q8}})),
+                 "'" + norm + "' is q8_0[64], expected f32[64]"));
+
+  // A matmul weight in any other dtype names both acceptable ones.
+  const std::string k = "model.layers.1.self_attn.k_proj.weight";
+  const std::string msg = constructor_error(
+      cfg, edited(w, {k}, {{k, Tensor::zeros(Shape{cfg.kv_dim(), cfg.hidden_size}, DType::BF16)}}));
+  CHECK(contains(msg, "'" + k + "' is bf16[16, 64], expected f32[16, 64] or q8_0[16, 64]"));
+}
+
+TEST_CASE("Q8_0 weights, tied: a stray lm_head.weight must be the quantized embed_tokens") {
+  const ModelConfig cfg = tiny_q8_0_config();
+  REQUIRE(cfg.tie_word_embeddings);
+  const Weights w = random_weights(cfg, 350);
+  const Tensor embed = w.get("model.embed_tokens.weight");
+  const std::vector<std::int32_t> ids = random_ids(5, 40, 23);
+
+  // quantize_weights_q8_0 quantizes a stray copy too, deterministically, so
+  // it still equals embed_tokens byte for byte.
+  Weights with_copy = edited(w, {}, {{"lm_head.weight", embed.copy_contiguous()}});
+  quantize_weights_q8_0(with_copy, cfg);
+  REQUIRE(with_copy.get("lm_head.weight").dtype() == DType::Q8_0);
+  Model model(cfg, with_copy, 16);
+  Weights plain = w;
+  quantize_weights_q8_0(plain, cfg);
+  Model reference(cfg, plain, 16);
+  const std::span<const float> a = model.forward(ids, 0);
+  const std::vector<float> got(a.begin(), a.end());
+  const std::span<const float> b = reference.forward(ids, 0);
+  CHECK(std::equal(b.begin(), b.end(), got.begin(), got.end()));
+
+  // An F32 copy next to a Q8_0 embed_tokens is a different matrix.
+  Weights mixed = plain;
+  mixed.insert("lm_head.weight", embed.copy_contiguous());
+  CHECK(contains(constructor_error(cfg, mixed),
+                 "lm_head.weight differs from model.embed_tokens.weight"));
+}
+
+TEST_CASE("from_dir takes F32 or Q8_0 weights and rejects other dtypes before loading") {
+  // The directory does not exist, so reaching the loader would be a
+  // runtime_error, not an invalid_argument.
+  CHECK_THROWS_WITH_AS(Model::from_dir("/no/such/model", 16, DType::BF16),
+                       doctest::Contains("weight_dtype must be f32 or q8_0, got bf16"),
+                       std::invalid_argument);
+  CHECK_THROWS_AS(Model::from_dir("/no/such/model", 16, DType::Q8_0), std::runtime_error);
+}
+
+TEST_CASE("SmolLM2 q8_0: every hidden state matches torch's Q8_0 model, and so do the logits") {
+  if (skip_without_checkpoint()) return;
+  check_against_torch([] { return smollm2_q8_0(); }, "model_q8_0");
+}
+
+TEST_CASE("SmolLM2 q8_0: 64 greedy tokens reproduce torch's Q8_0 model, id for id") {
+  if (skip_without_checkpoint()) return;
+  Model model = smollm2_q8_0();
+  check_greedy(model, "model_q8_0");
+}
+
+TEST_CASE("SmolLM2 q8_0: from_dir quantizes the same weights, and logits are thread-invariant") {
+  if (skip_without_checkpoint()) return;
+  MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(2, "input_ids")});
+  const std::vector<std::int32_t> ids = prompt_ids(2);
+  const auto n = static_cast<std::int64_t>(ids.size());
+  const auto vocab = smollm2_config().vocab_size;
+
+  // Prefill all but the last token, then decode it: both kernels (the
+  // panel kernel for the prefill, the fused one for the decode step).
+  const auto run = [&](Model& m) {
+    m.reset();
+    m.forward(std::span(ids).first(ids.size() - 1), 0);
+    const std::span<const float> l = m.forward(std::span(ids).last(1), n - 1);
+    Tensor out = Tensor::empty(Shape{vocab});
+    std::copy(l.begin(), l.end(), out.f32());
+    return out;
+  };
+  Model shared = smollm2_q8_0(32);
+  const Tensor expected = check_thread_invariant("SmolLM2 q8_0 decode logits",
+                                                 [&] { return run(shared); });
+
+  Model loaded = Model::from_dir(models_dir() / kModel, 32, DType::Q8_0);
+  const Tensor got = run(loaded);
+  CHECK(std::memcmp(got.data(), expected.data(), got.nbytes()) == 0);
 }
