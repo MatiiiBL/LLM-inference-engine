@@ -290,21 +290,21 @@ time.
 ## Working on a module
 
 Each module is owned by one workflow with its own file in
-[`docs/workflows/`](docs/workflows/) listing the files it owns, the oracle data
+`docs/workflows/` listing the files it owns, the oracle data
 it tests against, and its done criteria. These are local-only, as noted above.
 
 | | Workflow | Owns |
 | --- | --- | --- |
-| 01 | [loader](docs/workflows/01-loader.md) | `src/loader/` |
-| 02 | [tokenizer](docs/workflows/02-tokenizer.md) | `src/tokenizer/` |
-| 03 | [norm + elementwise](docs/workflows/03-norm-elementwise.md) | `src/ops/norm.cpp`, `src/ops/elementwise.cpp` |
-| 04 | [matmul](docs/workflows/04-matmul.md) | `src/ops/matmul.cpp` |
-| 05 | [rope](docs/workflows/05-rope.md) | `src/ops/rope.cpp` |
-| 06 | [attention + KV cache](docs/workflows/06-attention-kv.md) | `src/attention/` |
-| 07 | [sampling](docs/workflows/07-sampling.md) | `src/sampling/` |
-| 08 | [runtime](docs/workflows/08-runtime.md) | `src/runtime/` |
-| 09 | [cli](docs/workflows/09-cli.md) | `src/cli/` |
-| 10 | [bench + CI](docs/workflows/10-bench-ci.md) | `bench/`, `ci/`, `.github/workflows/` |
+| 01 | loader | `src/loader/` |
+| 02 | tokenizer | `src/tokenizer/` |
+| 03 | norm + elementwise | `src/ops/norm.cpp`, `src/ops/elementwise.cpp` |
+| 04 | matmul | `src/ops/matmul.cpp` |
+| 05 | rope | `src/ops/rope.cpp` |
+| 06 | attention + KV cache | `src/attention/` |
+| 07 | sampling | `src/sampling/` |
+| 08 | runtime | `src/runtime/` |
+| 09 | cli | `src/cli/` |
+| 10 | bench + CI | `bench/`, `ci/`, `.github/workflows/` |
 
 Three rules, in priority order:
 
