@@ -50,6 +50,9 @@ struct Options {
   /// F32, BF16 (convert_weights_bf16 at load) or Q8_0 (quantize_weights_q8_0);
   /// unset is --weights auto: BF16 where that is lossless, F32 otherwise.
   std::optional<DType> weights;
+  /// What the KV cache stores keys and values as: F32 (exact) or BF16
+  /// (opt-in, lossy). Model's kv_dtype, for the model and a --draft q8_0 copy.
+  DType kv_cache = DType::F32;
   Draft draft = Draft::kNone;
   /// SpeculativeParams::num_draft; only read with a draft.
   std::int64_t num_draft = 4;
@@ -81,6 +84,7 @@ inline constexpr std::string_view kUsage =
     "  --seed <n>                                          (default 42)\n"
     "  --threads <n>              threads to use, 0 = auto (default 0)\n"
     "  --weights <format>         auto, f32, bf16 or q8_0  (default auto)\n"
+    "  --kv-cache <format>        f32 or bf16              (default f32)\n"
     "  --draft <source>           none, q8_0 or ngram      (default none)\n"
     "  --num-draft <n>            draft tokens per step    (default 4)\n"
     "  --ngram <n>                longest n-gram looked up (default 3)\n"
@@ -100,6 +104,10 @@ inline constexpr std::string_view kUsage =
     "--weights bf16 insists on bf16, and fails where it would round a value.\n"
     "--weights q8_0 rounds the projections and the embedding to 8 bits at load\n"
     "(143 MB instead of 538 MB for SmolLM2-135M); arithmetic stays f32.\n"
+    "--kv-cache bf16 stores the keys and values in bf16, half the memory of f32\n"
+    "(23 KB instead of 46 KB per position for SmolLM2-135M). Unlike --weights\n"
+    "bf16 it rounds every key and value, so the output can differ from f32's;\n"
+    "arithmetic stays f32. It applies to a --draft q8_0 copy too.\n"
     "--draft turns on speculative decoding: a drafter proposes --num-draft\n"
     "tokens (1 to 31), and one pass of the model checks them all and keeps\n"
     "those it would have chosen itself. Greedy output is plain decoding's, but\n"
@@ -239,6 +247,15 @@ inline Options parse_args(std::span<const std::string_view> args) {
       } else {
         throw UsageError("--weights must be auto, f32, bf16 or q8_0, got '" + std::string(v) +
                          "'");
+      }
+    } else if (flag == "--kv-cache") {
+      const std::string_view v = value();
+      if (v == "f32") {
+        opts.kv_cache = DType::F32;
+      } else if (v == "bf16") {
+        opts.kv_cache = DType::BF16;
+      } else {
+        throw UsageError("--kv-cache must be f32 or bf16, got '" + std::string(v) + "'");
       }
     } else if (flag == "--draft") {
       const std::string_view v = value();

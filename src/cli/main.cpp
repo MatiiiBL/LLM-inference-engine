@@ -137,14 +137,15 @@ int run(const minillm::cli::Options& opts) {
     Weights draft_weights = weights;
     quantize_weights_q8_0(draft_weights, cfg);
     draft_bytes = draft_weights.bytes();
-    draft_model.emplace(cfg, std::move(draft_weights), n_prompt + opts.max_tokens);
+    draft_model.emplace(cfg, std::move(draft_weights), n_prompt + opts.max_tokens,
+                        opts.kv_cache);
   }
   // Each tensor's F32 storage is freed as soon as its BF16 or Q8_0 copy
   // replaces it, so the weights never take more than the F32 checkpoint plus
   // one converted tensor.
   const auto [format, why] = choose_weights(opts.weights, weights, cfg);
   const std::size_t weight_bytes = weights.bytes();
-  Model model(std::move(cfg), std::move(weights), n_prompt + opts.max_tokens);
+  Model model(std::move(cfg), std::move(weights), n_prompt + opts.max_tokens, opts.kv_cache);
   const ModelConfig& mc = model.config();
   // Calls too small to gain from the efficiency cores use at most the
   // performance cores' threads, which is ThreadPool's default size.
@@ -157,12 +158,14 @@ int run(const minillm::cli::Options& opts) {
           : std::to_string(threads) + " thread(s)";
   std::fprintf(stderr,
                "minillm: loaded %s (%s, %lld layers, hidden %lld, vocab %lld) in %.2f s; "
-               "%s weights%s, %.1f MB; %s\n",
+               "%s weights%s, %.1f MB; %s; %s KV cache, %.1f MB\n",
                opts.model_dir.string().c_str(), mc.model_type.c_str(),
                static_cast<long long>(mc.num_hidden_layers),
                static_cast<long long>(mc.hidden_size), static_cast<long long>(mc.vocab_size),
                seconds_between(t_load, Clock::now()), dtype_name(format), why.c_str(),
-               static_cast<double>(weight_bytes) / 1e6, thread_count.c_str());
+               static_cast<double>(weight_bytes) / 1e6, thread_count.c_str(),
+               dtype_name(model.kv_cache().dtype()),
+               static_cast<double>(model.kv_cache().bytes()) / 1e6);
   // The drafter, if any, and the decoder over it.
   std::optional<DraftModel> q8_0_draft;
   std::optional<NgramDraft> ngram_draft;
