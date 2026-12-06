@@ -10,6 +10,12 @@
 // only), so greedy results are compared against its documented rule instead:
 // the first NaN if there is one, else the first index of the maximum, i.e.
 // std::max_element.
+//
+// distribution(), sample_from() and uniform() (speculative decoding) are
+// checked here where the answer is exact: one-hot rows, the support, the
+// probabilities against a double-precision reference, and draws pinned to
+// mt19937_64's output. That sample() draws from distribution() statistically
+// is tests/speculative's job, next to the other chi-square tests.
 
 #include <doctest/doctest.h>
 
@@ -26,7 +32,9 @@
 #include <string>
 #include <vector>
 
+#include "common/allclose.h"
 #include "common/random.h"
+#include "common/tolerances.h"
 #include "minillm/sampler.h"
 
 using namespace minillm;
@@ -83,8 +91,9 @@ std::set<std::int32_t> drawn(const std::vector<std::int64_t>& counts) {
 }
 
 /// Stages 1-4 written the obvious way — a full stable sort, double-precision
-/// softmax — returning the ids a correct sampler is allowed to return.
-std::set<std::int32_t> reference_support(std::vector<float> logits,
+/// softmax. Returns the kept ids, most likely first, and leaves `logits`
+/// penalized and divided by the temperature.
+std::vector<std::int32_t> reference_kept(std::vector<float>& logits,
                                          std::span<const std::int32_t> history,
                                          const SamplingParams& p) {
   const std::set<std::int32_t> distinct(history.begin(), history.end());
@@ -117,7 +126,34 @@ std::set<std::int32_t> reference_support(std::vector<float> logits,
     }
     ids.resize(keep);
   }
+  return ids;
+}
+
+/// The ids a correct sampler is allowed to return.
+std::set<std::int32_t> reference_support(std::vector<float> logits,
+                                         std::span<const std::int32_t> history,
+                                         const SamplingParams& p) {
+  const std::vector<std::int32_t> ids = reference_kept(logits, history, p);
   return {ids.begin(), ids.end()};
+}
+
+/// The probability of each id: the double-precision softmax over the kept
+/// ids, 0 elsewhere.
+std::vector<float> reference_distribution(std::vector<float> logits,
+                                          std::span<const std::int32_t> history,
+                                          const SamplingParams& p) {
+  const std::vector<std::int32_t> ids = reference_kept(logits, history, p);
+  const double max_logit = logits[static_cast<std::size_t>(ids[0])];
+  double total = 0.0;
+  for (const std::int32_t id : ids) {
+    total += std::exp(logits[static_cast<std::size_t>(id)] - max_logit);
+  }
+  std::vector<float> probs(logits.size(), 0.0f);
+  for (const std::int32_t id : ids) {
+    probs[static_cast<std::size_t>(id)] =
+        static_cast<float>(std::exp(logits[static_cast<std::size_t>(id)] - max_logit) / total);
+  }
+  return probs;
 }
 
 /// Logits whose softmax at temperature 1 is exactly `probs`.
@@ -710,4 +746,228 @@ TEST_CASE("NaN and infinite logits never break a draw") {
   p.top_k = 3;
   p.top_p = 0.99f;
   CHECK(drawn(draw_counts(p, {-kInf, 0.0f, -kInf, 0.0f}, 500)) == std::set<std::int32_t>{1, 3});
+}
+
+// --- distribution(), sample_from() and uniform() ----------------------------
+//
+// The speculative decoder's view of the same stages. What is exact is checked
+// exactly here; tests/speculative checks with chi-square that sample()'s
+// draws follow distribution(), for every stage combination.
+
+namespace {
+
+std::vector<float> distribution_of(const Sampler& sampler, const std::vector<float>& row,
+                                   std::span<const std::int32_t> history = {}) {
+  std::vector<float> probs(row.size(), -1.0f);  // every entry must be written
+  sampler.distribution(row, history, probs);
+  return probs;
+}
+
+/// True if `probs` is exactly 1 at `id` and exactly 0 everywhere else.
+bool one_hot_at(const std::vector<float>& probs, std::int32_t id) {
+  for (std::size_t i = 0; i < probs.size(); ++i) {
+    if (probs[i] != (static_cast<std::int32_t>(i) == id ? 1.0f : 0.0f)) return false;
+  }
+  return true;
+}
+
+std::set<std::int32_t> support(const std::vector<float>& probs) {
+  std::set<std::int32_t> ids;
+  for (std::size_t i = 0; i < probs.size(); ++i) {
+    if (probs[i] > 0.0f) ids.insert(static_cast<std::int32_t>(i));
+  }
+  return ids;
+}
+
+/// Engine output i of mt19937_64(seed), as uniform() maps it.
+std::vector<double> engine_uniforms(std::uint64_t seed, int count) {
+  std::mt19937_64 engine(seed);
+  std::vector<double> u;
+  for (int i = 0; i < count; ++i) u.push_back(static_cast<double>(engine() >> 11) * 0x1.0p-53);
+  return u;
+}
+
+}  // namespace
+
+TEST_CASE("distribution is one-hot at sample()'s id wherever sample() takes no draw") {
+  // Greedy, with ties and with the penalty, which runs first.
+  for (const float temperature : {0.0f, -1.0f}) {
+    for (std::uint64_t seed = 0; seed < 8; ++seed) {
+      for (const float penalty : {1.0f, 1.5f}) {
+        SamplingParams p = with_temperature(temperature, seed);
+        p.top_k = 3;
+        p.top_p = 0.5f;
+        p.repetition_penalty = penalty;
+        Sampler sampler(p);
+        const std::vector<std::int32_t> history = random_ids(10, 64, seed);
+        for (const std::vector<float>& row : {random_row(64, seed), tied_row(64, seed)}) {
+          CHECK(one_hot_at(distribution_of(sampler, row, history),
+                           sample_copy(sampler, row, history)));
+        }
+      }
+    }
+  }
+  // NaN under greedy decoding: the first NaN, as torch.argmax.
+  Sampler greedy(SamplingParams{});
+  for (const std::vector<float>& row :
+       {std::vector<float>{1.0f, 3.0f, kNaN, 2.0f}, std::vector<float>{kNaN, kNaN},
+        std::vector<float>{-kInf, kInf, kNaN}}) {
+    const std::int32_t id = sample_copy(greedy, row);
+    CHECK(one_hot_at(distribution_of(greedy, row), id));
+  }
+  // Sampling with no proper distribution: every logit -inf or NaN gives id 0,
+  // a +inf logit takes all the mass and the first one wins.
+  for (const SamplingParams& p : sampling_configs(5)) {
+    Sampler sampler(p);
+    CHECK(one_hot_at(distribution_of(sampler, std::vector<float>(6, -kInf)), 0));
+    CHECK(one_hot_at(distribution_of(sampler, {kNaN, -kInf, kNaN}), 0));
+    CHECK(one_hot_at(distribution_of(sampler, {1.0f, kInf, 2.0f, kInf}), 1));
+    CHECK(sample_copy(sampler, {1.0f, kInf, 2.0f, kInf}) == 1);
+  }
+}
+
+TEST_CASE("distribution keeps exactly the ids sample() may return, with softmax weights") {
+  // The stages written the obvious way, in double, against the real
+  // vocabulary: the same support, and probabilities within a softmax's
+  // rounding (tol::kReduction, measured on a [1, 49152] softmax).
+  const std::vector<std::int32_t> history = random_ids(64, kVocab, 77);
+  const std::vector<float> row = random_row(kVocab, 4242);
+  std::vector<SamplingParams> configs = sampling_configs(2024);
+  SamplingParams top1 = with_temperature(3.0f);
+  top1.top_k = 1;
+  configs.push_back(top1);
+  for (const SamplingParams& p : configs) {
+    CAPTURE(p.to_string());
+    const Sampler sampler(p);
+    const std::vector<float> probs = distribution_of(sampler, row, history);
+    CHECK(support(probs) == reference_support(row, history, p));
+    assert_allclose(probs, reference_distribution(row, history, p), tol::kReduction,
+                    "distribution against the double-precision stages, " + p.to_string());
+    double total = 0.0;
+    for (const float v : probs) total += v;
+    CHECK(std::abs(total - 1.0) < tol::kReduction.rtol);
+  }
+  // Ties at the top-k boundary go to the lowest ids, exactly as in sample().
+  SamplingParams p = with_temperature(1.0f);
+  p.top_k = 2;
+  CHECK(support(distribution_of(Sampler(p), {3.0f, 2.0f, 2.0f, 2.0f, 1.0f})) ==
+        std::set<std::int32_t>{0, 1});
+  // Impossible tokens get exactly 0, whatever the filters.
+  p.top_k = 3;
+  p.top_p = 0.99f;
+  const std::vector<float> probs = distribution_of(Sampler(p), {-kInf, 0.0f, kNaN, 0.0f});
+  CHECK(probs[0] == 0.0f);
+  CHECK(probs[2] == 0.0f);
+  CHECK(probs[1] == 0.5f);
+  CHECK(probs[3] == 0.5f);
+}
+
+TEST_CASE("distribution checks its arguments, reads logits only, and leaves the RNG alone") {
+  SamplingParams p = with_temperature(1.0f, 9);
+  p.repetition_penalty = 1.3f;
+  Sampler sampler(p);
+  std::vector<float> empty;
+  std::vector<float> row{0.1f, 0.2f, 0.3f, 0.4f};
+  std::vector<float> probs(4);
+  std::vector<float> short_probs(3);
+  CHECK_THROWS_AS(sampler.distribution(empty, {}, empty), std::invalid_argument);
+  CHECK_THROWS_AS(sampler.distribution(row, {}, short_probs), std::invalid_argument);
+  CHECK_THROWS_AS(sampler.distribution(row, std::vector<std::int32_t>{4}, probs),
+                  std::out_of_range);
+  CHECK_THROWS_AS(sampler.distribution(row, std::vector<std::int32_t>{-1}, probs),
+                  std::out_of_range);
+
+  // The logits are untouched, and the same call gives the same answer.
+  const std::vector<std::int32_t> history{1, 1, 3};
+  const std::vector<float> before = row;
+  sampler.distribution(row, history, probs);
+  CHECK(row == before);
+  CHECK(distribution_of(sampler, row, history) == probs);
+  // Writing over the logits themselves is allowed and gives the same answer.
+  std::vector<float> in_place = row;
+  sampler.distribution(in_place, history, in_place);
+  CHECK(in_place == probs);
+
+  // Nothing above drew: the next draws are a fresh sampler's.
+  Sampler fresh(p);
+  for (int i = 0; i < 20; ++i) CHECK(sample_copy(sampler, row) == sample_copy(fresh, row));
+}
+
+TEST_CASE("uniform() is the top 53 bits of one mt19937_64 output, as sample() uses") {
+  for (const std::uint64_t seed : {0ULL, 42ULL, 0xdeadbeefULL}) {
+    Sampler sampler(with_temperature(1.0f, seed));
+    const std::vector<double> expected = engine_uniforms(seed, 1000);
+    for (const double u : expected) REQUIRE(sampler.uniform() == u);
+    sampler.reset();
+    CHECK(sampler.uniform() == expected[0]);
+  }
+  // sample() and uniform() share the one engine: each draw takes one output.
+  // With 2^10 equal logits a draw is the top 10 bits of its output.
+  Sampler sampler(with_temperature(1.0f, 3));
+  std::mt19937_64 engine(3);
+  const std::vector<float> flat(1024, 0.0f);
+  for (int i = 0; i < 100; ++i) {
+    REQUIRE(sample_copy(sampler, flat) == static_cast<std::int32_t>(engine() >> 54));
+    REQUIRE(sampler.uniform() == static_cast<double>(engine() >> 11) * 0x1.0p-53);
+  }
+}
+
+TEST_CASE("sample_from walks the weights in id order with one engine output per draw") {
+  // 2^10 equal weights: the draw is the top 10 bits of one output, on every
+  // platform. Interleaved zeros are skipped, never drawn.
+  constexpr int kBits = 10;
+  const std::vector<float> equal(std::size_t{1} << kBits, 0.25f);
+  std::vector<float> gapped(std::size_t{2} << kBits, 0.0f);
+  for (std::size_t i = 0; i < gapped.size(); i += 2) gapped[i] = 3.0f;
+  for (const std::uint64_t seed : {0ULL, 42ULL, 0xdeadbeefULL}) {
+    Sampler sampler(with_temperature(1.0f, seed));
+    std::mt19937_64 engine(seed);
+    for (int i = 0; i < 500; ++i) {
+      REQUIRE(sampler.sample_from(equal) == static_cast<std::int32_t>(engine() >> (64 - kBits)));
+      REQUIRE(sampler.sample_from(gapped) ==
+              static_cast<std::int32_t>(2 * (engine() >> (64 - kBits))));
+    }
+  }
+
+  // Unnormalized: scaling every weight by a power of two scales the total,
+  // the target and every partial sum exactly, so not one draw moves.
+  std::vector<float> weights = random_row(50, 6);
+  for (float& w : weights) w = std::abs(w);
+  weights[7] = 0.0f;
+  weights[30] = 0.0f;
+  for (const float scale : {0x1.0p-40f, 1.0f, 0x1.0p40f}) {
+    std::vector<float> scaled = weights;
+    for (float& w : scaled) w *= scale;
+    Sampler a(with_temperature(1.0f, 8));
+    Sampler b(with_temperature(1.0f, 8));
+    for (int i = 0; i < 200; ++i) REQUIRE(a.sample_from(scaled) == b.sample_from(weights));
+  }
+  // Zero-weight ids never come out; every other id does.
+  Sampler sampler(with_temperature(1.0f, 4));
+  std::set<std::int32_t> seen;
+  for (int i = 0; i < 20000; ++i) seen.insert(sampler.sample_from(weights));
+  std::set<std::int32_t> positive;
+  for (std::size_t i = 0; i < weights.size(); ++i) {
+    if (weights[i] > 0.0f) positive.insert(static_cast<std::int32_t>(i));
+  }
+  CHECK(seen == positive);
+  // A single positive weight is drawn every time.
+  std::vector<float> lone(9, 0.0f);
+  lone[6] = 1e-30f;
+  for (int i = 0; i < 50; ++i) CHECK(sampler.sample_from(lone) == 6);
+}
+
+TEST_CASE("sample_from rejects bad weights before drawing") {
+  Sampler sampler(with_temperature(1.0f, 12));
+  const std::vector<float> empty;
+  CHECK_THROWS_AS(sampler.sample_from(empty), std::invalid_argument);
+  CHECK_THROWS_AS(sampler.sample_from(std::vector<float>{0.5f, -0.1f}), std::invalid_argument);
+  CHECK_THROWS_AS(sampler.sample_from(std::vector<float>{0.5f, kNaN}), std::invalid_argument);
+  CHECK_THROWS_AS(sampler.sample_from(std::vector<float>{kInf, 0.5f}), std::invalid_argument);
+  CHECK_THROWS_AS(sampler.sample_from(std::vector<float>{0.0f, 0.0f, 0.0f}),
+                  std::invalid_argument);
+  // -0 is a zero weight, not a negative one.
+  CHECK(sampler.sample_from(std::vector<float>{-0.0f, 2.0f}) == 1);
+  // The rejected calls drew nothing: the one accepted call took output 0.
+  CHECK(sampler.uniform() == engine_uniforms(12, 2)[1]);
 }
