@@ -149,7 +149,9 @@ class Model {
   /// tokens.size() exceeds cfg.max_position_embeddings; std::out_of_range if
   /// seq is not a live sequence of the cache; std::runtime_error if the
   /// cache cannot supply the blocks. Every check happens before anything is
-  /// written.
+  /// written. If the pass itself throws (from the hidden-state hook, say),
+  /// the sequence is truncated to start_pos and nothing is committed, so it
+  /// never keeps a position whose keys and values the pass did not finish.
   std::span<const float> forward(PagedKVCache& cache, SeqId seq,
                                  std::span<const std::int32_t> tokens, std::int64_t start_pos);
 

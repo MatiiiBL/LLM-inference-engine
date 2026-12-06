@@ -12,6 +12,9 @@
 //     calls paged_attention over [0, start_pos + n)
 //   cache.commit(seq)                      full blocks may enter the prefix cache
 //
+// If the pass throws, the sequence is truncated back to start_pos instead,
+// and nothing is committed.
+//
 // What differs from a pass on the model's own cache is only where k_proj
 // and v_proj write (a staging buffer rather than the cache) and where
 // attention reads (a block table rather than one view). The matmuls compute
@@ -157,8 +160,19 @@ std::span<const float> run_paged(Impl& impl, PagedKVCache& cache, SeqId seq,
     throw std::runtime_error("Model: " + name + ": " + e.what());
   }
 
+  // A pass that throws (the hidden-state hook may) has written some layers'
+  // keys and values and not others. The sequence must not keep those
+  // positions, or the next commit() would cache a half-written block for
+  // other sequences to reuse (invariant 4), so it goes back to start_pos,
+  // where append() left the positions before it.
   PagedCache kv(cache, seq, start_pos, n, cfg.kv_dim());
-  const std::span<const float> logits = impl.run(tokens, start_pos, kv, all_logits ? n : 1);
+  std::span<const float> logits;
+  try {
+    logits = impl.run(tokens, start_pos, kv, all_logits ? n : 1);
+  } catch (...) {
+    cache.truncate(seq, start_pos);
+    throw;
+  }
   cache.commit(seq);
   return logits;
 }

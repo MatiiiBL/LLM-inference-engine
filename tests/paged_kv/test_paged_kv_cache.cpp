@@ -28,8 +28,10 @@
 //     states of the same passes on the model's own cache, BIT FOR BIT, for
 //     block sizes 1, 7 and 16, prefill, decode, rewinds, two forks that
 //     diverge after a shared prompt, and prefix-cache hits; every argument
-//     check, before anything is written. On SmolLM2: the oracle's 64 greedy
-//     ids, and the same logits as the model's own cache at every step.
+//     check, before anything is written; and a pass that throws midway
+//     leaves the sequence at start_pos, with nothing half-written cached.
+//     On SmolLM2: the oracle's 64 greedy ids, and the same logits as the
+//     model's own cache at every step.
 //   * The stats: fragmentation and sharing figures for hand-computed cases,
 //     and recomputed from the block tables after every random step.
 //
@@ -1600,6 +1602,70 @@ TEST_CASE("tiny model: a pass may read its tokens from the cache it appends them
   const std::vector<float> own = copy_of(model.forward(std::span(ids).subspan(6), 8));
   check_bitwise(paged, own, "a pass over the cache's own tokens");
   CHECK(cache.length(s) == 12);
+}
+
+TEST_CASE("tiny model: a pass that throws leaves the sequence at start_pos, and caches nothing") {
+  // The hook throws after layer 0, so the pass has written layer 0's keys
+  // and values at its positions and not layer 1's. Had the sequence kept
+  // those positions, the next commit would cache the half-written block and
+  // a prefix hit would hand it to another sequence.
+  Model model = tiny_model();
+  const ModelConfig& cfg = model.config();
+  const std::vector<std::int32_t> ids = {5, 17, 3, 29, 13, 8, 21};
+  const auto first = [&](std::size_t n) {
+    return std::span<const std::int32_t>(ids).first(n);
+  };
+  const auto throw_after_layer_0 = [](std::int64_t index, const Tensor&) {
+    if (index == 1) throw std::runtime_error("hook: stop after layer 0");
+  };
+  for (const std::int64_t bs : {1, 4, 7}) {
+    for (const std::int64_t start : {std::int64_t{3}, std::int64_t{1}}) {
+      CAPTURE(bs);
+      CAPTURE(start);
+      PagedKVCache cache = PagedKVCache::for_model(cfg, bs, 4 * ceil_div(8, bs), true);
+      const SeqId a = cache.create();
+      model.forward(cache, a, first(3), 0);
+      // A pass at the end (start 3), and one that rewinds into it (start 1),
+      // each of two tokens.
+      model.set_hidden_state_hook(throw_after_layer_0);
+      CHECK_THROWS_AS(model.forward(cache, a, std::span(ids).subspan(3, 2), start),
+                      std::runtime_error);
+      model.set_hidden_state_hook({});
+      CHECK(cache.length(a) == start);
+      CHECK(copy_of(cache.tokens(a)) == copy_of(first(static_cast<std::size_t>(start))));
+      CHECK(static_cast<std::int64_t>(cache.block_table(a).size()) == ceil_div(start, bs));
+
+      // The caller recomputes from where the sequence ends, as after any
+      // rollback: the logits of the same passes on the model's own cache,
+      // bit for bit.
+      const std::int64_t at = cache.length(a);
+      const std::vector<float> got_a = copy_of(model.forward(
+          cache, a, std::span(ids).subspan(static_cast<std::size_t>(at), 6 - at), at));
+      model.reset();
+      model.forward(first(3), 0);
+      const std::vector<float> own_a = copy_of(model.forward(
+          std::span(ids).subspan(static_cast<std::size_t>(start), 6 - start), start));
+      check_bitwise(got_a, own_a, "a, recomputed from where it ends");
+
+      // Then a second sequence takes a's full blocks from the prefix cache.
+      // Only after the pass at the end: after the rewind, the blocks the
+      // first prefill cached for positions 1 and 2 are still in the cache
+      // next to the recomputed ones, and a hit may take those instead.
+      if (start != 3) continue;
+      const SeqId b = cache.create_with_prefix(ids);
+      const std::int64_t m = cache.length(b);
+      CHECK(m == 6 / bs * bs);
+      for (std::int64_t i = 0; i < ceil_div(m, bs); ++i) {
+        CHECK(cache.block_table(b)[static_cast<std::size_t>(i)] ==
+              cache.block_table(a)[static_cast<std::size_t>(i)]);
+      }
+      const std::vector<float> got_b =
+          copy_of(model.forward(cache, b, std::span(ids).subspan(static_cast<std::size_t>(m)), m));
+      const std::vector<float> own_b =
+          copy_of(model.forward(std::span(ids).subspan(static_cast<std::size_t>(m)), m));
+      check_bitwise(got_b, own_b, "b, on a's cached blocks");
+    }
+  }
 }
 
 TEST_CASE("tiny model: the paged passes check every argument before anything is written") {
