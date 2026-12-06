@@ -32,6 +32,21 @@
 //   * Stopping (eos inside an accepted run, max_tokens), the stats, the
 //     target's cache between steps, and every argument and drafter-contract
 //     check.
+//   * Adversarial drafters, greedy: always right or wrong, wrong at every
+//     depth in turn, random, silent, eos-only and eos inside a right draft,
+//     at k from 1 to 31, with eos absent, never produced, first, sixth or
+//     last, in a target cache with room to spare and in one of exactly
+//     prompt + max_tokens positions: plain generation's ids and eos flag.
+//   * The greedy loop on paged sequences (forks of one prompt, taking turns
+//     step by step, rollback by truncate, with and without prefix caching):
+//     the cache's invariants after every step, the parent untouched, each
+//     fork's verification rows bit for bit the own cache's, one copy on
+//     write per fork, and prefix-cache newcomers that read exactly their
+//     tokens' keys and values, never a cached block of rejected drafts.
+//   * p == q: a drafter whose q is the target's p bit for bit is never
+//     rejected, every filter and the penalty included; verify_draft_token
+//     accepts p == q with one uniform per test, and when p and q differ only
+//     by a rounding at d it accepts at p(d) / q(d) and falls back to p.
 //
 // Every statistical check is Pearson's chi-square (or a binomial bound) at a
 // false-failure probability of 1e-6 for a correct implementation, with fixed
@@ -57,10 +72,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <numeric>
+#include <random>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -75,6 +93,7 @@
 #include "common/tolerances.h"
 #include "minillm/loader.h"
 #include "minillm/model.h"
+#include "minillm/paged_kv_cache.h"
 #include "minillm/runtime.h"
 #include "minillm/sampler.h"
 #include "minillm/speculative.h"
@@ -1466,6 +1485,797 @@ TEST_CASE("sampling: draft and decoder made from one set of params, as minillm -
   MESSAGE("shared params: " << describe(fit(counts, exact)) << "; first draft accepted "
                             << first_accepted << " of " << kRuns << ", 1 - TV(p, q) = "
                             << overlap(p, q));
+}
+
+// ===========================================================================
+// Adversarial drafters, p == q, and speculation on paged sequences
+// ===========================================================================
+
+namespace {
+
+/// What plain generation (src/cli/generate.h) returns given `greedy`, the
+/// first max_tokens greedy ids, and `eos`: the ids before the first eos, and
+/// whether there was one.
+SpeculativeGeneration plain_with_eos(std::span<const std::int32_t> greedy, std::int32_t eos) {
+  SpeculativeGeneration g;
+  for (const std::int32_t id : greedy) {
+    if (id == eos) {
+      g.stopped_at_eos = true;
+      break;
+    }
+    g.ids.push_back(id);
+  }
+  return g;
+}
+
+/// Drafters that know the answer and misuse it. `script` is the prompt plus
+/// the target's greedy continuation. Every kind checks that each context it
+/// is shown is a prefix of the script (the decoder's context is plain
+/// greedy's) and that the step it drafts for stays inside the run:
+/// context.size() + max_tokens <= `end`, the run's last position, so that
+/// the verification pass writes no position past it.
+class AdversarialDraft : public DraftSource {
+ public:
+  enum class Kind {
+    kRight,      ///< the script's next ids: every draft accepted
+    kWrong,      ///< the id after each right one: every first draft rejected
+    kDepth,      ///< right for r ids, then wrong, r = 0, 1, 2, ... by call: every depth rejects
+    kGarbage,    ///< 0 to max_tokens random ids, from its own RNG
+    kEmpty,      ///< nothing, ever: every step a plain decode step
+    kEosSpam,    ///< the eos id (0 when there is none), max_tokens times
+    kEosInside,  ///< right ids, with the eos id at depth r = 0, 1, 2, ... by call
+  };
+
+  AdversarialDraft(Kind kind, std::vector<std::int32_t> script, std::int64_t vocab,
+                   std::int32_t eos, std::int64_t end, std::uint64_t seed = 1)
+      : kind_(kind),
+        script_(std::move(script)),
+        vocab_(vocab),
+        spam_(eos >= 0 ? eos : 0),
+        end_(end),
+        seed_(seed),
+        rng_(seed) {}
+
+  std::int64_t vocab_size() const override { return vocab_; }
+
+  void propose(std::span<const std::int32_t> context, std::int64_t max_tokens,
+               DraftProposal& out) override {
+    REQUIRE(context.size() < script_.size());
+    CHECK(std::equal(context.begin(), context.end(), script_.begin()));
+    CHECK(static_cast<std::int64_t>(context.size()) + max_tokens <= end_);
+    out.tokens.clear();
+    out.probs.clear();
+    out.forward_passes = 0;
+    const std::size_t at = context.size();
+    const auto right = [&](std::int64_t i) {
+      const std::size_t pos = at + static_cast<std::size_t>(i);
+      return pos < script_.size() ? script_[pos] : 0;
+    };
+    const auto wrong = [&](std::int64_t i) {
+      return static_cast<std::int32_t>((right(i) + 1) % vocab_);
+    };
+    const std::int64_t r = calls_++ % (max_tokens + 1);
+    if (kind_ == Kind::kGarbage) {
+      const auto n = static_cast<std::int64_t>(rng_() % static_cast<std::uint64_t>(max_tokens + 1));
+      for (std::int64_t i = 0; i < n; ++i) {
+        const std::uint64_t id = rng_() % static_cast<std::uint64_t>(vocab_);
+        out.tokens.push_back(static_cast<std::int32_t>(id));
+      }
+      return;
+    }
+    for (std::int64_t i = 0; i < max_tokens; ++i) {
+      switch (kind_) {
+        case Kind::kRight: out.tokens.push_back(right(i)); break;
+        case Kind::kWrong: out.tokens.push_back(wrong(i)); break;
+        case Kind::kDepth: out.tokens.push_back(i < r ? right(i) : wrong(i)); break;
+        case Kind::kEosSpam: out.tokens.push_back(spam_); break;
+        case Kind::kEosInside: out.tokens.push_back(i == r ? spam_ : right(i)); break;
+        default: return;  // kEmpty
+      }
+    }
+  }
+
+  void reset() override {
+    calls_ = 0;
+    rng_.seed(seed_);
+  }
+
+ private:
+  Kind kind_;
+  std::vector<std::int32_t> script_;
+  std::int64_t vocab_;
+  std::int32_t spam_;
+  std::int64_t end_;
+  std::uint64_t seed_;
+  std::mt19937_64 rng_;
+  std::int64_t calls_ = 0;
+};
+
+using Kind = AdversarialDraft::Kind;
+
+constexpr std::pair<const char*, Kind> kAdversaries[] = {
+    {"always right", Kind::kRight},     {"always wrong", Kind::kWrong},
+    {"wrong at depth r", Kind::kDepth}, {"random ids", Kind::kGarbage},
+    {"no drafts", Kind::kEmpty},        {"eos only", Kind::kEosSpam},
+    {"eos at depth r", Kind::kEosInside}};
+
+}  // namespace
+
+TEST_CASE("greedy with adversarial drafters is plain greedy: eos anywhere, up to the cache's end") {
+  // Every adversary above, a draft model and the n-gram drafter, at k from 1
+  // to 31, with eos as: none; an id greedy never produces (which the eos
+  // drafters propose, and which must always be rejected); greedy's first id
+  // (nothing is generated); its sixth; and its last (the run stops one id
+  // short). Twice: with room to spare in the target's cache, and with a
+  // cache of exactly prompt + max_tokens positions, which the drafters'
+  // bound check and the decoder's own then pin to the last position. The
+  // ids, the eos flag and the streamed ids must be plain generation's.
+  ModelConfig cfg = tiny_config();
+  cfg.max_position_embeddings = 64;
+  const Weights w = spread_weights(cfg, 60);
+  const std::int64_t vocab = cfg.vocab_size;
+  Model reference(cfg, w, 64);
+  constexpr std::int64_t kTokens = 24;
+
+  for (const std::vector<std::int32_t>& prompt :
+       {random_ids(6, 40, 62), std::vector<std::int32_t>{17}}) {
+    const auto n_prompt = static_cast<std::int64_t>(prompt.size());
+    const std::vector<std::int32_t> greedy = plain_greedy(reference, prompt, kTokens);
+    std::vector<std::int32_t> script = prompt;
+    script.insert(script.end(), greedy.begin(), greedy.end());
+    std::int32_t absent = -1;
+    for (std::int32_t id = 0; id < vocab && absent < 0; ++id) {
+      if (std::find(greedy.begin(), greedy.end(), id) == greedy.end()) absent = id;
+    }
+    REQUIRE(absent >= 0);
+    const std::int32_t eos_ids[] = {-1, absent, greedy[0], greedy[5], greedy[kTokens - 1]};
+    const std::int64_t end = n_prompt + kTokens - 1;
+
+    for (const bool tight : {false, true}) {
+      const std::int64_t capacity = tight ? n_prompt + kTokens : 64;
+      Model target(cfg, w, capacity);
+      Model draft_model(cfg, w, capacity);
+      for (const std::int32_t eos : eos_ids) {
+        const SpeculativeGeneration expected = plain_with_eos(greedy, eos);
+        for (const std::int64_t k : {1, 2, 3, 5, 8, 31}) {
+          std::vector<std::pair<std::string, std::unique_ptr<DraftSource>>> drafters;
+          for (const auto& [name, kind] : kAdversaries) {
+            drafters.emplace_back(
+                name, std::make_unique<AdversarialDraft>(kind, script, vocab, eos, end, 9));
+          }
+          drafters.emplace_back("draft model",
+                                std::make_unique<DraftModel>(draft_model, SamplingParams{}));
+          drafters.emplace_back("n-gram", std::make_unique<NgramDraft>(2, 1));
+          for (const auto& [name, drafter] : drafters) {
+            const std::string label = name + ", k = " + std::to_string(k) + ", eos " +
+                                      std::to_string(eos) + ", prompt of " +
+                                      std::to_string(n_prompt) +
+                                      (tight ? ", cache of prompt + max_tokens" : "");
+            CAPTURE(label);
+            SpeculativeDecoder decoder(target, *drafter, SamplingParams{}, SpeculativeParams{k});
+            std::vector<std::int32_t> streamed;
+            const SpeculativeGeneration gen =
+                decoder.generate(prompt, kTokens, eos, [&](std::int32_t id) {
+                  CHECK(id != eos);
+                  streamed.push_back(id);
+                });
+            if (expected.ids.empty()) {
+              CHECK(gen.ids.empty());  // eos first: assert_equal refuses empty comparisons
+            } else {
+              assert_equal(gen.ids, expected.ids, label);
+            }
+            CHECK(gen.stopped_at_eos == expected.stopped_at_eos);
+            CHECK(streamed == gen.ids);
+            CHECK(target.kv_cache().seq_len() <= end);
+
+            const SpeculativeStats& st = decoder.stats();
+            const auto n_ids = static_cast<std::int64_t>(gen.ids.size());
+            const std::int64_t emitted = n_ids + (gen.stopped_at_eos ? 1 : 0);
+            check_stats_consistent(st, n_prompt > 1 ? 1 : 0, n_ids);
+            if (name == "always right" && !gen.stopped_at_eos) CHECK(st.accepted == st.proposed);
+            if (name == "always wrong" || name == "no drafts" ||
+                (name == "eos only" && eos == absent)) {
+              // Nothing accepted: one id (or the eos) per step, as plain decoding.
+              CHECK(st.accepted == 0);
+              CHECK(st.steps == emitted);
+            }
+            if (name == "no drafts") CHECK(st.proposed == 0);
+          }
+        }
+      }
+    }
+  }
+}
+
+namespace {
+
+/// Where a speculative run keeps the target's keys and values.
+class TargetCache {
+ public:
+  virtual ~TargetCache() = default;
+  /// The step's verification pass: forward_all() of `tokens` at `start`.
+  virtual std::span<const float> verify(std::span<const std::int32_t> tokens,
+                                        std::int64_t start) = 0;
+  /// Drops positions from `len` on: the rollback of rejected drafts.
+  virtual void rollback(std::int64_t len) = 0;
+  virtual std::int64_t length() const = 0;
+};
+
+/// The model's own KVCache, as SpeculativeDecoder uses it.
+class OwnCache final : public TargetCache {
+ public:
+  explicit OwnCache(Model& model) : model_(model) {}
+  std::span<const float> verify(std::span<const std::int32_t> tokens,
+                                std::int64_t start) override {
+    return model_.forward_all(tokens, start);
+  }
+  void rollback(std::int64_t len) override { model_.kv_cache().set_seq_len(len); }
+  std::int64_t length() const override { return model_.kv_cache().seq_len(); }
+
+ private:
+  Model& model_;
+};
+
+/// One sequence of a PagedKVCache: verification through the paged
+/// forward_all(), rollback by truncate().
+class PagedSequence final : public TargetCache {
+ public:
+  PagedSequence(Model& model, PagedKVCache& cache, SeqId seq)
+      : model_(model), cache_(cache), seq_(seq) {}
+  std::span<const float> verify(std::span<const std::int32_t> tokens,
+                                std::int64_t start) override {
+    return model_.forward_all(cache_, seq_, tokens, start);
+  }
+  void rollback(std::int64_t len) override { cache_.truncate(seq_, len); }
+  std::int64_t length() const override { return cache_.length(seq_); }
+
+ private:
+  Model& model_;
+  PagedKVCache& cache_;
+  SeqId seq_;
+};
+
+/// SpeculativeDecoder::generate's greedy loop (speculative.h, steps 1-5,
+/// without eos) written out against a TargetCache, one step per call: what
+/// a paged speculative decoder does, and steps of several runs can
+/// interleave on one paged cache. Keeps every verification row, for
+/// bit-for-bit comparisons. The cache must hold prompt[0, N - 1) at the
+/// start, as after SpeculativeDecoder's prefill.
+class GreedySteps {
+ public:
+  GreedySteps(TargetCache& cache, DraftSource& draft, std::int64_t vocab, std::int64_t k,
+              std::span<const std::int32_t> prompt, std::int64_t max_tokens)
+      : context(prompt.begin(), prompt.end()),
+        cache_(cache),
+        draft_(draft),
+        vocab_(vocab),
+        k_(k),
+        max_tokens_(max_tokens),
+        done_(max_tokens == 0) {}
+
+  bool done() const { return done_; }
+
+  void step() {
+    REQUIRE_FALSE(done_);
+    const auto n = static_cast<std::int64_t>(context.size());
+    REQUIRE(cache_.length() == n - 1);
+    const std::int64_t asked =
+        std::min(k_, max_tokens_ - static_cast<std::int64_t>(ids.size()) - 1);
+    proposal_.tokens.clear();
+    proposal_.probs.clear();
+    if (asked > 0) draft_.propose(context, asked, proposal_);
+    const auto kk = static_cast<std::int64_t>(proposal_.tokens.size());
+    REQUIRE(kk <= std::max<std::int64_t>(asked, 0));
+
+    std::vector<std::int32_t> verify{context.back()};
+    verify.insert(verify.end(), proposal_.tokens.begin(), proposal_.tokens.end());
+    const std::span<const float> r = cache_.verify(verify, n - 1);
+    rows.insert(rows.end(), r.begin(), r.end());
+    ++steps;
+    proposed += kk;
+
+    std::int64_t acc = 0;
+    std::int32_t own = -1;
+    for (std::int64_t i = 0; i < kk; ++i) {
+      const std::int32_t best = choose(r, i);
+      if (best != proposal_.tokens[static_cast<std::size_t>(i)]) {
+        own = best;
+        break;
+      }
+      ++acc;
+      emit(best);
+    }
+    if (acc == kk) own = choose(r, kk);
+    accepted += acc;
+    cache_.rollback(n + acc);
+    emit(own);
+  }
+
+  void run() {
+    while (!done_) step();
+  }
+
+  std::vector<std::int32_t> context;  ///< the prompt and every id generated
+  std::vector<std::int32_t> ids;
+  std::vector<float> rows;  ///< every verification pass's rows, in order
+  std::int64_t steps = 0;
+  std::int64_t proposed = 0;
+  std::int64_t accepted = 0;
+
+ private:
+  /// sample()'s argmax of row i, as the decoder's greedy verify() takes it.
+  std::int32_t choose(std::span<const float> r, std::int64_t i) {
+    const auto row =
+        r.subspan(static_cast<std::size_t>(i * vocab_), static_cast<std::size_t>(vocab_));
+    scratch_.assign(row.begin(), row.end());
+    return greedy_.sample(scratch_, context);
+  }
+
+  void emit(std::int32_t id) {
+    ids.push_back(id);
+    context.push_back(id);
+    done_ = static_cast<std::int64_t>(ids.size()) == max_tokens_;
+  }
+
+  TargetCache& cache_;
+  DraftSource& draft_;
+  std::int64_t vocab_;
+  std::int64_t k_;
+  std::int64_t max_tokens_;
+  bool done_;
+  DraftProposal proposal_;
+  Sampler greedy_{SamplingParams{}};
+  std::vector<float> scratch_;
+};
+
+/// Invariants 1 and 2 of paged_kv_cache.h over `live`, which must be every
+/// live sequence: each block table holds ceil(length / block_size) blocks,
+/// each block's refcount is the number of table entries naming it, and
+/// free_blocks() counts the blocks that no table names. "" if they hold.
+std::string table_error(const PagedKVCache& cache, const std::vector<SeqId>& live) {
+  const std::int64_t bs = cache.block_size();
+  std::vector<std::int32_t> refs(static_cast<std::size_t>(cache.n_blocks()), 0);
+  for (const SeqId s : live) {
+    const std::int64_t len = cache.length(s);
+    const std::span<const BlockId> table = cache.block_table(s);
+    if (static_cast<std::int64_t>(table.size()) != (len + bs - 1) / bs) {
+      return "sequence " + std::to_string(s) + " has " + std::to_string(table.size()) +
+             " blocks for " + std::to_string(len) + " positions";
+    }
+    for (const BlockId b : table) ++refs[static_cast<std::size_t>(b)];
+  }
+  std::int64_t free = 0;
+  for (BlockId b = 0; b < cache.n_blocks(); ++b) {
+    const std::int32_t r = refs[static_cast<std::size_t>(b)];
+    if (cache.allocator().refcount(b) != r) {
+      return "block " + std::to_string(b) + " has refcount " +
+             std::to_string(cache.allocator().refcount(b)) + " but " + std::to_string(r) +
+             " table entries";
+    }
+    free += r == 0 ? 1 : 0;
+  }
+  if (cache.free_blocks() != free) return "free_blocks() is not the unreferenced blocks";
+  return {};
+}
+
+/// Every layer's keys and values of `seq`, gathered, one after the other.
+std::vector<float> gathered(const PagedKVCache& cache, SeqId seq) {
+  std::vector<float> all;
+  const std::int64_t len = cache.length(seq);
+  if (len == 0) return all;
+  for (std::int64_t l = 0; l < cache.n_layers(); ++l) {
+    Tensor k = Tensor::empty(Shape{len, cache.n_kv_heads(), cache.head_dim()});
+    Tensor v = Tensor::empty(Shape{len, cache.n_kv_heads(), cache.head_dim()});
+    cache.gather(seq, l, k, v);
+    all.insert(all.end(), k.f32(), k.f32() + k.numel());
+    all.insert(all.end(), v.f32(), v.f32() + v.numel());
+  }
+  return all;
+}
+
+bool same_bits(std::span<const float> a, std::span<const float> b) {
+  return a.size() == b.size() &&
+         (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+}  // namespace
+
+TEST_CASE("greedy speculation on paged forks: rollback, copy on write, commits keep invariants") {
+  // SpeculativeDecoder runs on the target's own cache. Here its greedy loop
+  // (GreedySteps, checked against the decoder first) runs on paged
+  // sequences, as a serving engine would: a parent sequence holds the prompt
+  // and one fork per drafter — always right, always wrong, wrong at every
+  // depth in turn, random, n-gram, a draft model — speculates from it, the
+  // forks taking turns step by step so that each writes while the others
+  // still share the parent's blocks. After every step: invariants 1 and 2
+  // over every live sequence, the parent untouched, and each fork holding
+  // exactly its context but the last id. At the end: each fork's ids are
+  // plain greedy's and its verification rows bit for bit those of the same
+  // run on the model's own cache; the parent's keys and values never moved;
+  // and without prefix caching there was exactly one copy on write per fork,
+  // of the parent's partly filled last block.
+  //
+  // With prefix caching each verification pass commits the blocks it
+  // filled, rejected drafts and all, so a rollback can end inside a cached
+  // block, which the next pass must copy before writing (the test checks
+  // that this happened). Afterwards a newcomer that takes the prompt from
+  // the prefix cache speculates to the same ids, and one that takes the
+  // whole generated context reads keys and values of exactly those tokens:
+  // never a cached block of rejected drafts.
+  ModelConfig cfg = tiny_config();
+  cfg.max_position_embeddings = 64;
+  const Weights w = spread_weights(cfg, 60);
+  const std::int64_t vocab = cfg.vocab_size;
+  Model target(cfg, w, 64);
+  Model own(cfg, w, 64);
+  Model reference(cfg, w, 64);
+  constexpr std::int64_t kTokens = 30;
+  constexpr int kDrafters = 6;
+  const char* const names[kDrafters] = {"always right", "always wrong", "wrong at depth r",
+                                        "random ids",   "n-gram",       "draft model"};
+  const std::int64_t ks[kDrafters] = {4, 3, 8, 31, 2, 1};
+  std::int64_t copies_past_forks = 0;
+
+  for (const std::vector<std::int32_t>& prompt :
+       {random_ids(9, 40, 63), std::vector<std::int32_t>{1, 2, 3, 4, 1, 2, 3, 4, 1, 2},
+        random_ids(1, 40, 64)}) {
+    const auto n_prompt = static_cast<std::int64_t>(prompt.size());
+    const std::span<const std::int32_t> prefill =
+        std::span(prompt).first(static_cast<std::size_t>(n_prompt - 1));
+    const std::vector<std::int32_t> expected = plain_greedy(reference, prompt, kTokens);
+    std::vector<std::int32_t> script = prompt;
+    script.insert(script.end(), expected.begin(), expected.end());
+    const std::int64_t end = n_prompt + kTokens - 1;
+
+    std::vector<std::unique_ptr<Model>> draft_models;  // DraftModel's models, kept alive
+    // A fresh drafter of kind i: the same proposals every time one is made.
+    const auto make_drafter = [&](int i) -> std::unique_ptr<DraftSource> {
+      const Kind kinds[] = {Kind::kRight, Kind::kWrong, Kind::kDepth, Kind::kGarbage};
+      if (i < 4) return std::make_unique<AdversarialDraft>(kinds[i], script, vocab, -1, end, 5);
+      if (i == 4) return std::make_unique<NgramDraft>();
+      draft_models.push_back(std::make_unique<Model>(cfg, w, 64));
+      return std::make_unique<DraftModel>(*draft_models.back(), SamplingParams{});
+    };
+
+    // The reference runs, on the model's own cache, and the decoder's.
+    std::vector<std::vector<float>> own_rows;
+    for (int i = 0; i < kDrafters; ++i) {
+      const std::string label = std::string(names[i]) + ", prompt of " + std::to_string(n_prompt);
+      own.reset();
+      if (n_prompt > 1) own.forward(prefill, 0);
+      const std::unique_ptr<DraftSource> drafter = make_drafter(i);
+      OwnCache cache(own);
+      GreedySteps run(cache, *drafter, vocab, ks[i], prompt, kTokens);
+      run.run();
+      assert_equal(run.ids, expected, label + ": own cache");
+      own_rows.push_back(run.rows);
+
+      const std::unique_ptr<DraftSource> again = make_drafter(i);
+      SpeculativeDecoder decoder(own, *again, SamplingParams{}, SpeculativeParams{ks[i]});
+      const SpeculativeGeneration gen = decoder.generate(prompt, kTokens, -1);
+      CHECK(gen.ids == run.ids);
+      CHECK(decoder.stats().steps == run.steps);
+      CHECK(decoder.stats().proposed == run.proposed);
+      CHECK(decoder.stats().accepted == run.accepted);
+    }
+
+    for (const std::int64_t bs : {1, 3, 7, 16}) {
+      for (const bool prefix_caching : {false, true}) {
+        const std::string label = "prompt of " + std::to_string(n_prompt) + ", block_size " +
+                                  std::to_string(bs) + (prefix_caching ? ", prefix caching" : "");
+        CAPTURE(label);
+        const std::int64_t per_sequence = (n_prompt + kTokens + bs - 1) / bs;
+        PagedKVCache cache =
+            PagedKVCache::for_model(cfg, bs, (kDrafters + 3) * per_sequence + 4, prefix_caching);
+        const SeqId parent = cache.create();
+        if (n_prompt > 1) target.forward(cache, parent, prefill, 0);
+        const std::vector<std::int32_t> parent_tokens(cache.tokens(parent).begin(),
+                                                      cache.tokens(parent).end());
+        const std::vector<BlockId> parent_table(cache.block_table(parent).begin(),
+                                                cache.block_table(parent).end());
+        const std::vector<float> parent_kv = gathered(cache, parent);
+
+        std::vector<SeqId> live{parent};
+        std::vector<std::unique_ptr<DraftSource>> drafters;
+        std::vector<std::unique_ptr<PagedSequence>> sequences;
+        std::vector<std::unique_ptr<GreedySteps>> runs;
+        for (int i = 0; i < kDrafters; ++i) {
+          live.push_back(cache.fork(parent));
+          drafters.push_back(make_drafter(i));
+          sequences.push_back(std::make_unique<PagedSequence>(target, cache, live.back()));
+          runs.push_back(std::make_unique<GreedySteps>(*sequences.back(), *drafters.back(), vocab,
+                                                       ks[i], prompt, kTokens));
+        }
+        for (bool any = true; any;) {
+          any = false;
+          for (int i = 0; i < kDrafters; ++i) {
+            GreedySteps& run = *runs[static_cast<std::size_t>(i)];
+            if (run.done()) continue;
+            any = true;
+            run.step();
+            const SeqId s = live[static_cast<std::size_t>(i) + 1];
+            const std::string error = table_error(cache, live);
+            REQUIRE_MESSAGE(error.empty(), names[i] << ", step " << run.steps << ": " << error);
+            REQUIRE(std::equal(cache.tokens(parent).begin(), cache.tokens(parent).end(),
+                               parent_tokens.begin(), parent_tokens.end()));
+            REQUIRE(std::equal(cache.block_table(parent).begin(), cache.block_table(parent).end(),
+                               parent_table.begin(), parent_table.end()));
+            REQUIRE(cache.length(s) == static_cast<std::int64_t>(run.context.size()) - 1);
+            REQUIRE(std::equal(cache.tokens(s).begin(), cache.tokens(s).end(),
+                               run.context.begin(), run.context.end() - 1));
+          }
+        }
+        for (int i = 0; i < kDrafters; ++i) {
+          const GreedySteps& run = *runs[static_cast<std::size_t>(i)];
+          assert_equal(run.ids, expected, std::string(names[i]) + ": paged fork");
+          CHECK_MESSAGE(same_bits(run.rows, own_rows[static_cast<std::size_t>(i)]),
+                        names[i] << ": the paged fork's verification rows are not the own cache's");
+        }
+        CHECK(same_bits(gathered(cache, parent), parent_kv));
+        const std::int64_t shared_tail = n_prompt > 1 && (n_prompt - 1) % bs != 0 ? 1 : 0;
+        const std::int64_t copies = cache.stats().cow_copies;
+        if (prefix_caching) {
+          CHECK(copies >= kDrafters * shared_tail);
+          copies_past_forks += copies - kDrafters * shared_tail;
+        } else {
+          CHECK(copies == kDrafters * shared_tail);
+        }
+
+        if (prefix_caching) {
+          // A newcomer with the prompt: the parent's full blocks, at least.
+          const SeqId b = cache.create_with_prefix(prompt);
+          live.push_back(b);
+          const std::int64_t m = cache.length(b);
+          CHECK(m <= n_prompt - 1);
+          CHECK(m >= (n_prompt - 1) / bs * bs);
+          if (m < n_prompt - 1) {
+            target.forward(cache, b, prefill.subspan(static_cast<std::size_t>(m)), m);
+          }
+          const std::unique_ptr<DraftSource> drafter = make_drafter(3);
+          PagedSequence sequence(target, cache, b);
+          GreedySteps run(sequence, *drafter, vocab, 4, prompt, kTokens);
+          run.run();
+          assert_equal(run.ids, expected, "a prefix-cache newcomer");
+          CHECK(table_error(cache, live).empty());
+
+          // A newcomer with the whole context reads the keys and values of
+          // those very tokens from the cache: within the matmuls'
+          // reassociation of the same positions computed in one pass.
+          const std::vector<std::int32_t>& context = runs.front()->context;
+          const SeqId c = cache.create_with_prefix(context);
+          live.push_back(c);
+          const std::int64_t mc = cache.length(c);
+          CHECK(mc >= bs);
+          own.reset();
+          own.forward(std::span(context).first(static_cast<std::size_t>(mc)), 0);
+          for (std::int64_t l = 0; l < cfg.num_hidden_layers; ++l) {
+            Tensor k = Tensor::empty(Shape{mc, cfg.num_key_value_heads, cfg.head_dim});
+            Tensor v = Tensor::empty(Shape{mc, cfg.num_key_value_heads, cfg.head_dim});
+            cache.gather(c, l, k, v);
+            assert_allclose(k, own.kv_cache().k(l, mc).copy_contiguous(), tol::kProjection,
+                            "cached keys of the generated context, layer " + std::to_string(l));
+            assert_allclose(v, own.kv_cache().v(l, mc).copy_contiguous(), tol::kProjection,
+                            "cached values of the generated context, layer " + std::to_string(l));
+          }
+        }
+
+        // Erasing everything but the parent leaves it as it was.
+        for (std::size_t i = 1; i < live.size(); ++i) cache.erase(live[i]);
+        live.resize(1);
+        CHECK(table_error(cache, live).empty());
+        for (const BlockId blk : cache.block_table(parent)) {
+          CHECK(cache.allocator().refcount(blk) == 1);
+        }
+        CHECK(cache.free_blocks() ==
+              cache.n_blocks() - static_cast<std::int64_t>(cache.block_table(parent).size()));
+        CHECK(same_bits(gathered(cache, parent), parent_kv));
+      }
+    }
+  }
+  // Rollbacks into committed blocks, and the copies they force, happened.
+  CHECK(copies_past_forks > 0);
+}
+
+namespace {
+
+/// Draws each draft from the target's distribution exactly as the decoder's
+/// verification pass will compute it, so that every q_i is p_i bit for bit
+/// and the rejection rule cannot reject: u * q(d) < p(d) = q(d) for every
+/// u < 1.
+///
+/// A row of a pass depends on the keys before the pass, on the pass's own
+/// tokens up to that row and, for its last bits, on the pass's shape (how
+/// the matmuls tile it); not on the tokens after it. So the drafter runs a
+/// copy of the target through the target's very passes: the decoder's
+/// prefill on the first call, and on each later call the verification pass
+/// the decoder ran over its last proposal and the rewind that followed
+/// (both known from the proposal and the new context). It then draws d_i
+/// from row i - 1 of a pass over [x[N-1], d_1 .. d_{i-1}, padding], which has
+/// as many tokens as the verification pass will, max_tokens + 1.
+class PerfectDraft : public DraftSource {
+ public:
+  PerfectDraft(Model& copy, const SamplingParams& params) : model_(copy), sampler_(params) {}
+
+  std::int64_t vocab_size() const override { return model_.config().vocab_size; }
+
+  void propose(std::span<const std::int32_t> context, std::int64_t max_tokens,
+               DraftProposal& out) override {
+    const std::int64_t vocab = model_.config().vocab_size;
+    const auto n = static_cast<std::int64_t>(context.size());
+    if (last_verify_.empty()) {
+      model_.reset();
+      if (n > 1) model_.forward(context.first(static_cast<std::size_t>(n - 1)), 0);
+    } else {
+      model_.forward_all(last_verify_, last_n_ - 1);
+      std::int64_t accepted = 0;
+      while (accepted + 1 < static_cast<std::int64_t>(last_verify_.size()) &&
+             last_n_ + accepted < n &&
+             context[static_cast<std::size_t>(last_n_ + accepted)] ==
+                 last_verify_[static_cast<std::size_t>(accepted + 1)]) {
+        ++accepted;
+      }
+      model_.kv_cache().set_seq_len(last_n_ + accepted);
+    }
+    REQUIRE(model_.kv_cache().seq_len() == n - 1);
+
+    out.tokens.clear();
+    out.probs.assign(static_cast<std::size_t>(max_tokens * vocab), 0.0f);
+    out.forward_passes = 0;
+    std::vector<std::int32_t> pass(static_cast<std::size_t>(max_tokens + 1), 0);
+    pass[0] = context.back();
+    std::vector<std::int32_t> history(context.begin(), context.end());
+    for (std::int64_t i = 0; i < max_tokens; ++i) {
+      const std::span<const float> rows = model_.forward_all(pass, n - 1);
+      ++out.forward_passes;
+      const std::span<float> q = std::span(out.probs).subspan(
+          static_cast<std::size_t>(i * vocab), static_cast<std::size_t>(vocab));
+      sampler_.distribution(
+          rows.subspan(static_cast<std::size_t>(i * vocab), static_cast<std::size_t>(vocab)),
+          history, q);
+      const std::int32_t d = sampler_.sample_from(q);
+      out.tokens.push_back(d);
+      history.push_back(d);
+      pass[static_cast<std::size_t>(i + 1)] = d;
+      model_.kv_cache().set_seq_len(n - 1);
+    }
+    last_verify_ = pass;  // [x[N-1], d_1 .. d_k]: the decoder's verification tokens
+    last_n_ = n;
+  }
+
+  void reset() override {
+    last_verify_.clear();
+    sampler_.reset();
+  }
+
+ private:
+  Model& model_;
+  Sampler sampler_;
+  std::vector<std::int32_t> last_verify_;
+  std::int64_t last_n_ = 0;
+};
+
+}  // namespace
+
+TEST_CASE("sampling: a drafter whose q is the target's p, bit for bit, is never rejected") {
+  // p == q end to end: whatever the filters and the penalty, every draft is
+  // accepted and every step emits k + 1 ids. A decoder that tested a draft
+  // against the wrong row, or with the wrong history (the penalty makes
+  // each row's p depend on the drafts before it), would reject some.
+  ModelConfig cfg = tiny_config();
+  cfg.max_position_embeddings = 64;
+  const Weights w = spread_weights(cfg, 60);
+  constexpr std::int64_t kTokens = 40;
+  const SamplingParams settings[] = {sampling(1.0f),
+                                     sampling(0.7f, 5),
+                                     sampling(1.3f, 0, 0.8f),
+                                     sampling(1.0f, 0, 1.0f, 1.5f),
+                                     sampling(0.9f, 12, 0.9f, 1.2f, 77)};
+  for (const SamplingParams& params : settings) {
+    for (const std::int64_t k : {1, 3, 8}) {
+      for (const std::vector<std::int32_t>& prompt :
+           {random_ids(5, 40, 62), std::vector<std::int32_t>{3}}) {
+        const std::string label = params.to_string() + ", k = " + std::to_string(k) +
+                                  ", prompt of " + std::to_string(prompt.size());
+        CAPTURE(label);
+        Model target(cfg, w, 64);
+        Model copy(cfg, w, 64);
+        SamplingParams draft_params = params;
+        draft_params.seed = splitmix64(params.seed);
+        PerfectDraft draft(copy, draft_params);
+        SpeculativeDecoder decoder(target, draft, params, SpeculativeParams{k});
+        const SpeculativeGeneration gen = decoder.generate(prompt, kTokens, -1);
+        const SpeculativeStats& st = decoder.stats();
+        CHECK(static_cast<std::int64_t>(gen.ids.size()) == kTokens);
+        CHECK(st.proposed > 0);
+        CHECK(st.accepted == st.proposed);
+        CHECK(st.steps == (kTokens + k) / (k + 1));
+      }
+    }
+  }
+}
+
+TEST_CASE("verify_draft_token: p == q is accepted every time, with one uniform per test") {
+  // p and q equal bit for bit: u * q(d) < p(d) = q(d) for every u < 1, so
+  // every draft is accepted, as itself, and only the acceptance test's
+  // uniform is drawn: max(p - q, 0), which has no mass at all, is never
+  // drawn from. p as Sampler::distribution writes it for several filters
+  // (zeros outside the kept set), one-hot, and with denormal entries.
+  constexpr std::int64_t kV = 24;
+  std::vector<std::vector<float>> ps;
+  const Tensor t = random_tensor({kV}, 120);
+  const std::vector<float> logits(t.f32(), t.f32() + kV);
+  for (const SamplingParams& params :
+       {sampling(1.0f), sampling(0.3f), sampling(2.0f, 5), sampling(1.0f, 0, 0.5f)}) {
+    std::vector<float> p(kV);
+    Sampler(params).distribution(logits, {}, p);
+    ps.push_back(p);
+  }
+  ps.push_back(one_hot(kV, 7));
+  std::vector<float> tiny = random_distribution(kV, 121);
+  tiny[3] = std::numeric_limits<float>::denorm_min();
+  tiny[4] = 5 * std::numeric_limits<float>::denorm_min();
+  ps.push_back(tiny);
+
+  Sampler decoder(sampling(1.0f, 0, 1.0f, 1.0f, 21));
+  Sampler shadow(sampling(1.0f, 0, 1.0f, 1.0f, 21));
+  std::vector<float> residual(kV);
+  for (std::size_t c = 0; c < ps.size(); ++c) {
+    const std::vector<float>& p = ps[c];
+    for (std::int32_t d = 0; d < kV; ++d) {
+      if (!(p[static_cast<std::size_t>(d)] > 0.0f)) continue;
+      for (int rep = 0; rep < 50; ++rep) {
+        const TokenVerdict v = verify_draft_token(p, p, d, decoder, residual);
+        CHECK_MESSAGE(v.accepted, "case " << c << ", d = " << d);
+        CHECK(v.token == d);
+        shadow.uniform();
+      }
+    }
+    // One-hot p is also what an empty q means: the same, for its one id.
+    if (c == 4) {
+      for (int rep = 0; rep < 50; ++rep) {
+        CHECK(verify_draft_token(p, {}, 7, decoder, residual).accepted);
+        shadow.uniform();
+      }
+    }
+  }
+  // Exactly one RNG output per call: the streams are still in step.
+  CHECK(decoder.uniform() == shadow.uniform());
+}
+
+TEST_CASE("verify_draft_token: p and q equal but for a rounding at d fall back to p") {
+  // Two distributions equal to float precision, except that p(d) is a few
+  // denormals below q(d): p <= q everywhere, so max(p - q, 0) has no mass,
+  // the case speculative.h documents as possible only through rounding.
+  // The test u * q(d) < p(d) is exact in double, so d is accepted at exactly
+  // p(d) / q(d) = 3/4, and a rejection's replacement is drawn from p.
+  constexpr std::int64_t kV = 8;
+  const std::int32_t d = 5;
+  const float denorm = std::numeric_limits<float>::denorm_min();
+  std::vector<float> q = random_distribution(kV, 31);
+  q[d] = 4 * denorm;
+  std::vector<float> p = q;
+  p[d] = 3 * denorm;
+  for (std::size_t i = 0; i < p.size(); ++i) REQUIRE(p[i] <= q[i]);
+
+  Sampler decoder(sampling(1.0f, 0, 1.0f, 1.0f, 33));
+  std::vector<float> residual(kV, -1.0f);
+  std::vector<std::int64_t> replacements(kV, 0);
+  std::int64_t accepted = 0;
+  constexpr std::int64_t kTrials = 40000;
+  for (std::int64_t i = 0; i < kTrials; ++i) {
+    const TokenVerdict v = verify_draft_token(p, q, d, decoder, residual);
+    if (v.accepted) {
+      CHECK(v.token == d);
+      ++accepted;
+      continue;
+    }
+    ++replacements[static_cast<std::size_t>(v.token)];
+    for (const float r : residual) CHECK(r == 0.0f);
+  }
+  check_rate(accepted, kTrials, 0.75, "acceptance of d at p(d) / q(d)");
+  check_fits(replacements, as_double(p), "replacements against p");
+  // Power: they are not uniform.
+  check_rejects(replacements, std::vector<double>(kV, 1.0), "replacements against uniform");
 }
 
 // ===========================================================================
