@@ -401,7 +401,9 @@ void run_timings(const Options& opt, Report& report) {
   Model model = Model::from_dir(opt.model_dir, ctx, opt.weights);
   const ModelConfig& cfg = model.config();
   const std::vector<std::int32_t> prompt = synthetic_ids(opt.prompt_tokens, cfg.vocab_size, 0);
-  const char* wname = opt.weights == DType::F32 ? "f32" : opt.weights == DType::BF16 ? "bf16" : "q8_0";
+  const char* wname = opt.weights == DType::F32    ? "f32"
+                      : opt.weights == DType::BF16 ? "bf16"
+                                                   : "q8_0";
 
   // ---- greedy decode, paged against the own cache ----
   std::printf("== decode: %lld-token prompt, %lld greedy steps, %s weights, %d thread(s), %d "
@@ -449,11 +451,15 @@ void run_timings(const Options& opt, Report& report) {
     for (int r = 0; r < opt.rounds; ++r) ratio.push_back(decode[0][static_cast<std::size_t>(r)] /
                                                          decode[i][static_cast<std::size_t>(r)]);
     std::vector<double> tps_samples;
-    for (const double t : decode[i]) tps_samples.push_back(static_cast<double>(opt.decode_tokens) / t);
+    for (const double t : decode[i]) {
+      tps_samples.push_back(static_cast<double>(opt.decode_tokens) / t);
+    }
     std::printf("  %-26s %12.1f %15.3fx\n", labels[i].c_str(), tps, median(ratio));
     const std::string key = i == 0 ? "own" : "bs" + std::to_string(opt.block_sizes[i - 1]);
     report.add("paged.decode." + key, opt.threads, tps, "tok/s", opt.decode_tokens, tps_samples);
-    if (i > 0) report.add("paged.decode.ratio." + key, opt.threads, median(ratio), "x", opt.rounds, ratio);
+    if (i > 0) {
+      report.add("paged.decode.ratio." + key, opt.threads, median(ratio), "x", opt.rounds, ratio);
+    }
   }
   std::printf("\n");
 
@@ -494,8 +500,9 @@ void run_timings(const Options& opt, Report& report) {
          const Clock::time_point t0 = Clock::now();
          const SeqId s = warm.create_with_prefix(r);
          matched = warm.length(s);
-         greedy(prefill_model.forward(warm, s, std::span(r).subspan(static_cast<std::size_t>(matched)),
-                                      matched));
+         const std::span<const std::int32_t> rest =
+             std::span(r).subspan(static_cast<std::size_t>(matched));
+         greedy(prefill_model.forward(warm, s, rest, matched));
          const double t = seconds_since(t0);
          warm.erase(s);
          return t;
@@ -521,7 +528,8 @@ void run_timings(const Options& opt, Report& report) {
               median(speedup));
   report.add("paged.prefill.cold", opt.threads, cold_best, "ms", 1, cold_ms);
   report.add("paged.prefill.prefix_hit", opt.threads, warm_best, "ms", 1, warm_ms);
-  report.add("paged.prefill.prefix_hit_speedup", opt.threads, median(speedup), "x", opt.rounds, speedup);
+  report.add("paged.prefill.prefix_hit_speedup", opt.threads, median(speedup), "x", opt.rounds,
+             speedup);
 }
 
 }  // namespace

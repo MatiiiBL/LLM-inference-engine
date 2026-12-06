@@ -305,7 +305,9 @@ PagedKVCache::PagedKVCache(std::int64_t n_layers, std::int64_t n_kv_heads, std::
   c.v_pool = Tensor::empty(pool, DType::F32);
   c.alloc = BlockAllocator(n_blocks);
   if (prefix_caching) {
-    if (paged_detail::g_hash_for_new_caches != nullptr) c.hash = paged_detail::g_hash_for_new_caches;
+    if (paged_detail::g_hash_for_new_caches != nullptr) {
+      c.hash = paged_detail::g_hash_for_new_caches;
+    }
     c.entries.resize(static_cast<std::size_t>(n_blocks));
     c.cached_tokens.resize(static_cast<std::size_t>(checked_mul(n_blocks, block_size)));
   }

@@ -88,8 +88,8 @@ void paged_attention(const Tensor& q, const PagedKVCache& cache, SeqId seq, std:
          std::to_string(cache.head_dim()));
   }
   if (n_q_heads % n_kv_heads != 0) {
-    fail("n_q_heads " + std::to_string(n_q_heads) + " is not a multiple of the cache's n_kv_heads " +
-         std::to_string(n_kv_heads));
+    fail("n_q_heads " + std::to_string(n_q_heads) +
+         " is not a multiple of the cache's n_kv_heads " + std::to_string(n_kv_heads));
   }
   if (start_pos < 0) fail("start_pos must be >= 0, got " + std::to_string(start_pos));
   // Written as a subtraction so a huge start_pos cannot overflow.

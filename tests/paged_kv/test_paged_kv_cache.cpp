@@ -268,7 +268,9 @@ struct Snapshot {
                     std::vector<BlockId>(cache.block_table(id).begin(),
                                          cache.block_table(id).end())};
     }
-    for (BlockId b = 0; b < cache.n_blocks(); ++b) s.refcounts.push_back(cache.allocator().refcount(b));
+    for (BlockId b = 0; b < cache.n_blocks(); ++b) {
+      s.refcounts.push_back(cache.allocator().refcount(b));
+    }
     const PagedKVCacheStats st = cache.stats();
     s.free_blocks = st.free_blocks;
     s.cow_copies = st.cow_copies;
@@ -881,7 +883,7 @@ TEST_CASE("prefix caching: at least one token is left to compute, and the next a
   CHECK(contents_error(cache, c).empty());
 }
 
-TEST_CASE("prefix caching: released blocks are revived until allocate() evicts them, oldest first") {
+TEST_CASE("prefix caching: released blocks are revived until evicted, oldest first") {
   const std::int64_t bs = 2;
   PagedKVCache cache(1, 1, 2, bs, 6, true);
   const std::vector<std::int32_t> p = {1, 2, 3, 4, 5};
@@ -985,7 +987,8 @@ FuzzResult fuzz(const FuzzConfig& cfg, int steps) {
   std::mt19937_64 rng(cfg.seed);
   FuzzResult out;
   const auto below = [&](std::int64_t n) {
-    return n <= 0 ? std::int64_t{0} : static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(n));
+    if (n <= 0) return std::int64_t{0};
+    return static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(n));
   };
   const auto random_tokens = [&](std::int64_t n) {
     std::vector<std::int32_t> t(static_cast<std::size_t>(n));
@@ -1004,7 +1007,8 @@ FuzzResult fuzz(const FuzzConfig& cfg, int steps) {
   // and (usually) commit. Returns false, having checked that nothing
   // changed, if the pool could not supply the blocks.
   const auto pass = [&](SeqId seq, std::int64_t start, const std::vector<std::int32_t>& toks) {
-    const std::int64_t needed = cache.blocks_needed(seq, start, static_cast<std::int64_t>(toks.size()));
+    const std::int64_t needed =
+        cache.blocks_needed(seq, start, static_cast<std::int64_t>(toks.size()));
     std::vector<SeqId> live;
     for (const auto& kv : expected) live.push_back(kv.first);
     const Snapshot before = Snapshot::of(cache, live);
@@ -1013,7 +1017,8 @@ FuzzResult fuzz(const FuzzConfig& cfg, int steps) {
     } catch (const std::runtime_error&) {
       // blocks_needed() <= free_blocks() guarantees success.
       REQUIRE_MESSAGE(needed > before.free_blocks, where);
-      REQUIRE_MESSAGE(Snapshot::of(cache, live) == before, where << ": a failed append changed the cache");
+      REQUIRE_MESSAGE(Snapshot::of(cache, live) == before,
+                      where << ": a failed append changed the cache");
       ++out.failed_appends;
       return false;
     }
@@ -1038,9 +1043,11 @@ FuzzResult fuzz(const FuzzConfig& cfg, int steps) {
       std::vector<std::int32_t> prompt;
       const std::vector<std::int32_t>& base = expected[pick()];
       if (!base.empty() && below(10) < 7) {
-        prompt.assign(base.begin(), base.begin() + 1 + below(static_cast<std::int64_t>(base.size())));
+        const std::int64_t keep = 1 + below(static_cast<std::int64_t>(base.size()));
+        prompt.assign(base.begin(), base.begin() + keep);
       }
-      const std::vector<std::int32_t> extra = random_tokens(below(2 * bs + 1) + (prompt.empty() ? 1 : 0));
+      const std::vector<std::int32_t> extra =
+          random_tokens(below(2 * bs + 1) + (prompt.empty() ? 1 : 0));
       prompt.insert(prompt.end(), extra.begin(), extra.end());
       const SeqId s = cache.create_with_prefix(prompt);
       const std::int64_t m = cache.length(s);
@@ -1062,7 +1069,8 @@ FuzzResult fuzz(const FuzzConfig& cfg, int steps) {
       // Mostly at the end; sometimes a rewind, as a rejected draft is.
       const std::int64_t start = below(10) < 6 ? len : len - below(std::min(len, 2 * bs) + 1);
       const bool ok = pass(s, start, random_tokens(1 + below(2 * bs + 1)));
-      op = "append " + std::to_string(s) + " at " + std::to_string(start) + (ok ? "" : " pool full");
+      op = "append " + std::to_string(s) + " at " + std::to_string(start) +
+           (ok ? "" : " pool full");
     } else if (r < 75) {
       const SeqId s = pick();
       const std::int64_t len = below(static_cast<std::int64_t>(expected[s].size()) + 1);
@@ -1233,7 +1241,7 @@ SeqId random_sequence(PagedKVCache& cache, std::int64_t len, std::uint64_t seed)
 
 }  // namespace
 
-TEST_CASE("gather() copies a sequence into the view KVCache::k would give, and checks its outputs") {
+TEST_CASE("gather() copies a sequence into the view KVCache::k would give, and checks it") {
   PagedKVCache cache(2, 3, 4, 5, 8);
   const SeqId s = random_sequence(cache, 13, 1);
   Tensor k = Tensor::empty(Shape{13, 3, 4});
@@ -1263,7 +1271,7 @@ TEST_CASE("gather() copies a sequence into the view KVCache::k would give, and c
   CHECK_THROWS_AS(cache.k_block(2, 0), std::out_of_range);
 }
 
-TEST_CASE("paged_attention is ops::attention on gather()'s copy, bit for bit, and within tol of ref") {
+TEST_CASE("paged_attention is ops::attention on gather()'s copy, bit for bit; close to ref") {
   struct Case {
     std::int64_t n_q_heads, n_kv_heads, head_dim;
   };
@@ -1358,7 +1366,9 @@ Model tiny_model(std::int64_t max_seq_len = 32) {
 struct HookRecorder {
   std::vector<Tensor> states;
   Model::HiddenStateHook hook() {
-    return [this](std::int64_t, const Tensor& hidden) { states.push_back(hidden.copy_contiguous()); };
+    return [this](std::int64_t, const Tensor& hidden) {
+      states.push_back(hidden.copy_contiguous());
+    };
   }
 };
 
@@ -1392,12 +1402,13 @@ void check_paged_matches_own(Model& model, PagedKVCache& cache, SeqId seq,
     const Pass& p = passes[i];
     HookRecorder own_states, paged_states;
     if (i == 0) model.set_hidden_state_hook(own_states.hook());
-    const std::vector<float> own =
-        copy_of(p.all ? model.forward_all(p.tokens, p.start_pos) : model.forward(p.tokens, p.start_pos));
+    const std::vector<float> own = copy_of(p.all ? model.forward_all(p.tokens, p.start_pos)
+                                                 : model.forward(p.tokens, p.start_pos));
     const std::int64_t own_len = model.kv_cache().seq_len();
     if (i == 0) model.set_hidden_state_hook(paged_states.hook());
-    const std::vector<float> paged = copy_of(p.all ? model.forward_all(cache, seq, p.tokens, p.start_pos)
-                                                   : model.forward(cache, seq, p.tokens, p.start_pos));
+    const std::vector<float> paged =
+        copy_of(p.all ? model.forward_all(cache, seq, p.tokens, p.start_pos)
+                      : model.forward(cache, seq, p.tokens, p.start_pos));
     model.set_hidden_state_hook({});
     const std::string what = label + ", pass " + std::to_string(i) + " (" +
                              std::to_string(p.tokens.size()) + " tokens at " +
@@ -1416,9 +1427,9 @@ TEST_CASE("tiny model: paged passes give the own cache's logits and hidden state
   Model model = tiny_model();
   const ModelConfig& cfg = model.config();
   for (const std::int64_t bs : {1, 7, 16}) {
-    for (const std::size_t prompt_len : {std::size_t{1}, std::size_t{5}, std::size_t{13}, std::size_t{20}}) {
-      const std::vector<std::int32_t> ids = random_ids(32, static_cast<std::int32_t>(cfg.vocab_size),
-                                                       100 + prompt_len);
+    for (const std::size_t prompt_len : {1u, 5u, 13u, 20u}) {
+      const std::vector<std::int32_t> ids =
+          random_ids(32, static_cast<std::int32_t>(cfg.vocab_size), 100 + prompt_len);
       std::vector<Pass> passes;
       const auto n = static_cast<std::int64_t>(prompt_len);
       passes.push_back({std::vector<std::int32_t>(ids.begin(), ids.begin() + n), 0, false});
@@ -1429,7 +1440,8 @@ TEST_CASE("tiny model: paged passes give the own cache's logits and hidden state
       // A verification-shaped pass of 4 tokens, then a rewind over 3 of
       // them (a rejected draft) with every row, then decode on.
       const std::int64_t at = n + 4;
-      passes.push_back({std::vector<std::int32_t>(ids.begin() + at, ids.begin() + at + 4), at, true});
+      passes.push_back(
+          {std::vector<std::int32_t>(ids.begin() + at, ids.begin() + at + 4), at, true});
       passes.push_back({{ids[3], ids[2]}, at + 1, true});
       passes.push_back({{ids[0]}, at + 3, false});
       PagedKVCache cache = PagedKVCache::for_model(cfg, bs, ceil_div(32, bs) + 1);
@@ -1442,10 +1454,11 @@ TEST_CASE("tiny model: paged passes give the own cache's logits and hidden state
   }
 }
 
-TEST_CASE("tiny model: two forks diverge after a shared prompt, each exactly its own unshared run") {
+TEST_CASE("tiny model: two forks diverge after a shared prompt, each exactly its own run") {
   Model model = tiny_model();
   const ModelConfig& cfg = model.config();
-  const std::vector<std::int32_t> prompt = random_ids(13, static_cast<std::int32_t>(cfg.vocab_size), 7);
+  const std::vector<std::int32_t> prompt =
+      random_ids(13, static_cast<std::int32_t>(cfg.vocab_size), 7);
   const std::vector<std::int32_t> tail_a = {1, 2, 3, 4, 5, 6};
   const std::vector<std::int32_t> tail_b = {9, 8, 7, 6, 5, 4};
   for (const std::int64_t bs : {1, 7, 16}) {
@@ -1476,8 +1489,8 @@ TEST_CASE("tiny model: two forks diverge after a shared prompt, each exactly its
       for (std::size_t i = 0; i < tail.size(); ++i) {
         const auto pos = static_cast<std::int64_t>(prompt.size() + i);
         const std::vector<float> own = copy_of(model.forward(std::span(&tail[i], 1), pos));
-        check_bitwise((*run)[i], own,
-                      std::string(run == &got_a ? "fork a" : "fork b") + " step " + std::to_string(i));
+        const std::string name = run == &got_a ? "fork a" : "fork b";
+        check_bitwise((*run)[i], own, name + " step " + std::to_string(i));
       }
     }
   }
@@ -1499,7 +1512,8 @@ TEST_CASE("tiny model: a prefix-cache hit reuses the blocks and changes no bit o
       REQUIRE(cache.length(a) == 0);
       model.forward(cache, a, p, 0);
 
-      for (const auto& extra : {std::vector<std::int32_t>{}, std::vector<std::int32_t>{3, 1, 4, 1, 5}}) {
+      using Ids = std::vector<std::int32_t>;
+      for (const Ids& extra : {Ids{}, Ids{3, 1, 4, 1, 5}}) {
         const std::vector<std::int32_t> prompt = concat(p, extra);
         const SeqId b = cache.create_with_prefix(prompt);
         const std::int64_t m = cache.length(b);
@@ -1510,7 +1524,8 @@ TEST_CASE("tiny model: a prefix-cache hit reuses the blocks and changes no bit o
           CHECK(cache.block_table(b)[static_cast<std::size_t>(i)] ==
                 cache.block_table(a)[static_cast<std::size_t>(i)]);
         }
-        const std::span<const std::int32_t> rest = std::span(prompt).subspan(static_cast<std::size_t>(m));
+        const std::span<const std::int32_t> rest =
+            std::span(prompt).subspan(static_cast<std::size_t>(m));
         const std::vector<float> hit = copy_of(model.forward(cache, b, rest, m));
 
         // The same passes on the model's own cache: a's prefill, then the
@@ -1536,9 +1551,11 @@ TEST_CASE("tiny model: a paged sequence outgrows max_seq_len, which bounds only 
   Model wide(cfg, random_weights(cfg), cfg.max_position_embeddings);
   PagedKVCache cache = PagedKVCache::for_model(cfg, 7, 8);
   const SeqId s = cache.create();
-  const std::vector<std::int32_t> ids = random_ids(32, static_cast<std::int32_t>(cfg.vocab_size), 3);
+  const std::vector<std::int32_t> ids =
+      random_ids(32, static_cast<std::int32_t>(cfg.vocab_size), 3);
   for (std::int64_t pos = 0; pos < 32; pos += 4) {
-    const std::span<const std::int32_t> chunk = std::span(ids).subspan(static_cast<std::size_t>(pos), 4);
+    const std::span<const std::int32_t> chunk =
+        std::span(ids).subspan(static_cast<std::size_t>(pos), 4);
     const std::vector<float> paged = copy_of(narrow.forward_all(cache, s, chunk, pos));
     const std::vector<float> own = copy_of(wide.forward_all(chunk, pos));
     check_bitwise(paged, own, "positions " + std::to_string(pos) + "..");
@@ -1567,20 +1584,24 @@ TEST_CASE("tiny model: the paged passes check every argument before anything is 
   PagedKVCache wrong_dim(cfg.num_hidden_layers, cfg.num_key_value_heads, cfg.head_dim + 2, 4, 4);
   for (PagedKVCache* c : {&wrong_layers, &wrong_heads, &wrong_dim}) {
     const SeqId w = c->create();
-    CHECK(contains(thrown<std::invalid_argument>([&] { model.forward(*c, w, std::span(&ok, 1), 0); }),
-                   "the cache is"));
+    CHECK(contains(
+        thrown<std::invalid_argument>([&] { model.forward(*c, w, std::span(&ok, 1), 0); }),
+        "the cache is"));
     CHECK(c->length(w) == 0);
   }
-  CHECK_THROWS_AS(model.forward(cache, s, std::span<const std::int32_t>(), 7), std::invalid_argument);
-  CHECK(contains(thrown<std::invalid_argument>([&] { model.forward(cache, s, std::span(&bad_id, 1), 7); }),
-                 "token id 40"));
+  CHECK_THROWS_AS(model.forward(cache, s, std::span<const std::int32_t>(), 7),
+                  std::invalid_argument);
+  CHECK(contains(
+      thrown<std::invalid_argument>([&] { model.forward(cache, s, std::span(&bad_id, 1), 7); }),
+      "token id 40"));
   CHECK(contains(thrown<std::invalid_argument>([&] { model.forward(cache, s, nine, 0); }),
                  "max_seq_len"));
   CHECK(contains(thrown<std::out_of_range>([&] { model.forward(cache, 77, std::span(&ok, 1), 0); }),
                  "not a live sequence"));
   CHECK_THROWS_AS(model.forward(cache, s, std::span(&ok, 1), -1), std::invalid_argument);
-  CHECK(contains(thrown<std::invalid_argument>([&] { model.forward(cache, s, std::span(&ok, 1), 8); }),
-                 "outside [0, 7]"));
+  CHECK(contains(
+      thrown<std::invalid_argument>([&] { model.forward(cache, s, std::span(&ok, 1), 8); }),
+      "outside [0, 7]"));
   // The pool: 3 blocks of 4 hold 12 positions; 7 are used, so 6 more fail.
   const std::vector<std::int32_t> six_more(6, 1);
   CHECK(contains(thrown<std::runtime_error>([&] { model.forward(cache, s, six_more, 7); }),
@@ -1596,14 +1617,15 @@ TEST_CASE("tiny model: the paged passes check every argument before anything is 
   const SeqId r = roomy.create();
   const std::vector<std::int32_t> thirty(30, 2);
   wide.forward(roomy, r, thirty, 0);
-  CHECK(contains(thrown<std::invalid_argument>([&] { wide.forward(roomy, r, std::span(six).first(3), 30); }),
+  CHECK(contains(thrown<std::invalid_argument>(
+                     [&] { wide.forward(roomy, r, std::span(six).first(3), 30); }),
                  "32 positions"));
   CHECK_NOTHROW(wide.forward(roomy, r, two, 30));
   // forward_all's row limit.
   const std::vector<std::int32_t> many(33, 1);
   Model big(cfg, random_weights(cfg), 32);
   PagedKVCache c2 = PagedKVCache::for_model(cfg, 4, 16);
-  CHECK(contains(thrown<std::invalid_argument>([&] { big.forward_all(c2, c2.create(), std::span(many).first(33), 0); }),
+  CHECK(contains(thrown<std::invalid_argument>([&] { big.forward_all(c2, c2.create(), many, 0); }),
                  "kMaxForwardAllTokens"));
 }
 
@@ -1666,8 +1688,10 @@ TEST_CASE("SmolLM2: greedy through the paged cache gives torch's ids and the own
   Model model(smollm2_config(), smollm2_weights(), 128);
   for (const int p : prompts) {
     MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(p, "input_ids"), prompt_file(p, "greedy_ids")});
-    const std::vector<std::int32_t> ids = oracle_npy(prompt_file(p, "input_ids")).as_i32_narrowing();
-    std::vector<std::int32_t> expected = oracle_npy(prompt_file(p, "greedy_ids")).as_i32_narrowing();
+    const std::vector<std::int32_t> ids =
+        oracle_npy(prompt_file(p, "input_ids")).as_i32_narrowing();
+    std::vector<std::int32_t> expected =
+        oracle_npy(prompt_file(p, "greedy_ids")).as_i32_narrowing();
     REQUIRE(static_cast<std::int64_t>(expected.size()) == kGenerate);
     expected.resize(static_cast<std::size_t>(n_tokens));
     // Block size 16 on every prompt, the whole generation; 7 and 1 on the
@@ -1702,7 +1726,8 @@ TEST_CASE("SmolLM2: two forks after a shared prompt, and a prefix-cache hit, cha
   if (skip_without_checkpoint()) return;
   MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(2, "input_ids")});
   const ThreadCount threads(2);
-  const std::vector<std::int32_t> prompt = oracle_npy(prompt_file(2, "input_ids")).as_i32_narrowing();
+  const std::vector<std::int32_t> prompt =
+      oracle_npy(prompt_file(2, "input_ids")).as_i32_narrowing();
   const auto n = static_cast<std::int64_t>(prompt.size());
   const std::int64_t steps = kSanitized ? 3 : 8;
   Model model(smollm2_config(), smollm2_weights(), 64);
@@ -1747,7 +1772,8 @@ TEST_CASE("SmolLM2: two forks after a shared prompt, and a prefix-cache hit, cha
   const std::int64_t m = cache.length(c);
   CHECK(m == 16);
   CHECK(cache.block_table(c)[0] == cache.block_table(a)[0]);
-  const std::vector<float> hit = copy_of(model.forward(cache, c, std::span(request).subspan(16), 16));
+  const std::vector<float> hit =
+      copy_of(model.forward(cache, c, std::span(request).subspan(16), 16));
   // The same passes on the own cache: a's prefill and first decode step
   // computed positions [0, 16); the rest runs from 16.
   model.reset();

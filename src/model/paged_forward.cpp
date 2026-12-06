@@ -121,7 +121,8 @@ std::span<const float> run_paged(Impl& impl, PagedKVCache& cache, SeqId seq,
   }
   if (n > impl.cache.max_seq_len()) {
     bad_argument(name + ": " + str(n) + " tokens, but one pass takes at most " +
-                 str(impl.cache.max_seq_len()) + " (the max_seq_len the model's scratch is sized for)");
+                 str(impl.cache.max_seq_len()) +
+                 " (the max_seq_len the model's scratch is sized for)");
   }
   if (!cache.contains(seq)) {
     throw std::out_of_range("Model: " + name + ": sequence " + str(seq) +
