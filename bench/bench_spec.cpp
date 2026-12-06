@@ -31,9 +31,9 @@
 // (--temperature > 0) draw a different sample in every round (seed + round,
 // the same seed for every contender in it), so a round's time also depends
 // on how lucky its sample was with acceptance: the minimum would pick the
-// luckiest round, so times are medians over rounds, speedups are medians of
-// the per-round ratios, and acceptance is pooled over every round. Two
-// speedups are reported, plain time over speculative time:
+// luckiest round, so times are medians over rounds (and speedups ratios of
+// medians), and acceptance is pooled over every round. Two speedups are
+// reported, plain time over speculative time:
 //   end to end  whole generate() calls, prompt passes included: the target's
 //               prefill on both sides, and the Q8_0 draft's own prefill of
 //               the prompt on the speculative side
@@ -557,14 +557,10 @@ int run(const Options& opt) {
   const auto typical = [&](const std::vector<double>& v) {
     return sampled ? median_of(v) : min_of(v);
   };
-  // Plain time over speculative time: of the typical rounds for greedy
-  // runs; for sampled ones the median of the per-round ratios, each taken
-  // between runs that drew with the same seed.
+  // Plain time over speculative time, of the typical rounds, so that a
+  // speedup is always the ratio of the tok/s it is printed next to.
   const auto speedup = [&](const std::vector<double>& plain, const std::vector<double>& spec) {
-    if (!sampled) return min_of(plain) / min_of(spec);
-    std::vector<double> ratios;
-    for (std::size_t r = 0; r < plain.size(); ++r) ratios.push_back(plain[r] / spec[r]);
-    return median_of(ratios);
+    return typical(plain) / typical(spec);
   };
 
   for (const auto& [prompt, ids] : prompts) {
