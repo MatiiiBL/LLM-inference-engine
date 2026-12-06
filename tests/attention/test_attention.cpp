@@ -1148,11 +1148,12 @@ TEST_CASE("ops::attention: a leading key block of -inf scores weighs 0, as one -
   // (ref::attention does: its max is finite), so the output is attention
   // over keys [128, n) alone, finite.
   //
-  // BUG (found by this test): ops::attention returned NaN here. While every
-  // score seen is -inf the running max is -inf too, and the first block's
-  // weights were computed as exp(-inf - -inf) = exp(NaN), which no later
-  // block can wash out. A single -inf key, or a block that also holds a
-  // finite score, was fine (the case above). See the fix's commit.
+  // BUG found by this test, fixed in softmax_block (attention_kernel.h):
+  // ops::attention, and paged_attention with it, returned NaN here. While
+  // every score seen is -inf the running max is -inf too, and the first
+  // block's weights were computed as exp(-inf - -inf) = exp(NaN), which no
+  // later block can wash out. A single -inf key, or a block that also held a
+  // finite score, was fine (the case above).
   const std::int64_t n_q_heads = 6;
   const std::int64_t n_kv_heads = 2;
   const std::int64_t head_dim = 40;

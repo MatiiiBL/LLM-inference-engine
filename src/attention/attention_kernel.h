@@ -210,7 +210,13 @@ inline void softmax_block(float* s, std::int64_t n, float scale, bool first_bloc
 
   // Weights, four lanes at a time. The last partial vector is padded with
   // -inf, whose weight is exactly 0.
-  const float m = running_max;
+  //
+  // While every score so far is -inf, so is the running max, and s - m would
+  // be -inf - -inf = NaN, a weight no later block can wash out. Weighing
+  // against 0 then gives those scores exactly 0, as a -inf score next to a
+  // finite one gets; a NaN score stays NaN. A finite running max is used as
+  // is, so finite scores are weighed exactly as before.
+  const float m = running_max == -std::numeric_limits<float>::infinity() ? 0.0f : running_max;
   f32x4 total = splat4(0.0f);
   for (j = 0; j + 4 <= n; j += 4) {
     const f32x4 w = exp4(load4(s + j) - m);
