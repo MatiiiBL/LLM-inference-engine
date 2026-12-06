@@ -35,6 +35,36 @@ policy.
 > this repo and `docs/` is missing, that is why — ask whoever set it up for a
 > copy.
 
+## Results
+
+Target: SmolLM2-135M (30 layers, hidden 576, vocab 49152).
+
+- **Exact greedy decoding.** 64-token greedy generations match the PyTorch
+  fp32 oracle id for id on all 3 oracle prompts; all 31 hidden states and the
+  final logits are checked against torch layer by layer (`tests/model/`).
+- **Logits within 5.1e-5 of torch** (max abs error, worst prompt; measured in
+  the `release` preset, `tests/common/tolerances.h`).
+- **Weights in 538 → 269 → 143 MB** for `f32` → `bf16` → `q8_0`. `bf16` is
+  lossless for this checkpoint; `q8_0` costs a mean KL divergence from the
+  fp32 engine of 7.71e-3 / 2.89e-3 / 1.86e-3 nats per position on the oracle
+  prompts / a prose corpus / a code corpus, within its budget.
+- **Loads in 0.15 s** (bf16 weights, up to 10 threads), per the load banner
+  under [Running](#running).
+
+Throughput (prefill/decode tok/s, per-op speedups over the reference, peak
+RSS) is measured by `minillm_bench`; see [Benchmarks](#benchmarks).
+
+## Tech stack
+
+- C++20, CMake presets + Ninja; warning-free under `-Wall -Wextra -Wpedantic`
+- Kernels: hand-written fp32 / bf16 / Q8_0 matmuls, RMSNorm, RoPE, attention
+  with a KV cache, sampling, and a custom thread pool
+- Testing: doctest, ASan + UBSan and TSan builds, PyTorch/transformers golden
+  data (`oracle/generate.py`)
+- Loading: in-repo safetensors loader and tokenizer; nlohmann/json for
+  `config.json`, the safetensors header and `tokenizer.json`
+- CI: GitHub Actions on Linux (GCC) and macOS (AppleClang)
+
 ## Requirements
 
 - CMake >= 3.24, Ninja, a C++20 compiler (AppleClang 21 / Clang 16 / GCC 13+)
