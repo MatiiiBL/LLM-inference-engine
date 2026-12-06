@@ -14,9 +14,9 @@
 //     of a prefill go through the keys together, so every K or V vector
 //     loaded is used by every head of every row of the tile: 3 heads x 2
 //     rows = 6 query vectors per load for SmolLM2. Loads, not multiplies,
-//     are what bound this kernel, so a tile of three heads runs close to
-//     three times the heads per cycle of one head at a time, and a second
-//     row halves the K and V loads again.
+//     were what bound this kernel: a tile of three heads ran close to three
+//     times the heads per cycle of one head at a time. A second row halves
+//     the K and V loads per query vector again.
 //   * The inner loops keep their working set in registers: the tile's query
 //     slices while scoring a block of keys, its output slices while summing
 //     the block's V rows. Accumulating the output in memory instead makes
@@ -78,7 +78,8 @@ inline constexpr std::int64_t kKeyBlock = 128;
 inline constexpr std::int64_t kMaxTile = 3;
 /// Adjacent query rows per tile. Two rows of three heads are 6 query
 /// vectors, and 6 slices of 16 floats are 24 registers, as many as 3 slices
-/// of 32 floats: what NEON's 32 registers hold with room for the loads.
+/// of 32 floats; with 6 accumulators and a K or V vector that is 31 of
+/// NEON's 32. (x86-64's 16 SSE registers spill either way, as before.)
 inline constexpr std::int64_t kMaxRows = 2;
 
 /// 4-float vectors per slice for a tile of n_q query vectors (rows x heads):
