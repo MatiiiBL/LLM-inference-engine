@@ -16,9 +16,10 @@
 // that takes over a whole erased table holds it in descending order, which
 // cannot merge.
 //
-// The runs decide only where values are loaded from: attend() sums every
-// score and every output element over the same keys in the same order
-// whatever the runs are, so merging them changes no bit of the result.
+// The runs decide only where values are loaded from: the kernel
+// (attend_keys()) sums every score and every output element over the same
+// keys in the same order whatever the runs are, so merging them changes no
+// bit of the result.
 
 #ifndef MINILLM_SRC_ATTENTION_PAGED_KEYS_H
 #define MINILLM_SRC_ATTENTION_PAGED_KEYS_H

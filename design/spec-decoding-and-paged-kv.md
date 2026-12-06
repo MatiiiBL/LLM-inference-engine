@@ -550,6 +550,18 @@ same pass on the model's own cache. The header promises only
 bit-for-bit result. The staging copy costs `2 · n · kv_dim` floats per
 layer, against the projections' `n · kv_dim · hidden` multiply-adds each.
 
+Two later kernel changes keep that equality, because neither depends on the
+key source. Adjacent prefill or verification rows go through the keys in
+pairs, sharing each K/V load, and a row of 512 keys or more is computed in
+splits of 256 keys whose partials are folded in order (split-K), spread over
+the threads when a pass has fewer (row pair, KV head) units than threads.
+Where the splits fall depends only on the row's key count, and every score
+and output element is summed in an order fixed by the row alone. So a row is
+the same bits paired or not, split on one thread or many, and paged or
+contiguous; the split-row cases of §4.2 check it through the paged cache.
+The model's own cache may also store K/V as BF16 (opt-in, `--kv-cache
+bf16`); the paged cache stays F32.
+
 A paged sequence may grow to `max_position_embeddings`. The model's
 `max_seq_len` bounds only one pass's tokens (the arena). The Model still
 allocates its own contiguous cache for `max_seq_len` positions, so a
