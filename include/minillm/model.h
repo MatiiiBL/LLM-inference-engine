@@ -65,10 +65,13 @@ class Model {
   /// F32, the default, is exact. BF16 is opt-in and lossy: it halves the
   /// cache, and every key (after RoPE) and value is rounded to bf16 when the
   /// pass that computed it stores it, so that position's own attention reads
-  /// it rounded too. Prefill and decode therefore read the same keys, and
-  /// agree as closely as with an F32 cache; the logits differ from an F32
-  /// cache's by the rounding (tests/model holds KL and top-1 agreement on
-  /// SmolLM2 to a budget). Any other dtype throws std::invalid_argument.
+  /// it rounded too. The logits differ from an F32 cache's by the rounding
+  /// (tests/model holds KL and top-1 agreement on SmolLM2 to a budget). They
+  /// also agree less closely across paths than with an F32 cache: prefill,
+  /// decode and forward_all() compute keys and values that differ in their
+  /// last bits, and rounding can turn that into one bf16 step, so logits for
+  /// the same position can differ by ~1e-2 (the distributions hardly at all).
+  /// Any other dtype throws std::invalid_argument.
   ///
   /// Throws std::runtime_error if a required tensor is missing or has the
   /// wrong shape for `cfg` — all shape checking happens here, so the forward

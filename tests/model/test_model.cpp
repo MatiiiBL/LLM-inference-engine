@@ -475,8 +475,9 @@ const Format kBf16{"bf16", "model", smollm2_bf16_weights};
 const Format kQ8_0{"q8_0", "model_q8_0", smollm2_q8_0_weights};
 /// F32 weights with a BF16 KV cache (opt-in, lossy): no oracle of its own.
 /// It is held to the fp32 engine by KL divergence and top-1 agreement, and
-/// to itself (decode against prefill, forward_all against decode) as tightly
-/// as F32.
+/// to itself (decode against prefill, forward_all against decode) by the
+/// argmax and a per-row KL bound, since rounding can amplify the kernels'
+/// last-bit differences (check_same_logits(), tol::kBf16Kv).
 const Format kBf16Kv{"f32, bf16 kv", "model", smollm2_weights, DType::BF16};
 
 Model smollm2(const Format& format, std::int64_t max_seq_len = kMaxSeq) {
@@ -1661,8 +1662,9 @@ TEST_CASE("SmolLM2: forward_all rows match one-token passes, for every weight fo
     check_forward_all_against_decode(kF32, 8);
     return;
   }
-  // A BF16 KV cache too: a verification pass reads the keys rounded exactly
-  // as the decode passes do, so it is held to plain decoding as tightly.
+  // A BF16 KV cache too, held to plain decoding by the argmax and per-row KL
+  // (check_same_logits()): the verification pass's m = k + 1 matmuls give
+  // keys a last bit apart from decoding's, which bf16 rounding can magnify.
   constexpr std::int64_t kMostDrafts = Model::kMaxForwardAllTokens - 1;
   for (const Format* format : {&kF32, &kBf16, &kQ8_0, &kBf16Kv}) {
     for (const std::int64_t k : {std::int64_t{1}, std::int64_t{8}, kMostDrafts}) {
