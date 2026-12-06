@@ -342,7 +342,7 @@ void run_memory(const ModelConfig& cfg, const Options& opt, Report& report) {
   // The contiguous rows count KVCache's bytes per position; hold that to a
   // real one.
   constexpr std::int64_t kProbe = 16;
-  if (KVCache::for_model(cfg, kProbe).bytes() != kProbe * bytes_per_pos) {
+  if (KVCache::for_model(cfg, kProbe).bytes() != static_cast<std::size_t>(kProbe) * bytes_per_pos) {
     throw std::logic_error("KVCache stores more or less than 2 x layers x KV heads x head_dim "
                            "floats per position; the contiguous rows would be wrong");
   }
