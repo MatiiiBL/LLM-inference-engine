@@ -1,5 +1,14 @@
 # minillm
 
+**A from-scratch Llama-architecture LLM inference engine in C++20 whose
+greedy generations match PyTorch token for token, with every optimized
+kernel checked against a scalar reference and the reference against torch.**
+
+<!-- TODO(Matías): add demo GIF at docs/media/demo.gif -->
+
+GPU backend: [minillm-metal](https://github.com/MatiiiBL/minillm-metal)
+(Metal kernels for the same forward pass, benchmarked against this engine).
+
 A small LLM inference engine in C++20. Target model:
 [HuggingFaceTB/SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M)
 (Llama architecture, safetensors weights). Compute is fp32 throughout.
@@ -18,7 +27,7 @@ ci/                run.sh: the whole CI pipeline as one local command
 docs/              ARCHITECTURE.md and one file per workflow
 ```
 
-Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before writing any code. It
+Read `docs/ARCHITECTURE.md` before writing any code. It
 has the data flow of a forward pass, every layout convention, and the tolerance
 policy.
 
