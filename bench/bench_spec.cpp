@@ -21,13 +21,19 @@
 //   * memory: the bytes the Q8_0 draft adds (weights and KV cache, counted
 //     exactly), and peak RSS with the target alone and with the draft too
 //
-// on two real prompts, tokenized: a natural-language one, and a copy-heavy
-// one (code that repeats its own structure), where prompt lookup has
-// something to find. Every contender runs once per round, interleaved, so
-// that drift in the machine's state lands on all of them, and every time is
-// the minimum over rounds: on a shared machine the fastest round is the one
-// least disturbed. Two speedups are reported, plain time over speculative
-// time:
+// on real prompts, tokenized: a natural-language one, a copy-heavy one (code
+// that repeats its own structure), where prompt lookup has something to
+// find, and, with --prompts, structured output (JSON records that repeat
+// their keys). Every contender runs once per round, interleaved, so that
+// drift in the machine's state lands on all of them. Greedy runs are the
+// same in every round, so every time is the minimum over rounds: on a
+// shared machine the fastest round is the one least disturbed. Sampled runs
+// (--temperature > 0) draw a different sample in every round (seed + round,
+// the same seed for every contender in it), so a round's time also depends
+// on how lucky its sample was with acceptance: the minimum would pick the
+// luckiest round, so times are medians over rounds, speedups are medians of
+// the per-round ratios, and acceptance is pooled over every round. Two
+// speedups are reported, plain time over speculative time:
 //   end to end  whole generate() calls, prompt passes included: the target's
 //               prefill on both sides, and the Q8_0 draft's own prefill of
 //               the prompt on the speculative side
@@ -39,7 +45,8 @@
 // Each measurement prints a row of a human-readable table, and the run ends
 // with one machine-readable line per measurement, in minillm_bench's format:
 //
-//   BENCH {"name":"spec.speedup.q8_0.k4.code","threads":1,"value":1.31,"unit":"x",...}
+//   BENCH {"name":"spec.speedup.q8_0.k4.code","threads":1,"target":"f32","temperature":0,
+//          "value":1.31,"unit":"x",...}
 //
 // Exit status: 0 ok, 1 error, 2 model directory missing.
 
@@ -54,7 +61,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
-#include <memory>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -137,6 +144,20 @@ constexpr Prompt kCopyHeavy{"code",
                             "    total = 0.0\n"
                             "    count = 0\n"};
 
+/// Structured output: records that repeat their keys, as an extraction or
+/// tool-calling answer does.
+constexpr Prompt kStructured{"json",
+                             "[\n"
+                             "  {\"id\": 1, \"name\": \"Alice\", \"city\": \"Paris\", "
+                             "\"role\": \"engineer\"},\n"
+                             "  {\"id\": 2, \"name\": \"Bob\", \"city\": \"Berlin\", "
+                             "\"role\": \"designer\"},\n"
+                             "  {\"id\": 3, \"name\": \"Carol\", \"city\": \"Madrid\", "
+                             "\"role\": \"manager\"},\n"
+                             "  {\"id\": 4, \"name\": \""};
+
+constexpr Prompt kPrompts[] = {kNatural, kCopyHeavy, kStructured};
+
 // ---------------------------------------------------------------------------
 // Options
 // ---------------------------------------------------------------------------
@@ -150,6 +171,7 @@ struct Options {
   DType target_dtype = DType::F32;
   float temperature = 0.0f;
   std::string drafters = "q8_0,ngram";
+  std::vector<std::string> prompts = {"prose", "code"};
   bool allow_debug_build = false;
 };
 
@@ -170,8 +192,11 @@ options:
   --k N[,N...]         draft lengths, each in [1, 31] (default: 1,2,4,8)
   --target f32|bf16    the target's weights (default: f32)
   --drafters LIST      q8_0, ngram or both (default: q8_0,ngram)
-  --temperature T      0 is greedy (default); > 0 samples, and the ids are
-                       then not checked against plain decoding's
+  --prompts LIST       prose, code and/or json (default: prose,code)
+  --temperature T      0 is greedy (default); > 0 samples, a different
+                       sample each round (seeds 43, 44, ...), and the ids
+                       are then not checked against plain decoding's; times
+                       are then medians over rounds, not minimums
   --allow-debug-build  run even from a sanitizer or unoptimized build, to
                        smoke-test this program; its numbers are meaningless
   -h, --help           this text
@@ -240,6 +265,21 @@ std::optional<int> parse_options(int argc, char** argv, Options& opt) {
         }
         rest = comma == std::string_view::npos ? std::string_view() : rest.substr(comma + 1);
       }
+    } else if (arg == "--prompts") {
+      opt.prompts.clear();
+      const std::string list = value();
+      for (std::string_view rest = list;;) {
+        const std::size_t comma = rest.find(',');
+        const std::string_view item = rest.substr(0, comma);
+        if (std::none_of(std::begin(kPrompts), std::end(kPrompts),
+                         [&](const Prompt& p) { return item == p.name; })) {
+          throw std::invalid_argument("--prompts takes prose, code and/or json, got '" +
+                                      std::string(item) + "'");
+        }
+        opt.prompts.emplace_back(item);
+        if (comma == std::string_view::npos) break;
+        rest = rest.substr(comma + 1);
+      }
     } else if (arg == "--temperature") {
       const std::string v = value();
       char* end = nullptr;
@@ -278,8 +318,10 @@ double seconds_since(Clock::time_point start) {
 }
 
 /// One machine-readable result line, as minillm_bench prints them. Every
-/// value here is already a minimum over rounds (or a count), so none carries
-/// minillm_bench's samples/min/max fields.
+/// value here is already a minimum or median over rounds (or a count), so
+/// none carries minillm_bench's samples/min/max fields; each carries the
+/// target's weight format and the temperature instead, so that the lines of
+/// several runs can share one file.
 struct Measurement {
   std::string name;
   double value = 0.0;
@@ -289,7 +331,8 @@ struct Measurement {
 
 class Report {
  public:
-  explicit Report(int threads) : threads_(threads) {}
+  Report(int threads, std::string target, float temperature)
+      : threads_(threads), target_(std::move(target)), temperature_(temperature) {}
 
   void add_value(std::string name, double value, std::string unit, std::int64_t iterations = 1) {
     results_.push_back({std::move(name), value, std::move(unit), iterations});
@@ -297,15 +340,17 @@ class Report {
 
   void print_machine_lines() const {
     for (const Measurement& m : results_) {
-      std::printf("BENCH {\"name\":\"%s\",\"threads\":%d,\"value\":%.6g,\"unit\":\"%s\","
-                  "\"iterations\":%lld}\n",
-                  m.name.c_str(), threads_, m.value, m.unit.c_str(),
-                  static_cast<long long>(m.iterations));
+      std::printf("BENCH {\"name\":\"%s\",\"threads\":%d,\"target\":\"%s\",\"temperature\":%g,"
+                  "\"value\":%.6g,\"unit\":\"%s\",\"iterations\":%lld}\n",
+                  m.name.c_str(), threads_, target_.c_str(), static_cast<double>(temperature_),
+                  m.value, m.unit.c_str(), static_cast<long long>(m.iterations));
     }
   }
 
  private:
   int threads_;
+  std::string target_;
+  float temperature_;
   std::vector<Measurement> results_;
 };
 
@@ -352,12 +397,30 @@ std::vector<std::int32_t> plain_generate(Model& model, Sampler& sampler,
 struct Speculative {
   std::string drafter;
   std::int64_t k = 0;
-  std::unique_ptr<SpeculativeDecoder> decoder;
   std::vector<double> seconds;  ///< generate(), one per round
   std::vector<double> decode;   ///< generate() minus its prompt passes, one per round
-  SpeculativeStats stats;       ///< of one run
+  /// Greedy: of one run, as every round's are the same. Sampled: pooled over
+  /// every round.
+  SpeculativeStats stats;
   bool matches_plain = true;
 };
+
+/// Adds the counters of `from` to those of `into`.
+void accumulate(SpeculativeStats& into, const SpeculativeStats& from) {
+  into.steps += from.steps;
+  into.target_passes += from.target_passes;
+  into.draft_passes += from.draft_passes;
+  into.generated += from.generated;
+  into.proposed += from.proposed;
+  into.accepted += from.accepted;
+  const auto add = [](std::vector<std::int64_t>& a, const std::vector<std::int64_t>& b) {
+    if (a.size() < b.size()) a.resize(b.size(), 0);
+    for (std::size_t i = 0; i < b.size(); ++i) a[i] += b[i];
+  };
+  add(into.accepted_per_step, from.accepted_per_step);
+  add(into.tested_at, from.tested_at);
+  add(into.accepted_at, from.accepted_at);
+}
 
 /// Seconds for a prefill of `prompt` from an empty cache.
 double prefill_seconds(Model& model, std::span<const std::int32_t> prompt) {
@@ -368,6 +431,12 @@ double prefill_seconds(Model& model, std::span<const std::int32_t> prompt) {
 }
 
 double min_of(const std::vector<double>& v) { return *std::min_element(v.begin(), v.end()); }
+
+double median_of(std::vector<double> v) {
+  std::sort(v.begin(), v.end());
+  const std::size_t n = v.size();
+  return n % 2 == 1 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
 
 /// Seconds per forward_all() of the first m tokens of `context` after the
 /// rest of it, every pass at the same positions (each one rewinds the last):
@@ -389,10 +458,16 @@ int run(const Options& opt) {
   set_num_threads(opt.threads);
   const Tokenizer tokenizer = Tokenizer::from_dir(opt.model_dir);
   std::vector<std::pair<Prompt, std::vector<std::int32_t>>> prompts;
-  std::int64_t longest = 0;
-  for (const Prompt& p : {kNatural, kCopyHeavy}) {
-    prompts.emplace_back(p, tokenizer.encode(p.text));
-    longest = std::max(longest, static_cast<std::int64_t>(prompts.back().second.size()));
+  // The pass costs are measured at the code prompt's context, whichever
+  // prompts are timed, so that they compare across runs.
+  const std::vector<std::int32_t> context = tokenizer.encode(kCopyHeavy.text);
+  auto longest = static_cast<std::int64_t>(context.size());
+  for (const std::string& name : opt.prompts) {
+    for (const Prompt& p : kPrompts) {
+      if (name != p.name) continue;
+      prompts.emplace_back(p, tokenizer.encode(p.text));
+      longest = std::max(longest, static_cast<std::int64_t>(prompts.back().second.size()));
+    }
   }
   const std::int64_t max_seq = longest + opt.tokens;
 
@@ -408,8 +483,8 @@ int run(const Options& opt) {
   Model target(cfg, std::move(weights), max_seq);
   SamplingParams sampling;
   sampling.temperature = opt.temperature;
-  Sampler plain_sampler(sampling);
-  plain_generate(target, plain_sampler, prompts[0].second, opt.tokens);  // warm-up
+  Sampler warm_up(sampling);
+  plain_generate(target, warm_up, prompts[0].second, opt.tokens);
   const double rss_target = peak_rss_mib();
 
   std::optional<Model> draft_model;
@@ -432,14 +507,13 @@ int run(const Options& opt) {
     std::printf("\n*** NOT A RELEASE BUILD (%s): these numbers are meaningless. ***\n",
                 kBuildProblem);
   }
-  Report report(opt.threads);
+  Report report(opt.threads, target_name, opt.temperature);
 
   // Pass costs at the code prompt's context, relative to the target's decode
   // pass: v(m) for every verification length a step can use, and c, the
   // draft's decode pass. Each is the fastest of opt.rounds interleaved
   // measurements, and v(1) = 1.
   const std::int64_t max_k = *std::max_element(opt.ks.begin(), opt.ks.end());
-  const std::span<const std::int32_t> context = prompts[1].second;
   std::vector<std::vector<double>> pass_s(static_cast<std::size_t>(max_k + 2));
   std::vector<double> draft_s;
   for (int r = 0; r < opt.rounds; ++r) {
@@ -469,23 +543,39 @@ int run(const Options& opt) {
   }
 
   NgramDraft ngram;
-  std::optional<DraftModel> q8_0_draft;
-  if (draft_model) q8_0_draft.emplace(*draft_model, sampling);
+  const bool sampled = opt.temperature > 0.0f;
+  // Round r's sampling params, the same for every contender in the round.
+  // Sampled, every round draws with a seed of its own: the base seed for the
+  // warm-up (r = -1), then base + 1, base + 2, ...
+  const auto round_sampling = [&](int r) {
+    SamplingParams params = sampling;
+    if (sampled) params.seed = sampling.seed + static_cast<std::uint64_t>(r + 1);
+    return params;
+  };
+  // A contender's typical time: the fastest round for greedy runs, where
+  // every round does the same work; the median round for sampled ones.
+  const auto typical = [&](const std::vector<double>& v) {
+    return sampled ? median_of(v) : min_of(v);
+  };
+  // Plain time over speculative time: of the typical rounds for greedy
+  // runs; for sampled ones the median of the per-round ratios, each taken
+  // between runs that drew with the same seed.
+  const auto speedup = [&](const std::vector<double>& plain, const std::vector<double>& spec) {
+    if (!sampled) return min_of(plain) / min_of(spec);
+    std::vector<double> ratios;
+    for (std::size_t r = 0; r < plain.size(); ++r) ratios.push_back(plain[r] / spec[r]);
+    return median_of(ratios);
+  };
 
   for (const auto& [prompt, ids] : prompts) {
     // Contenders: plain, then each drafter at each k.
     std::vector<Speculative> spec;
     for (const char* drafter : {"q8_0", "ngram"}) {
-      if (!wants(opt, drafter) || (std::string_view(drafter) == "q8_0" && !q8_0_draft)) continue;
-      DraftSource& source = std::string_view(drafter) == "q8_0"
-                                ? static_cast<DraftSource&>(*q8_0_draft)
-                                : static_cast<DraftSource&>(ngram);
+      if (!wants(opt, drafter) || (std::string_view(drafter) == "q8_0" && !draft_model)) continue;
       for (const std::int64_t k : opt.ks) {
         Speculative s;
         s.drafter = drafter;
         s.k = k;
-        s.decoder = std::make_unique<SpeculativeDecoder>(target, source, sampling,
-                                                         SpeculativeParams{k});
         spec.push_back(std::move(s));
       }
     }
@@ -498,13 +588,14 @@ int run(const Options& opt) {
     std::vector<double> plain_decode;
     std::vector<std::int32_t> plain_ids;
     for (int r = -1; r < opt.rounds; ++r) {
+      const SamplingParams params = round_sampling(r);
       // The prompt passes a speculative run makes, timed on their own: the
       // target's prefill of all but the last prompt token, and the draft
       // model's of the whole prompt. The decoders reset both before use.
       const double target_prefill = prefill_seconds(target, all_but_last);
       const double draft_prefill = draft_model ? prefill_seconds(*draft_model, ids) : 0.0;
 
-      plain_sampler.reset();
+      Sampler plain_sampler(params);
       double prefill = 0.0;
       Clock::time_point t0 = Clock::now();
       plain_ids = plain_generate(target, plain_sampler, ids, opt.tokens, &prefill);
@@ -512,42 +603,55 @@ int run(const Options& opt) {
         plain_seconds.push_back(seconds_since(t0));
         plain_decode.push_back(plain_seconds.back() - prefill);
       }
+      // A decoder of its own for every run, made before its clock starts: a
+      // decoder's seed is fixed at construction, and sampled rounds each need
+      // their own. The drafter is reset before every run, so the draft model
+      // prefills the prompt again in every run, as the target does, and
+      // draws from the round's seed.
+      std::optional<DraftModel> q8_0_draft;
+      if (draft_model) q8_0_draft.emplace(*draft_model, params);
       for (std::size_t i = 0; i < spec.size(); ++i) {
         Speculative& s = spec[i];
         if (r < 0 && i > 0 && spec[i - 1].drafter == s.drafter) continue;
-        // reset() also resets the drafter, so the draft model prefills the
-        // prompt again in every run, as the target does.
-        s.decoder->reset();
+        DraftSource& source = s.drafter == "q8_0" ? static_cast<DraftSource&>(*q8_0_draft)
+                                                  : static_cast<DraftSource&>(ngram);
+        SpeculativeDecoder decoder(target, source, params, SpeculativeParams{s.k});
+        source.reset();
         t0 = Clock::now();
-        const SpeculativeGeneration gen = s.decoder->generate(ids, opt.tokens, -1);
+        const SpeculativeGeneration gen = decoder.generate(ids, opt.tokens, -1);
         if (r < 0) continue;
         s.seconds.push_back(seconds_since(t0));
         s.decode.push_back(s.seconds.back() - target_prefill -
                            (s.drafter == "q8_0" ? draft_prefill : 0.0));
-        s.stats = s.decoder->stats();
-        if (opt.temperature <= 0.0f && gen.ids != plain_ids) s.matches_plain = false;
+        // Greedy rounds are identical: one round's counters say it all.
+        if (sampled || r == 0) accumulate(s.stats, decoder.stats());
+        if (!sampled && gen.ids != plain_ids) s.matches_plain = false;
       }
     }
 
     const auto tok_s = [&](double seconds) { return static_cast<double>(opt.tokens) / seconds; };
-    std::printf("\n== %s prompt (%zu tokens), %lld new tokens ==\n\n", prompt.name, ids.size(),
-                static_cast<long long>(opt.tokens));
+    std::printf("\n== %s prompt (%zu tokens), %lld new tokens, %s ==\n\n", prompt.name, ids.size(),
+                static_cast<long long>(opt.tokens),
+                sampled ? strprintf("median of %d rounds, seeds %llu to %llu", opt.rounds,
+                                    static_cast<unsigned long long>(sampling.seed + 1),
+                                    static_cast<unsigned long long>(sampling.seed + opt.rounds))
+                              .c_str()
+                        : strprintf("fastest of %d rounds", opt.rounds).c_str());
     std::printf("%-12s %9s %9s %8s %8s %9s %12s %10s  %s\n", "", "tok/s", "end2end", "decode",
                 "accept", "tok/pass", "drafts/step", "predicted", "ids");
-    std::printf("%-12s %9.1f %8.2fx %7.2fx\n", "plain", tok_s(min_of(plain_seconds)), 1.0, 1.0);
+    std::printf("%-12s %9.1f %8.2fx %7.2fx\n", "plain", tok_s(typical(plain_seconds)), 1.0, 1.0);
     const std::string suffix = std::string(".") + prompt.name;
-    report.add_value("spec.tok_s.plain" + suffix, tok_s(min_of(plain_seconds)), "tok/s",
+    report.add_value("spec.tok_s.plain" + suffix, tok_s(typical(plain_seconds)), "tok/s",
                      opt.rounds);
 
     for (const Speculative& s : spec) {
-      const double end_to_end = min_of(plain_seconds) / min_of(s.seconds);
+      const double end_to_end = speedup(plain_seconds, s.seconds);
       // A difference of two timings: in a run too short or too noisy for
       // the prompt passes to be a small part of it, it can come out <= 0,
       // and then there is no decode-only figure.
-      const double plain_d = min_of(plain_decode);
-      const double spec_d = min_of(s.decode);
-      const bool have_decode = plain_d > 0.0 && spec_d > 0.0;
-      const std::string decode = have_decode ? strprintf("%7.2fx", plain_d / spec_d) : "      -";
+      const bool have_decode = min_of(plain_decode) > 0.0 && min_of(s.decode) > 0.0;
+      const double decode_speedup = have_decode ? speedup(plain_decode, s.decode) : 0.0;
+      const std::string decode = have_decode ? strprintf("%7.2fx", decode_speedup) : "      -";
       const SpeculativeStats& st = s.stats;
       const double steps = static_cast<double>(std::max<std::int64_t>(st.steps, 1));
       const double drafts_per_step = static_cast<double>(st.draft_passes) / steps;
@@ -561,13 +665,13 @@ int run(const Options& opt) {
       const double predicted = st.tokens_per_step() / (verify_cost[m] + drafts_per_step * c);
       const std::string label = s.drafter + " k=" + std::to_string(s.k);
       std::printf("%-12s %9.1f %8.2fx %s %8.3f %9.2f %12.2f %9.2fx  %s\n", label.c_str(),
-                  tok_s(min_of(s.seconds)), end_to_end, decode.c_str(), st.acceptance_rate(),
+                  tok_s(typical(s.seconds)), end_to_end, decode.c_str(), st.acceptance_rate(),
                   st.tokens_per_step(), drafts_per_step, predicted,
                   opt.temperature > 0.0f ? "-" : (s.matches_plain ? "= plain" : "DIFFER"));
       const std::string name = s.drafter + ".k" + std::to_string(s.k) + suffix;
       report.add_value("spec.speedup." + name, end_to_end, "x", opt.rounds);
       if (have_decode) {
-        report.add_value("spec.decode_speedup." + name, plain_d / spec_d, "x", opt.rounds);
+        report.add_value("spec.decode_speedup." + name, decode_speedup, "x", opt.rounds);
       }
       report.add_value("spec.predicted_speedup." + name, predicted, "x", 1);
       report.add_value("spec.acceptance." + name, st.acceptance_rate(), "ratio", st.proposed);
