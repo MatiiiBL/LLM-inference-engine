@@ -18,7 +18,8 @@
 //     draft passes per step, tokens / (v(m) + drafts * c) per step, to tell
 //     a disappointing speedup's cause (acceptance, or pass costs) at a
 //     glance
-//   * peak RSS with the target alone and with the Q8_0 draft loaded too
+//   * memory: the bytes the Q8_0 draft adds (weights and KV cache, counted
+//     exactly), and peak RSS with the target alone and with the draft too
 //
 // on two real prompts, tokenized: a natural-language one, and a copy-heavy
 // one (code that repeats its own structure), where prompt lookup has
@@ -403,6 +404,7 @@ int run(const Options& opt) {
   std::optional<Weights> draft_weights;
   if (wants(opt, "q8_0")) draft_weights.emplace(weights);
   if (opt.target_dtype == DType::BF16) convert_weights_bf16(weights, cfg);
+  const std::size_t target_weight_bytes = weights.bytes();
   Model target(cfg, std::move(weights), max_seq);
   SamplingParams sampling;
   sampling.temperature = opt.temperature;
@@ -411,8 +413,10 @@ int run(const Options& opt) {
   const double rss_target = peak_rss_mib();
 
   std::optional<Model> draft_model;
+  std::size_t draft_weight_bytes = 0;
   if (draft_weights) {
     quantize_weights_q8_0(*draft_weights, cfg);
+    draft_weight_bytes = draft_weights->bytes();
     draft_model.emplace(cfg, std::move(*draft_weights), max_seq);
     draft_weights.reset();
   }
@@ -572,8 +576,26 @@ int run(const Options& opt) {
   }
 
   const double rss_all = peak_rss_mib();
-  std::printf("\npeak RSS: %.1f MiB with the %s target alone, %.1f MiB with everything\n",
-              rss_target, target_name, rss_all);
+  constexpr double kMiB = 1024.0 * 1024.0;
+  const double target_kv = static_cast<double>(target.kv_cache().bytes()) / kMiB;
+  std::printf("\nmemory (KV caches sized for %lld positions):\n", static_cast<long long>(max_seq));
+  std::printf("  %s target: weights %.1f MiB, KV cache %.1f MiB\n", target_name,
+              static_cast<double>(target_weight_bytes) / kMiB, target_kv);
+  report.add_value(std::string("memory.weights.target_") + target_name,
+                   static_cast<double>(target_weight_bytes) / kMiB, "MiB");
+  report.add_value("memory.kv.target", target_kv, "MiB");
+  if (draft_model) {
+    const double draft_kv = static_cast<double>(draft_model->kv_cache().bytes()) / kMiB;
+    std::printf("  q8_0 draft: weights %.1f MiB, KV cache %.1f MiB (+%.0f%% of the target's)\n",
+                static_cast<double>(draft_weight_bytes) / kMiB, draft_kv,
+                100.0 * (static_cast<double>(draft_weight_bytes) / kMiB + draft_kv) /
+                    (static_cast<double>(target_weight_bytes) / kMiB + target_kv));
+    report.add_value("memory.weights.draft_q8_0", static_cast<double>(draft_weight_bytes) / kMiB,
+                     "MiB");
+    report.add_value("memory.kv.draft_q8_0", draft_kv, "MiB");
+  }
+  std::printf("  peak RSS: %.1f MiB with the target alone, %.1f MiB with everything\n",
+              rss_target, rss_all);
   report.add_value(std::string("memory.peak_rss.target_") + target_name, rss_target, "MiB");
   report.add_value("memory.peak_rss.with_drafts", rss_all, "MiB");
   std::printf("\n");
