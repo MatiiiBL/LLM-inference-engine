@@ -1058,7 +1058,7 @@ TEST_CASE("greedy on the tiny model: the decoder's ids are plain greedy's, every
   }
 }
 
-TEST_CASE("greedy with a repetition penalty: row i is chosen with the drafts before it as history") {
+TEST_CASE("greedy with a repetition penalty: each row's history holds the drafts before it") {
   // The penalty makes each row's argmax depend on the history it is chosen
   // with: the context plus exactly the drafts accepted before that row.
   // Verifying with the step's starting context, or with every draft of the
@@ -1427,7 +1427,7 @@ TEST_CASE("sampling: the first draft is accepted at exactly 1 - TV(p, q)") {
   check_rate(decoder.stats().accepted_at[0], kRuns, p_repeat[2], "n-gram");
 }
 
-TEST_CASE("sampling: the draft and the decoder made from the same params, as minillm --draft does") {
+TEST_CASE("sampling: draft and decoder made from one set of params, as minillm --draft does") {
   // The CLI hands the DraftModel and the decoder the same SamplingParams,
   // seed included. The rejection rule is exact only if the uniform that tests
   // a draft is independent of the draw that made it: had both RNGs been
