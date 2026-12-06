@@ -266,6 +266,15 @@ depend on load. The contiguous baseline is what this engine's `KVCache`
 allocates (and zeroes) per sequence, 2048 positions; the bench checks its
 bytes-per-position against a real `KVCache`.
 
+The paged rows count the blocks the sequences hold once all of them are at
+full length. Nothing is erased, so that is the peak: the smallest pool that
+serves the batch, and so the memory a paged cache needs for it. It is not
+what the bench process holds: the bench builds each pool larger than that
+and writes no keys or values. (When these numbers were taken, the pool was
+also zero-filled at construction, which made all of it resident at once;
+it is now left uninitialized, so a block costs memory only once written.
+The counts do not depend on that.)
+
 **Parallel sampling**, 8 samples of one 256-token prompt, 128 tokens each:
 
 | scheme | block size | KV MiB | vs exact | sharing factor |
@@ -374,8 +383,8 @@ first token (median per-round ratio, range 7.4x to 8.5x over 7 rounds).
   speculative decoding. The natural next experiment is SmolLM2-135M drafting
   for SmolLM2-360M or 1.7B, which `DraftModel` supports unchanged.
 * **The paged cache costs nothing measurable in decode speed** and, with
-  prefix sharing, stores 0.21x to 0.57x the KV bytes of exact-length
-  contiguous caches in these scenarios, and 6% to 17% of what per-sequence
-  2048-position caches reserve. Block size 16 wastes 1.3% of the slots it
+  prefix sharing, needs a pool of 0.21x to 0.57x the KV bytes of
+  exact-length contiguous caches in these scenarios, and 6% to 17% of what
+  per-sequence 2048-position caches reserve. Block size 16 wastes 1.3% of the slots it
   allocates on mixed lengths, against 51% for contiguous caches sized for
   the longest sequence.

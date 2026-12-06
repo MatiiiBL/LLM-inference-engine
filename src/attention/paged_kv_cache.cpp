@@ -8,9 +8,17 @@
 // [n_layers * n_blocks, block_size, n_kv_heads, head_dim] (Tensor stops at
 // rank 4; this is the header's 5-d layout with the first two dimensions
 // merged), so row(layer * n_blocks + block) is one block of one layer. The
-// pools are allocated uninitialized and never touched until a pass writes:
-// on macOS and Linux a page of the pool costs memory only once it is
-// written.
+// tensors view storage the cache allocates itself with new float[], which
+// leaves it uninitialized (Tensor::empty would zero every byte, making the
+// whole pool resident at construction). Nothing touches a block until a pass
+// writes it, and on macOS and Linux a large allocation's pages cost memory
+// only once written: a pool sized for the worst case costs, at first, only
+// the blocks in use. Not for long under churn, though: the free list hands
+// out the block free longest, so a cache that keeps taking and releasing
+// blocks writes every block in turn, and the whole pool becomes resident.
+// The memory a paged cache saves is in the pool it needs, the blocks in use
+// at the peak (stats().used_blocks), not in what an oversized pool leaves
+// untouched.
 //
 // Sequences: a token list and a block table each. A sequence's blocks always
 // form a chain from position 0 (truncation drops whole blocks from the end,
@@ -155,7 +163,9 @@ struct PagedKVCache::Impl {
   std::int64_t slot_floats = 0;   ///< n_kv_heads * head_dim: one position of one layer
   std::int64_t block_floats = 0;  ///< block_size * slot_floats: one block of one layer
 
-  Tensor k_pool;  ///< [n_layers * n_blocks, block_size, n_kv_heads, head_dim]
+  std::unique_ptr<float[]> k_storage;  ///< uninitialized; see the file comment
+  std::unique_ptr<float[]> v_storage;
+  Tensor k_pool;  ///< views of the storage: [n_layers * n_blocks, block_size, n_kv_heads, head_dim]
   Tensor v_pool;
   BlockAllocator alloc;
 
@@ -313,8 +323,10 @@ PagedKVCache::PagedKVCache(std::int64_t n_layers, std::int64_t n_kv_heads, std::
   c.slot_floats = slot;
   c.block_floats = block;
   const Shape pool{rows, block_size, n_kv_heads, head_dim};
-  c.k_pool = Tensor::empty(pool, DType::F32);
-  c.v_pool = Tensor::empty(pool, DType::F32);
+  c.k_storage.reset(new float[static_cast<std::size_t>(total)]);
+  c.v_storage.reset(new float[static_cast<std::size_t>(total)]);
+  c.k_pool = Tensor::wrap(c.k_storage.get(), pool, DType::F32);
+  c.v_pool = Tensor::wrap(c.v_storage.get(), pool, DType::F32);
   c.alloc = BlockAllocator(n_blocks);
   if (prefix_caching) {
     if (paged_detail::g_hash_for_new_caches != nullptr) {

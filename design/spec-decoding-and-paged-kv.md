@@ -231,7 +231,13 @@ K pool, V pool: [n_layers, n_blocks, block_size, n_kv_heads, head_dim]  F32
 Block `b` of layer `l` is one contiguous `[block_size, n_kv_heads, head_dim]`
 run, the same layout as `block_size` positions of a `KVCache` layer. One
 block id covers all layers. The pool is allocated uninitialized at
-construction and never resized (as vLLM preallocates GPU memory).
+construction and never resized (as vLLM preallocates GPU memory). It is
+allocated with `new float[]`, not `Tensor::empty`, which zero-fills and so
+would make every page resident at once. Pages become resident as blocks
+are first written, but the FIFO free list (§3.2) hands out every block in
+turn under churn, so a long-running cache ends up holding its whole pool.
+What paging saves is the size of the pool a workload needs, the blocks in
+use at its peak, which is what the bench reports.
 
 ### 3.2 Allocator
 

@@ -289,9 +289,12 @@ std::vector<Request> requests(const Scenario& sc) {
 enum class Scheme { kPaged, kFork, kPrefix };
 
 /// Runs the scenario's appends through a fresh cache under `scheme` and
-/// returns the stats once every sequence is at its full length. The keys
-/// and values are never written: the counts do not depend on them, and the
-/// pool's pages stay untouched.
+/// returns the stats once every sequence is at its full length. Nothing is
+/// erased, so the blocks in use then are the peak: the smallest pool that
+/// serves the batch, which is what the tables report. The pool built here is
+/// larger (the no-sharing need plus a block per request), but the keys and
+/// values are never written (the counts do not depend on them), so its
+/// uninitialized pages stay untouched and cost no memory.
 PagedKVCacheStats account(const ModelConfig& cfg, const Scenario& sc, std::int64_t bs,
                           Scheme scheme) {
   const std::vector<Request> reqs = requests(sc);
