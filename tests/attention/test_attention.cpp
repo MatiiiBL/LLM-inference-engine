@@ -1048,11 +1048,11 @@ TEST_CASE("ops::attention: NaN and infinity reach exactly the outputs that read 
   const Tensor clean = ops_out(q, k, v, start_pos, scale);
   const Tensor clean_ref = ref_out(q, k, v, start_pos, scale);
 
+  /// spoiled(t, h, d): whether out[t, h, d] reads the bad input.
+  using Spoiled = std::function<bool(std::int64_t, std::int64_t, std::int64_t)>;
   /// Checks one implementation's output against its clean run: NaN exactly
   /// where `spoiled` says, the clean bits everywhere else.
-  const auto check_spoiled = [&](const Tensor& out, const Tensor& before,
-                                 const std::function<bool(std::int64_t, std::int64_t,
-                                                          std::int64_t)>& spoiled,
+  const auto check_spoiled = [&](const Tensor& out, const Tensor& before, const Spoiled& spoiled,
                                  const std::string& label) {
     std::int64_t wrong = 0;
     std::string first;
@@ -1073,8 +1073,7 @@ TEST_CASE("ops::attention: NaN and infinity reach exactly the outputs that read 
     CHECK_MESSAGE(wrong == 0, label << ": " << wrong << " outputs wrong; first: " << first);
   };
   const auto both = [&](const Tensor& qq, const Tensor& kk, const Tensor& vv,
-                        const std::function<bool(std::int64_t, std::int64_t, std::int64_t)>& spoiled,
-                        const std::string& label) {
+                        const Spoiled& spoiled, const std::string& label) {
     check_spoiled(ops_out(qq, kk, vv, start_pos, scale), clean, spoiled, "ops, " + label);
     check_spoiled(ref_out(qq, kk, vv, start_pos, scale), clean_ref, spoiled, "ref, " + label);
   };
@@ -1090,7 +1089,9 @@ TEST_CASE("ops::attention: NaN and infinity reach exactly the outputs that read 
     Tensor bad = k.copy_contiguous();
     bad.f32()[bad.offset(297, 1, 5)] = nan;
     both(q, bad, v,
-         [&](std::int64_t t, std::int64_t h, std::int64_t) { return h / group == 1 && sees(t, 297); },
+         [&](std::int64_t t, std::int64_t h, std::int64_t) {
+           return h / group == 1 && sees(t, 297);
+         },
          "NaN in k[297, 1, 5]");
   }
   {  // NaN in one value element: one output dimension.
@@ -1164,8 +1165,11 @@ TEST_CASE("ops::attention: a leading key block of -inf scores weighs 0, as one -
       // is 0 / 0, NaN, in both: the case above).
       const std::int64_t n_tokens = std::min<std::int64_t>(3, len - n_lead);
       const std::int64_t start_pos = len - n_tokens;
+      // Dimension 0 of every query positive, so that -inf there scores -inf.
       Tensor q = random_tensor({n_tokens, n_q_heads, head_dim}, 990);
-      for (std::int64_t i = 0; i < q.numel(); i += head_dim) q.f32()[i] = std::abs(q.f32()[i]) + 0.5f;
+      for (std::int64_t i = 0; i < q.numel(); i += head_dim) {
+        q.f32()[i] = std::abs(q.f32()[i]) + 0.5f;
+      }
       Tensor k = random_tensor({len, n_kv_heads, head_dim}, 991);
       const Tensor v = random_tensor({len, n_kv_heads, head_dim}, 992);
       for (std::int64_t j = 0; j < n_lead; ++j) k.f32()[k.offset(j, 1, 0)] = -inf;
@@ -1174,9 +1178,13 @@ TEST_CASE("ops::attention: a leading key block of -inf scores weighs 0, as one -
 
       const Tensor out = ops_out(q, k, v, start_pos, 0.125f);
       const Tensor expected = ref_out(q, k, v, start_pos, 0.125f);
-      std::int64_t non_finite = 0;
-      for (std::int64_t i = 0; i < expected.numel(); ++i) REQUIRE(std::isfinite(expected.f32()[i]));
-      for (std::int64_t i = 0; i < out.numel(); ++i) non_finite += std::isfinite(out.f32()[i]) ? 0 : 1;
+      const auto count_non_finite = [](const Tensor& t) {
+        std::int64_t n = 0;
+        for (std::int64_t i = 0; i < t.numel(); ++i) n += std::isfinite(t.f32()[i]) ? 0 : 1;
+        return n;
+      };
+      REQUIRE(count_non_finite(expected) == 0);
+      const std::int64_t non_finite = count_non_finite(out);
       CHECK_MESSAGE(non_finite == 0, label << ": " << non_finite << " of " << out.numel()
                                            << " outputs are not finite");
       assert_allclose(out, expected, tol::kAttention, label + ": ops vs ref");

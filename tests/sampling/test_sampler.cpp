@@ -992,7 +992,9 @@ std::vector<float> dyadic_row(std::int64_t n, std::uint64_t seed) {
   std::mt19937_64 rng(seed);
   for (std::size_t i = grid.size(); i > 1; --i) std::swap(grid[i - 1], grid[rng() % i]);
   std::vector<float> row;
-  for (std::int64_t i = 0; i < n; ++i) row.push_back(static_cast<float>(grid[static_cast<std::size_t>(i)]) / 64.0f);
+  for (std::int64_t i = 0; i < n; ++i) {
+    row.push_back(static_cast<float>(grid[static_cast<std::size_t>(i)]) / 64.0f);
+  }
   return row;
 }
 
@@ -1055,7 +1057,9 @@ TEST_CASE("metamorphic: adding a constant to every logit changes nothing, bit fo
         CHECK(same_floats(distribution_of(sampler, shifted), distribution_of(sampler, row)));
         Sampler a(p);
         Sampler b(p);
-        for (int draw = 0; draw < 20; ++draw) REQUIRE(sample_copy(a, shifted) == sample_copy(b, row));
+        for (int draw = 0; draw < 20; ++draw) {
+          REQUIRE(sample_copy(a, shifted) == sample_copy(b, row));
+        }
       }
     }
   }
@@ -1097,7 +1101,9 @@ TEST_CASE("metamorphic: permuting the vocabulary permutes the distribution, ties
       const std::vector<std::int32_t> perm = random_permutation(n, seed);
       const std::vector<float> moved = permuted(row, perm);
       std::vector<std::int32_t> moved_history;
-      for (const std::int32_t id : history) moved_history.push_back(perm[static_cast<std::size_t>(id)]);
+      for (const std::int32_t id : history) {
+        moved_history.push_back(perm[static_cast<std::size_t>(id)]);
+      }
       for (const SamplingParams& p : configs) {
         CAPTURE(p.to_string());
         CAPTURE(n);
@@ -1137,7 +1143,9 @@ TEST_CASE("metamorphic: permuting the vocabulary permutes the distribution, ties
     for (std::int32_t id = 0; id < 64; ++id) {
       if (kept.count(id) != 0) continue;
       for (const std::int32_t k : kept) {
-        if (moved[static_cast<std::size_t>(k)] == moved[static_cast<std::size_t>(id)]) CHECK(k < id);
+        if (moved[static_cast<std::size_t>(k)] == moved[static_cast<std::size_t>(id)]) {
+          CHECK(k < id);
+        }
       }
     }
   }
@@ -1192,7 +1200,9 @@ TEST_CASE("metamorphic: top_k = V - 1 drops exactly the lowest logit; top_k >= V
             CHECK(same_floats(distribution_of(Sampler(p), row), none));
             Sampler a(p);
             Sampler b(all);
-            for (int draw = 0; draw < 20; ++draw) REQUIRE(sample_copy(a, row) == sample_copy(b, row));
+            for (int draw = 0; draw < 20; ++draw) {
+              REQUIRE(sample_copy(a, row) == sample_copy(b, row));
+            }
           }
         }
       }
@@ -1236,13 +1246,15 @@ TEST_CASE("metamorphic: the tiniest temperatures give one-hot rows, or uniform o
     SamplingParams p = with_temperature(temperature, 9);
     const std::vector<float> probs = distribution_of(Sampler(p), tied);
     CHECK(support(probs) == std::set<std::int32_t>{3, 11, 12, 39});
-    for (const std::int32_t id : support(probs)) CHECK(probs[static_cast<std::size_t>(id)] == 0.25f);
+    for (const std::int32_t id : support(probs)) {
+      CHECK(probs[static_cast<std::size_t>(id)] == 0.25f);
+    }
     const std::set<std::int32_t> reached = drawn(draw_counts(p, tied, 400));
     CHECK(reached == std::set<std::int32_t>{3, 11, 12, 39});
   }
 }
 
-TEST_CASE("metamorphic: scaling the logits and the temperature by one power of two changes nothing") {
+TEST_CASE("metamorphic: scaling the logits and the temperature by a power of two changes nothing") {
   // (a v - a max) / (a T) = (v - max) / T, and a power-of-two a commutes
   // with rounding (no overflow, no underflow on these rows): the same
   // floats reach exp, so distribution() is bit for bit the same, and so are
@@ -1261,7 +1273,9 @@ TEST_CASE("metamorphic: scaling the logits and the temperature by one power of t
         CHECK(same_floats(distribution_of(Sampler(q), scaled), distribution_of(Sampler(p), row)));
         Sampler x(q);
         Sampler y(p);
-        for (int draw = 0; draw < 10; ++draw) REQUIRE(sample_copy(x, scaled) == sample_copy(y, row));
+        for (int draw = 0; draw < 10; ++draw) {
+          REQUIRE(sample_copy(x, scaled) == sample_copy(y, row));
+        }
       }
     }
   }

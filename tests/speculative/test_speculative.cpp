@@ -1519,7 +1519,7 @@ class AdversarialDraft : public DraftSource {
   enum class Kind {
     kRight,      ///< the script's next ids: every draft accepted
     kWrong,      ///< the id after each right one: every first draft rejected
-    kDepth,      ///< right for r ids, then wrong, r = 0, 1, 2, ... by call: a rejection at every depth
+    kDepth,      ///< right for r ids, then wrong, r = 0, 1, 2, ... by call: every depth rejects
     kGarbage,    ///< 0 to max_tokens random ids, from its own RNG
     kEmpty,      ///< nothing, ever: every step a plain decode step
     kEosSpam,    ///< the eos id (0 when there is none), max_tokens times
@@ -1558,7 +1558,8 @@ class AdversarialDraft : public DraftSource {
     if (kind_ == Kind::kGarbage) {
       const auto n = static_cast<std::int64_t>(rng_() % static_cast<std::uint64_t>(max_tokens + 1));
       for (std::int64_t i = 0; i < n; ++i) {
-        out.tokens.push_back(static_cast<std::int32_t>(rng_() % static_cast<std::uint64_t>(vocab_)));
+        const std::uint64_t id = rng_() % static_cast<std::uint64_t>(vocab_);
+        out.tokens.push_back(static_cast<std::int32_t>(id));
       }
       return;
     }
@@ -1639,10 +1640,11 @@ TEST_CASE("greedy with adversarial drafters is plain greedy: eos anywhere, up to
         for (const std::int64_t k : {1, 2, 3, 5, 8, 31}) {
           std::vector<std::pair<std::string, std::unique_ptr<DraftSource>>> drafters;
           for (const auto& [name, kind] : kAdversaries) {
-            drafters.emplace_back(name,
-                                  std::make_unique<AdversarialDraft>(kind, script, vocab, eos, end, 9));
+            drafters.emplace_back(
+                name, std::make_unique<AdversarialDraft>(kind, script, vocab, eos, end, 9));
           }
-          drafters.emplace_back("draft model", std::make_unique<DraftModel>(draft_model, SamplingParams{}));
+          drafters.emplace_back("draft model",
+                                std::make_unique<DraftModel>(draft_model, SamplingParams{}));
           drafters.emplace_back("n-gram", std::make_unique<NgramDraft>(2, 1));
           for (const auto& [name, drafter] : drafters) {
             const std::string label = name + ", k = " + std::to_string(k) + ", eos " +
@@ -1667,8 +1669,9 @@ TEST_CASE("greedy with adversarial drafters is plain greedy: eos anywhere, up to
             CHECK(target.kv_cache().seq_len() <= end);
 
             const SpeculativeStats& st = decoder.stats();
-            const auto emitted = static_cast<std::int64_t>(gen.ids.size()) + (gen.stopped_at_eos ? 1 : 0);
-            check_stats_consistent(st, n_prompt > 1 ? 1 : 0, static_cast<std::int64_t>(gen.ids.size()));
+            const auto n_ids = static_cast<std::int64_t>(gen.ids.size());
+            const std::int64_t emitted = n_ids + (gen.stopped_at_eos ? 1 : 0);
+            check_stats_consistent(st, n_prompt > 1 ? 1 : 0, n_ids);
             if (name == "always right" && !gen.stopped_at_eos) CHECK(st.accepted == st.proposed);
             if (name == "always wrong" || name == "no drafts" ||
                 (name == "eos only" && eos == absent)) {
@@ -1802,7 +1805,8 @@ class GreedySteps {
  private:
   /// sample()'s argmax of row i, as the decoder's greedy verify() takes it.
   std::int32_t choose(std::span<const float> r, std::int64_t i) {
-    const auto row = r.subspan(static_cast<std::size_t>(i * vocab_), static_cast<std::size_t>(vocab_));
+    const auto row =
+        r.subspan(static_cast<std::size_t>(i * vocab_), static_cast<std::size_t>(vocab_));
     scratch_.assign(row.begin(), row.end());
     return greedy_.sample(scratch_, context);
   }
@@ -1876,7 +1880,7 @@ bool same_bits(std::span<const float> a, std::span<const float> b) {
 
 }  // namespace
 
-TEST_CASE("greedy speculation on paged forks: rollback, copy-on-write and commits keep invariants") {
+TEST_CASE("greedy speculation on paged forks: rollback, copy on write, commits keep invariants") {
   // SpeculativeDecoder runs on the target's own cache. Here its greedy loop
   // (GreedySteps, checked against the decoder first) runs on paged
   // sequences, as a serving engine would: a parent sequence holds the prompt
@@ -2059,7 +2063,9 @@ TEST_CASE("greedy speculation on paged forks: rollback, copy-on-write and commit
         for (std::size_t i = 1; i < live.size(); ++i) cache.erase(live[i]);
         live.resize(1);
         CHECK(table_error(cache, live).empty());
-        for (const BlockId blk : cache.block_table(parent)) CHECK(cache.allocator().refcount(blk) == 1);
+        for (const BlockId blk : cache.block_table(parent)) {
+          CHECK(cache.allocator().refcount(blk) == 1);
+        }
         CHECK(cache.free_blocks() ==
               cache.n_blocks() - static_cast<std::int64_t>(cache.block_table(parent).size()));
         CHECK(same_bits(gathered(cache, parent), parent_kv));
@@ -2249,7 +2255,7 @@ TEST_CASE("verify_draft_token: p and q equal but for a rounding at d fall back t
   q[d] = 4 * denorm;
   std::vector<float> p = q;
   p[d] = 3 * denorm;
-  for (std::int64_t i = 0; i < kV; ++i) REQUIRE(p[static_cast<std::size_t>(i)] <= q[static_cast<std::size_t>(i)]);
+  for (std::size_t i = 0; i < p.size(); ++i) REQUIRE(p[i] <= q[i]);
 
   Sampler decoder(sampling(1.0f, 0, 1.0f, 1.0f, 33));
   std::vector<float> residual(kV, -1.0f);

@@ -1988,7 +1988,7 @@ TEST_CASE("tiny model: the paged passes check every argument before anything is 
                  "kMaxForwardAllTokens"));
 }
 
-TEST_CASE("tiny model sweep: paged equals own cache bit for bit, block sizes 1 to 200, GQA 1 to 12") {
+TEST_CASE("tiny model sweep: paged == own cache bit for bit, block sizes 1 to 200, GQA 1 to 12") {
   // For every GQA group size from 1 to 12 and every block size of
   // kSweepBlockSizes: a random run of passes to 200-300 positions (past two
   // of the kernel's key blocks) — prefills, decode steps, verification-shaped
@@ -2081,7 +2081,9 @@ TEST_CASE("tiny model sweep: paged equals own cache bit for bit, block sizes 1 t
       CHECK(copy_of(cache.tokens(seq)) == expected_tokens);
       // The fork accounts for at most one copy; any more came from a rewind
       // into a shared or cached block.
-      if (prefix_caching) copies_past_fork += std::max<std::int64_t>(0, cache.stats().cow_copies - 1);
+      if (prefix_caching) {
+        copies_past_fork += std::max<std::int64_t>(0, cache.stats().cow_copies - 1);
+      }
     }
   }
   // The sweep reached the copy after a rewind into a committed block.
