@@ -23,7 +23,9 @@
 //   * paged_attention: bit for bit ops::attention on gather()'s copy (they
 //     share one kernel, attention_kernel.h), within tol::kAttention of
 //     ref::attention, and thread-invariant, for block sizes that do and do
-//     not divide the length, over shuffled block tables.
+//     not divide the length, over shuffled block tables; and at 2048 keys,
+//     where rows are split along their keys and the splits spread over the
+//     threads, with block sizes that do and do not divide a split.
 //   * Model::forward / forward_all through the cache: the logits and hidden
 //     states of the same passes on the model's own cache, BIT FOR BIT, for
 //     block sizes 1, 7 and 16, prefill, decode, rewinds, two forks that
@@ -1432,6 +1434,54 @@ TEST_CASE("paged_attention is ops::attention on gather()'s copy, bit for bit; cl
   }
 }
 
+TEST_CASE("paged_attention splits long rows as ops::attention does, at any thread count") {
+  // At 2048 keys a row is computed in splits of 256 keys, spread over the
+  // threads when the pass has fewer (row, KV head) units than threads (3 and
+  // 9 here). A split starts at a multiple of 256 keys whatever the block
+  // size, so paged and contiguous fold the same partials: bit for bit, with
+  // both thread-invariant. Block sizes 16 (which divides a split) and 130
+  // (which does not, so splits start and end mid block), over shuffled
+  // tables.
+  const std::int64_t len = 2048;
+  std::uint64_t seed = 200;
+  for (const std::int64_t bs : {16, 130}) {
+    for (const std::int64_t n_tokens : {1, 3}) {
+      const std::int64_t start_pos = len - n_tokens;
+      PagedKVCache cache(2, 3, 64, bs, ceil_div(len, bs) + 1);
+      scramble_free_list(cache, ++seed);
+      const SeqId s = random_sequence(cache, len, ++seed);
+      const Tensor q = random_tensor(Shape{n_tokens, 9, 64}, ++seed);
+      const std::string label = "block_size " + std::to_string(bs) + ", " +
+                                std::to_string(n_tokens) + " rows ending at " +
+                                std::to_string(len) + " keys";
+
+      Tensor k = Tensor::empty(Shape{len, 3, 64});
+      Tensor v = Tensor::empty(Shape{len, 3, 64});
+      cache.gather(s, 1, k, v);
+      const auto nan_filled = [&] {
+        Tensor out = Tensor::empty(q.shape());
+        std::fill_n(out.f32(), out.numel(), std::numeric_limits<float>::quiet_NaN());
+        return out;
+      };
+      const Tensor contiguous = check_thread_invariant(label + ", ops::attention", [&] {
+        Tensor out = nan_filled();
+        ops::attention(q, k, v, start_pos, 0.125f, out);
+        return out;
+      });
+      const Tensor paged = check_thread_invariant(label + ", paged_attention", [&] {
+        Tensor out = nan_filled();
+        paged_attention(q, cache, s, 1, start_pos, 0.125f, out);
+        return out;
+      });
+      const std::span<const float> got(paged.f32(), static_cast<std::size_t>(paged.numel()));
+      check_bitwise(got, {contiguous.f32(), got.size()}, label + ": paged vs ops::attention");
+      Tensor reference = Tensor::zeros(q.shape());
+      ref::attention(q, k, v, start_pos, 0.125f, reference);
+      assert_allclose(paged, reference, tol::kAttention, label + ": paged vs ref::attention");
+    }
+  }
+}
+
 TEST_CASE("paged_attention reads shared blocks, and checks its arguments as ops::attention does") {
   PagedKVCache cache(2, 2, 8, 4, 16);
   const SeqId a = random_sequence(cache, 10, 1);
@@ -1563,6 +1613,52 @@ TEST_CASE("tiny model: paged passes give the own cache's logits and hidden state
                               "block_size " + std::to_string(bs) + ", prompt " +
                                   std::to_string(prompt_len));
       CHECK(cache.stats().cow_copies == 0);
+    }
+  }
+}
+
+TEST_CASE("tiny model: past 512 positions, where attention splits rows, paging changes no bit") {
+  // Attention computes a row of 512 keys or more in splits of 256 keys, and
+  // spreads the splits over the threads when a pass has fewer (row, KV head)
+  // units than threads: the tiny model's decode steps (2 units) from 3
+  // threads on, its 4-row verification pass (8 units) at 10. Through the
+  // model, the paged passes must still give the own cache's logits bit for
+  // bit, and the logits must not depend on the thread count.
+  ModelConfig cfg = tiny_config();
+  cfg.max_position_embeddings = 1024;
+  Model model(cfg, random_weights(cfg), 1024);
+  const std::vector<std::int32_t> ids =
+      random_ids(1008, static_cast<std::int32_t>(cfg.vocab_size), 41);
+  const auto at = [&](std::int64_t i) { return ids.begin() + i; };
+  std::vector<Pass> passes;
+  passes.push_back({std::vector<std::int32_t>(at(0), at(1000)), 0, false});
+  for (std::int64_t pos = 1000; pos < 1004; ++pos) passes.push_back({{*at(pos)}, pos, false});
+  passes.push_back({std::vector<std::int32_t>(at(1004), at(1008)), 1004, true});
+  passes.push_back({{ids[3], ids[2]}, 1005, true});  // a rewind over a rejected draft
+  passes.push_back({{ids[0]}, 1007, false});
+
+  std::vector<float> at_one_thread;  // the last pass's logits, own cache, 1 thread
+  for (const int threads : {1, 4, 10}) {
+    const ThreadCount thread_count(threads);
+    for (const std::int64_t bs : {16, 100}) {
+      PagedKVCache cache = PagedKVCache::for_model(cfg, bs, ceil_div(1024, bs) + 1);
+      scramble_free_list(cache, static_cast<std::uint64_t>(threads * 1000 + bs));
+      const SeqId seq = cache.create();
+      check_paged_matches_own(model, cache, seq, passes,
+                              std::to_string(threads) + " threads, block_size " +
+                                  std::to_string(bs));
+    }
+    model.reset();
+    std::vector<float> last;
+    for (const Pass& p : passes) {
+      last = copy_of(p.all ? model.forward_all(p.tokens, p.start_pos)
+                           : model.forward(p.tokens, p.start_pos));
+    }
+    if (threads == 1) {
+      at_one_thread = last;
+    } else {
+      check_bitwise(last, at_one_thread,
+                    std::to_string(threads) + " threads vs 1: the last pass's logits");
     }
   }
 }
