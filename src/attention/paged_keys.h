@@ -11,7 +11,10 @@
 // the whole stretch to the kernel at once. Only where the table jumps does
 // the kernel start a new run, and so reload the tile's query or output
 // slices. A sequence that took its blocks from a fresh pool holds ascending
-// ids (BlockAllocator queues them so) and costs nothing extra.
+// ids (BlockAllocator queues them so) and costs nothing extra. erase() and
+// truncate() release a sequence's blocks last first, though, so a sequence
+// that takes over a whole erased table holds it in descending order, which
+// cannot merge.
 //
 // The runs decide only where values are loaded from: attend() sums every
 // score and every output element over the same keys in the same order

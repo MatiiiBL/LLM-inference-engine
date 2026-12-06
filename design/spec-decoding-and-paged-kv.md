@@ -528,11 +528,21 @@ The layer loop therefore exists once.
 `paged_attention` is `ops::attention`'s kernel with a different key source.
 The kernel visits keys in blocks of `kKeyBlock = 128` with a running max and
 sum (the flash-attention recurrence). A contiguous view hands it one run of
-keys per 128-key block. A paged sequence hands it one run per cache block
-that the 128-key block overlaps, read in place from the pool. The 128-key
-blocks are the same either way, and every score and output element is
-accumulated over the same keys in the same order. So the source changes only
-the addresses that values are loaded from. `paged_attention` computes **bit
+keys per 128-key block. A paged sequence (`PagedKeys`, `paged_keys.h`) hands
+it one run per stretch of the 128-key block that lies in cache blocks
+consecutive in the pool, read in place. In the pool's
+`[n_layers, n_blocks, block_size, n_kv_heads, head_dim]` layout, slot 0 of
+block `b + 1` directly follows the last slot of block `b`, so where
+`table[i + 1] == table[i] + 1` the keys form one strided run. A new run, which
+reloads the tile's query or output slices, starts only where the table jumps.
+A fresh pool hands out ascending ids, so a sequence that grew alone costs one
+run per 128 keys, as a contiguous view does. `erase()` and `truncate()`
+release blocks last first, though, so a sequence that reuses a whole erased
+table gets it in descending order, and runs break at every block again. The
+128-key blocks are the same either way, and every score and output element
+is accumulated over the same keys in the same order. So the source changes
+only the addresses that values are loaded from, and where the runs break.
+`paged_attention` computes **bit
 for bit** what `ops::attention` computes on `gather()`'s contiguous copy, at
 any thread count, and a paged pass returns bit for bit the logits of the
 same pass on the model's own cache. The header promises only
@@ -649,7 +659,9 @@ of 480. A build that read the wrong `q` row failed at 1591 against 1328.
 | CoW and fork cases | A write after `fork()` never reaches the other sequence; the shared last block is copied once, by the first writer only; a fork at a block boundary copies nothing |
 | prefix-caching cases | A hit reuses the very blocks, matched token for token; at least one token is always left to compute; released blocks are revived until evicted, oldest first; a duplicate serves once the original is evicted |
 | `paged_attention is ops::attention on gather()'s copy, bit for bit` | Bit for bit against `ops::attention`, within `tol::kAttention` of `ref::attention`, thread-invariant. Block sizes do and do not divide the length, and the block tables are **shuffled**, because a fresh cache's FIFO would make every table the identity. A kernel that ignores the table fails 250 assertions (as reported by the review) |
-| `tiny model: ...` (7 cases) | Paged passes give the own cache's logits and hidden states bit for bit, at block sizes 1, 7 and 16, for prefill, decode and rewinds. Two forks diverging after a shared prompt each equal their own unshared run, and a prefix hit changes no bit. A sequence may outgrow `max_seq_len`. A pass that throws midway leaves the sequence at `start_pos` with nothing cached. Every argument is checked before anything is written |
+| `PagedKeys: ...` (2 cases) | The key source hands the kernel one run per stretch of blocks consecutive in the pool, and no longer: hand-checked runs over contiguous, partly contiguous, descending and gapped tables, and every key range of five table layouts (contiguous, contiguous from block 3, partly contiguous, descending, strided) at block sizes 1, 3, 4 and 7 against the runs worked out key by key. The result is bit-exact whether or not runs merge, so only these cases see a lost merge |
+| `paged_attention over contiguous, partly and non-contiguous tables` | The same bit-for-bit, thread-invariant and `ref::attention` checks over the five layouts, 300 keys, block sizes 1, 5 and 16. Merging across a one-block gap (a deliberately broken build, not committed) fails it, and every case above |
+| `tiny model: ...` (8 cases) | Paged passes give the own cache's logits and hidden states bit for bit, at block sizes 1, 7 and 16, for prefill, decode and rewinds, and over the five table layouts at block sizes 1, 3 and 7. Two forks diverging after a shared prompt each equal their own unshared run, and a prefix hit changes no bit. A sequence may outgrow `max_seq_len`. A pass that throws midway leaves the sequence at `start_pos` with nothing cached. Every argument is checked before anything is written |
 | `SmolLM2: greedy through the paged cache ...` | The oracle's 64 greedy ids through the paged cache at block size 16 on all 3 prompts (and 16 ids at block sizes 7 and 1 on one prompt), with logits bitwise equal to the own cache's at every step |
 | `SmolLM2: two forks ..., and a prefix-cache hit, change no bit` | Two forks diverge after a shared prompt (one CoW copy) and stay bitwise equal to their own-cache runs. A later request hits the cached block and gets bitwise the same logits |
 | stats cases | Fragmentation and sharing on hand-computed cases, recomputed from the block tables after every random step |
@@ -949,6 +961,13 @@ steps, text output only) measured median ratios of 0.958x (block size 16) and
 0.963x (block size 8). That is inside the noise band too, but both are below
 1. A few percent of overhead at long contexts is plausible and not ruled out.
 
+These numbers predate the merging of runs across consecutive blocks (§3.6);
+they were measured at one run per cache block. Each block size's pool is
+reused across rounds, and `erase()` releases a sequence's blocks last first,
+so the rounds alternate between ascending tables (which now merge into one
+run per 128 keys) and descending ones (which still cannot merge). Not
+re-measured yet.
+
 Prefix-cache hits help time to first token, and more so for longer reused
 prefixes:
 
@@ -1031,7 +1050,7 @@ them, and the review of §4.3 came last.
 | `src/model/paged_forward.cpp` | the `PagedCache` backend and the paged overloads |
 | `src/attention/block_allocator.cpp` | refcounts and the FIFO free list |
 | `src/attention/paged_kv_cache.cpp` | block tables, CoW, prefix caching, stats |
-| `src/attention/attention_kernel.h`, `paged_attention.cpp` | the shared attention kernel and the paged key source |
+| `src/attention/attention_kernel.h`, `paged_attention.cpp`, `paged_keys.h` | the shared attention kernel and the paged key source |
 | `src/cli/args.h`, `main.cpp` | `--draft`, `--num-draft`, `--ngram` |
 | `tests/speculative/`, `tests/paged_kv/` | the suites of §4 |
 | `tests/common/tiny_model.h` | the tiny model the suites share |
