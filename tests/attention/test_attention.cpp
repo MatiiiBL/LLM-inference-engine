@@ -873,8 +873,9 @@ TEST_CASE("ops::attention on BF16 K/V is bitwise identical at every thread count
     std::int64_t start_pos;
     std::int64_t n_tokens;
   };
-  for (const auto [start_pos, n_tokens] :
-       {Case{0, 128}, Case{191, 1}, Case{2047, 1}, Case{1023, 4}}) {
+  for (const Case& c : {Case{0, 128}, Case{191, 1}, Case{2047, 1}, Case{1023, 4}}) {
+    const std::int64_t start_pos = c.start_pos;
+    const std::int64_t n_tokens = c.n_tokens;
     const std::int64_t n_kv = start_pos + n_tokens;
     const Tensor q = random_tensor({n_tokens, 9, 64}, 493);
     const Tensor k = to_bf16(random_tensor({n_kv, 3, 64}, 494));

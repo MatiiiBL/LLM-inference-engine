@@ -1603,9 +1603,10 @@ TEST_CASE("paged_attention pairs prefill rows exactly as ops::attention does") {
   // The kernel takes a prefill's rows two at a time, and the second row of
   // a pair reads one key the first must not, its own. That key goes through
   // runs of its own, which a block table can place anywhere: block size 1
-  // makes every key its own run, and the start positions put some pair's
-  // edge key first in a 128-key block (start + t0 + 1 = 128) or first in a
-  // cache block. GQA groups 1 to 4, odd and even row counts. The paged pass
+  // over a scrambled table makes nearly every key its own run (PagedKeys
+  // merges only where the table happens to continue in the pool), and the
+  // start positions put some pair's edge key first in a 128-key block
+  // (start + t0 + 1 = 128) or first in a cache block. GQA groups 1 to 4, odd and even row counts. The paged pass
   // must stay bit for bit ops::attention on gather()'s copy, close to ref,
   // and every row of it bit for bit the one-row paged pass at its position.
   struct Case {
