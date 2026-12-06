@@ -34,6 +34,12 @@
 //     model's own cache at every step.
 //   * The stats: fragmentation and sharing figures for hand-computed cases,
 //     and recomputed from the block tables after every random step.
+//   * Property sweeps, block sizes 1, 3, 7, 127, 128, 129 and 200 against
+//     GQA groups 1 to 12: paged_attention bit for bit ops::attention over
+//     tangled tables (scrambled free list, interleaved sequences, rewinds,
+//     forks) at start positions inside a block; and the tiny model's random
+//     pass runs (decode, verification passes, rewinds, chunks; a fork
+//     partway; prefix caching in half) bit for bit the own cache's.
 //
 // Bit for bit is a promise of this implementation, not of the header (which
 // allows paged_attention to reassociate within tol::kAttention): it holds
@@ -1465,6 +1471,163 @@ TEST_CASE("paged_attention reads shared blocks, and checks its arguments as ops:
 }
 
 // ===========================================================================
+// paged_attention: a property sweep
+// ===========================================================================
+
+namespace {
+
+/// The block sizes the sweeps run: 1, small primes, and either side of the
+/// attention kernel's 128-key block, so that cache blocks and key blocks
+/// straddle each other every way, and one block larger than a key block.
+constexpr std::int64_t kSweepBlockSizes[] = {1, 3, 7, 127, 128, 129, 200};
+
+/// Random keys (scaled by 3, so that the softmax is peaked) and values for
+/// positions [start, length(seq)) of every layer, written through k_slot /
+/// v_slot as a pass writes them, then committed.
+void write_random(PagedKVCache& cache, SeqId seq, std::int64_t start, std::mt19937_64& rng) {
+  std::normal_distribution<float> dist(0.0f, 1.0f);
+  const std::int64_t slot = cache.n_kv_heads() * cache.head_dim();
+  for (std::int64_t l = 0; l < cache.n_layers(); ++l) {
+    for (std::int64_t pos = start; pos < cache.length(seq); ++pos) {
+      float* k = cache.k_slot(seq, l, pos);
+      float* v = cache.v_slot(seq, l, pos);
+      for (std::int64_t e = 0; e < slot; ++e) {
+        k[e] = 3.0f * dist(rng);
+        v[e] = dist(rng);
+      }
+    }
+  }
+  cache.commit(seq);
+}
+
+/// Appends `n` random tokens at `start` (rewinding there first) and writes them.
+void grow(PagedKVCache& cache, SeqId seq, std::int64_t start, std::int64_t n,
+          std::mt19937_64& rng) {
+  std::vector<std::int32_t> toks(static_cast<std::size_t>(n));
+  for (std::int32_t& t : toks) t = static_cast<std::int32_t>(rng() % 100);
+  cache.append(seq, start, toks);
+  write_random(cache, seq, start, rng);
+}
+
+/// A sequence of `len` positions with random keys and values whose block
+/// table is tangled every way a real cache tangles one: its blocks come off
+/// a scrambled free list, in chunks of random size while a second sequence
+/// takes blocks in between, with rewinds that release blocks to the back of
+/// the free list to be taken again later. With `forked` it is a fork of
+/// another such sequence, half as long: its first blocks are shared, and the
+/// block holding the fork point was copied on write (unless the fork point
+/// is a block boundary). Needs 3 * ceil(len / block_size) + 6 blocks.
+SeqId tangled_sequence(PagedKVCache& cache, std::int64_t len, bool forked, std::uint64_t seed) {
+  std::mt19937_64 rng(seed);
+  scramble_free_list(cache, seed);
+  const std::int64_t bs = cache.block_size();
+  const SeqId noise = cache.create();
+  std::int64_t noise_budget = len;
+  const auto grow_to = [&](SeqId s, std::int64_t target) {
+    while (cache.length(s) < target) {
+      const std::int64_t at = cache.length(s);
+      // A rewind of up to a block and a bit, now and then.
+      const std::int64_t back =
+          at > 0 && rng() % 4 == 0 ? 1 + static_cast<std::int64_t>(rng() % std::min<std::uint64_t>(
+                                             static_cast<std::uint64_t>(at), bs + 2))
+                                   : 0;
+      const std::int64_t n = std::min<std::int64_t>(
+          target - (at - back), 1 + static_cast<std::int64_t>(rng() % (2 * bs + 3)));
+      grow(cache, s, at - back, n, rng);
+      if (noise_budget > 0 && rng() % 2 == 0) {
+        const std::int64_t m =
+            std::min<std::int64_t>(noise_budget, 1 + static_cast<std::int64_t>(rng() % bs));
+        grow(cache, noise, cache.length(noise), m, rng);
+        noise_budget -= m;
+      }
+    }
+  };
+  SeqId seq = cache.create();
+  if (forked) {
+    grow_to(seq, std::max<std::int64_t>(1, len / 2));
+    const SeqId child = cache.fork(seq);
+    grow_to(child, len);
+    seq = child;  // the parent stays, holding its references
+  } else {
+    grow_to(seq, len);
+  }
+  cache.erase(noise);  // its blocks go back to the free list, between seq's
+  return seq;
+}
+
+}  // namespace
+
+TEST_CASE("paged_attention sweep: block sizes 1 to 200, tangled tables, GQA 1 to 12, bit for bit") {
+  // Every block size of kSweepBlockSizes against every GQA group size from
+  // 1 to 12, at random lengths up to 420 keys (past three of the kernel's
+  // key blocks) and start positions that mostly fall inside a cache block,
+  // over the tangled block tables above: paged_attention must compute what
+  // ops::attention computes on gather()'s copy, bit for bit, and so stay
+  // within tol::kAttention of ref::attention.
+  const std::int64_t head_dims[] = {4, 17, 32, 33, 64};
+  std::mt19937_64 rng(4242);
+  std::int64_t cases = 0, off_boundary = 0, tangled = 0, forks = 0;
+  for (const std::int64_t bs : kSweepBlockSizes) {
+    for (std::int64_t group = 1; group <= 12; ++group) {
+      const std::int64_t n_kv_heads = 1 + static_cast<std::int64_t>(rng() % 3);
+      const std::int64_t n_q_heads = group * n_kv_heads;
+      const std::int64_t head_dim = head_dims[rng() % 5];
+      const std::int64_t len = 1 + static_cast<std::int64_t>(rng() % 420);
+      std::int64_t n_tokens = 1 + static_cast<std::int64_t>(rng() % std::min<std::int64_t>(len, 9));
+      // One case in four may start on a block boundary; the rest are moved
+      // off one when they land there.
+      if (bs > 1 && (len - n_tokens) % bs == 0 && n_tokens < len && cases % 4 != 0) ++n_tokens;
+      const std::int64_t start_pos = len - n_tokens;
+      const bool forked = (group + bs) % 2 == 0;
+      const std::string label = "block_size " + std::to_string(bs) + ", q heads " +
+                                std::to_string(n_q_heads) + ", kv heads " +
+                                std::to_string(n_kv_heads) + ", head_dim " +
+                                std::to_string(head_dim) + ", length " + std::to_string(len) +
+                                ", start_pos " + std::to_string(start_pos) +
+                                (forked ? ", forked" : "");
+      CAPTURE(label);
+
+      PagedKVCache cache(2, n_kv_heads, head_dim, bs, 3 * ceil_div(len, bs) + 6);
+      const SeqId s = tangled_sequence(cache, len, forked, rng());
+      REQUIRE(cache.length(s) == len);
+      const std::span<const BlockId> table = cache.block_table(s);
+      for (std::size_t i = 1; i < table.size(); ++i) {
+        if (table[i] < table[i - 1]) {
+          ++tangled;
+          break;
+        }
+      }
+      ++cases;
+      off_boundary += start_pos % bs != 0 ? 1 : 0;
+      forks += forked ? 1 : 0;
+
+      const Tensor q = random_tensor(Shape{n_tokens, n_q_heads, head_dim}, rng());
+      const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+      const std::int64_t layer = static_cast<std::int64_t>(rng() % 2);
+      Tensor k = Tensor::empty(Shape{len, n_kv_heads, head_dim});
+      Tensor v = Tensor::empty(Shape{len, n_kv_heads, head_dim});
+      cache.gather(s, layer, k, v);
+      Tensor contiguous = Tensor::zeros(q.shape());
+      ops::attention(q, k, v, start_pos, scale, contiguous);
+      Tensor reference = Tensor::zeros(q.shape());
+      ref::attention(q, k, v, start_pos, scale, reference);
+      Tensor paged = Tensor::empty(q.shape());
+      std::fill_n(paged.f32(), paged.numel(), std::numeric_limits<float>::quiet_NaN());
+      paged_attention(q, cache, s, layer, start_pos, scale, paged);
+
+      const std::span<const float> got(paged.f32(), static_cast<std::size_t>(paged.numel()));
+      check_bitwise(got, {contiguous.f32(), got.size()}, label + ": paged vs ops::attention");
+      assert_allclose(paged, reference, tol::kAttention, label + ": paged vs ref::attention");
+    }
+  }
+  // The sweep reached what it is for.
+  CHECK(cases == 7 * 12);
+  CHECK(off_boundary >= cases / 2);
+  CHECK(tangled >= cases / 2);
+  CHECK(forks >= cases / 3);
+}
+
+// ===========================================================================
 // Model passes through the paged cache: the tiny model
 // ===========================================================================
 
@@ -1823,6 +1986,106 @@ TEST_CASE("tiny model: the paged passes check every argument before anything is 
   PagedKVCache c2 = PagedKVCache::for_model(cfg, 4, 16);
   CHECK(contains(thrown<std::invalid_argument>([&] { big.forward_all(c2, c2.create(), many, 0); }),
                  "kMaxForwardAllTokens"));
+}
+
+TEST_CASE("tiny model sweep: paged equals own cache bit for bit, block sizes 1 to 200, GQA 1 to 12") {
+  // For every GQA group size from 1 to 12 and every block size of
+  // kSweepBlockSizes: a random run of passes to 200-300 positions (past two
+  // of the kernel's key blocks) — prefills, decode steps, verification-shaped
+  // passes of several rows, rewinds to a position inside a block, long
+  // chunks — through one paged sequence and through the model's own cache,
+  // every pass's logits compared bit for bit. The paged side is tangled as a
+  // serving cache would be: a scrambled free list, a second sequence growing
+  // between passes, a fork partway (the run carries on in the fork while the
+  // parent keeps its references, so the next write copies the shared
+  // block), and in half the runs prefix caching, under which a rewind can
+  // land in a committed, cached block that the next pass must copy.
+  std::mt19937_64 rng(777);
+  std::int64_t copies_past_fork = 0;
+  for (std::int64_t group = 1; group <= 12; ++group) {
+    ModelConfig cfg = tiny_config();
+    cfg.num_key_value_heads = 12 % group == 0 ? 12 / group : 1;
+    cfg.num_attention_heads = group * cfg.num_key_value_heads;
+    cfg.head_dim = group % 3 == 0 ? 36 : 4;  // 36: the kernel's 32-float slices and a tail
+    cfg.max_position_embeddings = 320;
+    const std::int64_t limit = cfg.max_position_embeddings;
+    const auto vocab = static_cast<std::int32_t>(cfg.vocab_size);
+    Model model(cfg, random_weights(cfg, 500 + static_cast<std::uint64_t>(group)), limit);
+
+    for (const std::int64_t bs : kSweepBlockSizes) {
+      const bool prefix_caching = (group + bs) % 2 == 1;
+      const std::string label =
+          "group " + std::to_string(group) + " (" + std::to_string(cfg.num_attention_heads) +
+          " q heads, " + std::to_string(cfg.num_key_value_heads) + " kv heads, head_dim " +
+          std::to_string(cfg.head_dim) + "), block_size " + std::to_string(bs) +
+          (prefix_caching ? ", prefix caching" : "");
+      CAPTURE(label);
+      PagedKVCache cache =
+          PagedKVCache::for_model(cfg, bs, 3 * ceil_div(limit, bs) + 6, prefix_caching);
+      scramble_free_list(cache, rng());
+      SeqId seq = cache.create();
+      const SeqId noise = cache.create();
+      model.reset();
+
+      const std::int64_t target = 200 + static_cast<std::int64_t>(rng() % 100);
+      const std::int64_t fork_at = 3 + static_cast<std::int64_t>(rng() % 10);
+      std::vector<std::int32_t> expected_tokens;
+      std::int64_t pos = 0;
+      for (std::int64_t i = 0; pos < target; ++i) {
+        std::int64_t start = pos;
+        std::int64_t n = 1;
+        bool all = rng() % 2 == 0;
+        switch (pos == 0 ? 4 : rng() % 4) {
+          case 0: break;  // a decode step
+          case 1:         // a verification pass: the last token and drafts
+            n = 2 + static_cast<std::int64_t>(rng() % 8);
+            all = true;
+            break;
+          case 2: {  // a rewind past rejected drafts, then their replacements
+            const std::int64_t r =
+                1 + static_cast<std::int64_t>(rng() % std::min<std::uint64_t>(
+                        static_cast<std::uint64_t>(pos), 5));
+            start = pos - r;
+            n = 1 + static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(r + 3));
+            all = true;
+            break;
+          }
+          case 3: n = 10 + static_cast<std::int64_t>(rng() % 22); break;
+          default: n = 1 + static_cast<std::int64_t>(rng() % 40); break;  // the prefill
+        }
+        n = std::min(n, limit - start);
+        if (n > Model::kMaxForwardAllTokens) all = false;
+        const std::vector<std::int32_t> tokens =
+            random_ids(static_cast<std::size_t>(n), vocab, rng());
+        const std::vector<float> own =
+            copy_of(all ? model.forward_all(tokens, start) : model.forward(tokens, start));
+        const std::vector<float> paged = copy_of(all ? model.forward_all(cache, seq, tokens, start)
+                                                     : model.forward(cache, seq, tokens, start));
+        check_bitwise(paged, own,
+                      label + ", pass " + std::to_string(i) + " (" + std::to_string(n) +
+                          " tokens at " + std::to_string(start) + (all ? ", every row)" : ")"));
+        REQUIRE(cache.length(seq) == model.kv_cache().seq_len());
+        expected_tokens.resize(static_cast<std::size_t>(start));
+        expected_tokens.insert(expected_tokens.end(), tokens.begin(), tokens.end());
+        pos = start + n;
+
+        // Tangle the table: blocks for another sequence in between.
+        if (rng() % 2 == 0 && cache.length(noise) < limit) {
+          const std::int64_t m = std::min<std::int64_t>(
+              limit - cache.length(noise), 1 + static_cast<std::int64_t>(rng() % bs));
+          cache.append(noise, cache.length(noise),
+                       random_ids(static_cast<std::size_t>(m), vocab, rng()));
+        }
+        if (i == fork_at) seq = cache.fork(seq);  // the parent keeps its references
+      }
+      CHECK(copy_of(cache.tokens(seq)) == expected_tokens);
+      // The fork accounts for at most one copy; any more came from a rewind
+      // into a shared or cached block.
+      if (prefix_caching) copies_past_fork += std::max<std::int64_t>(0, cache.stats().cow_copies - 1);
+    }
+  }
+  // The sweep reached the copy after a rewind into a committed block.
+  CHECK(copies_past_fork > 0);
 }
 
 // ===========================================================================
