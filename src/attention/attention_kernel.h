@@ -72,7 +72,6 @@
 #include <cstring>
 #include <functional>
 #include <limits>
-#include <type_traits>
 #include <vector>
 
 #include "minillm/runtime.h"
@@ -459,18 +458,19 @@ void attend(const float* q, float* out, const Keys& keys, std::int64_t n_keys,
   for (std::int64_t h = 0; h < kHeads; ++h) normalize(out + h * head_dim, row_sum[h], head_dim);
 }
 
-/// Calls f(std::integral_constant<std::int64_t, tile>{}, h0) for each tile
-/// [h0, h0 + tile) of up to kMaxTile query heads, in order, that together
-/// cover [h_begin, h_end): the tiles of one GQA group.
+/// Calls f.template operator()<tile>(h0) for each tile [h0, h0 + tile) of up
+/// to kMaxTile query heads, in order, that together cover [h_begin, h_end):
+/// the tiles of one GQA group. f is a lambda templated on the tile size,
+/// [&]<std::int64_t kHeads>(std::int64_t h0) { ... }.
 template <class F>
-void for_each_tile(std::int64_t h_begin, std::int64_t h_end, F&& f) {
+void for_each_tile(std::int64_t h_begin, std::int64_t h_end, const F& f) {
   static_assert(kMaxTile == 3, "instantiate every tile size");
   for (std::int64_t h0 = h_begin; h0 < h_end;) {
     const std::int64_t tile = std::min(kMaxTile, h_end - h0);
     switch (tile) {
-      case 3: f(std::integral_constant<std::int64_t, 3>{}, h0); break;
-      case 2: f(std::integral_constant<std::int64_t, 2>{}, h0); break;
-      default: f(std::integral_constant<std::int64_t, 1>{}, h0); break;
+      case 3: f.template operator()<3>(h0); break;
+      case 2: f.template operator()<2>(h0); break;
+      default: f.template operator()<1>(h0); break;
     }
     h0 += tile;
   }
@@ -537,8 +537,7 @@ void run_split(const float* q, float* out, std::int64_t n_tokens, std::int64_t n
       const std::int64_t c = i - first[u];
       const auto keys = keys_for(g);
       float* const slot = partials + i * slot_floats;
-      for_each_tile(g * group, (g + 1) * group, [&](auto tile, std::int64_t h0) {
-        constexpr std::int64_t kHeads = decltype(tile)::value;
+      for_each_tile(g * group, (g + 1) * group, [&]<std::int64_t kHeads>(std::int64_t h0) {
         const float* qt = q + (t * n_q_heads + h0) * head_dim;
         if (splits == 1) {
           attend<kHeads>(qt, out + (t * n_q_heads + h0) * head_dim, keys, n_keys, head_dim,
@@ -618,8 +617,7 @@ void run(const float* q, float* out, std::int64_t n_tokens, std::int64_t n_q_hea
 
       // Query heads g * group .. (g + 1) * group - 1 read KV head g.
       const auto keys = keys_for(g);
-      for_each_tile(g * group, (g + 1) * group, [&](auto tile, std::int64_t h0) {
-        constexpr std::int64_t kHeads = decltype(tile)::value;
+      for_each_tile(g * group, (g + 1) * group, [&]<std::int64_t kHeads>(std::int64_t h0) {
         attend<kHeads>(q + (t * n_q_heads + h0) * head_dim, out + (t * n_q_heads + h0) * head_dim,
                        keys, n_keys, head_dim, scale);
       });
