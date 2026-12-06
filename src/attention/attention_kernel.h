@@ -36,6 +36,14 @@
 // runs are, so a source changes where values are loaded from and nothing
 // else: paged_attention computes bit for bit what ops::attention computes
 // on the same keys gathered into one view.
+//
+// What the keys are stored as is the other thing a source decides: floats,
+// or bf16 bits (std::uint16_t) for a BF16 KVCache. The slice kernels load
+// either through load4() / load1(), which widen a bf16 exactly (it is the
+// top half of a float: one shift per four lanes, as the BF16 matmul does),
+// so everything after the load is the F32 arithmetic in the same order. A
+// BF16 cache therefore gives bit for bit what an F32 cache holding the
+// widened values gives, at half the bytes per key.
 
 #ifndef MINILLM_SRC_ATTENTION_ATTENTION_KERNEL_H
 #define MINILLM_SRC_ATTENTION_ATTENTION_KERNEL_H
@@ -48,7 +56,12 @@
 #include <functional>
 #include <limits>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include "minillm/runtime.h"
+#include "minillm/tensor.h"
 
 namespace minillm::attention_detail {
 
@@ -78,6 +91,24 @@ inline f32x4 load4(const float* p) {
 }
 
 inline void store4(float* p, f32x4 v) { std::memcpy(p, &v, sizeof(v)); }
+
+/// Four bf16 values as floats, exactly: each one's bits shifted into the top
+/// half of a 32-bit lane.
+inline f32x4 load4(const std::uint16_t* p) {
+#if defined(__aarch64__)
+  return std::bit_cast<f32x4>(vshll_n_u16(vld1_u16(p), 16));
+#else
+  using u16x4 = std::uint16_t __attribute__((vector_size(8)));
+  using u32x4 = std::uint32_t __attribute__((vector_size(16)));
+  u16x4 h;
+  std::memcpy(&h, p, sizeof(h));
+  return std::bit_cast<f32x4>(__builtin_convertvector(h, u32x4) << 16);
+#endif
+}
+
+/// One stored key or value element as a float: load4() for the scalar loops.
+inline float load1(const float* p) { return *p; }
+inline float load1(const std::uint16_t* p) { return bf16_to_f32(*p); }
 
 inline f32x4 splat4(float x) { return f32x4{x, x, x, x}; }
 
@@ -126,11 +157,12 @@ using Scores = float[kHeads][kKeyBlock];
 
 /// s[h][j0 + j] += dot(q_h[0:kSlice], k_j[0:kSlice]) for each head h of the
 /// tile and each of n keys. q_h is h * head_dim floats past q and k_j is
-/// j * k_stride floats past k. The tile's query slices stay in registers,
-/// and each K vector is loaded once for all kHeads heads.
-template <std::int64_t kHeads>
-void add_slice_scores(const float* q, std::int64_t head_dim, const float* k,
-                      std::int64_t k_stride, std::int64_t n, Scores<kHeads>& s, std::int64_t j0) {
+/// j * k_stride elements past k, which are floats or bf16 bits (T). The
+/// tile's query slices stay in registers, and each K vector is loaded (and
+/// widened) once for all kHeads heads.
+template <std::int64_t kHeads, class T>
+void add_slice_scores(const float* q, std::int64_t head_dim, const T* k, std::int64_t k_stride,
+                      std::int64_t n, Scores<kHeads>& s, std::int64_t j0) {
   constexpr std::int64_t kVecs = kSlice / 4;
   f32x4 qv[kHeads][kVecs];
   for (std::int64_t h = 0; h < kHeads; ++h) {
@@ -138,7 +170,7 @@ void add_slice_scores(const float* q, std::int64_t head_dim, const float* k,
   }
 
   for (std::int64_t j = 0; j < n; ++j) {
-    const float* kj = k + j * k_stride;
+    const T* kj = k + j * k_stride;
     f32x4 acc[kHeads] = {};
     for (std::int64_t i = 0; i < kVecs; ++i) {
       const f32x4 kv = load4(kj + 4 * i);
@@ -150,10 +182,11 @@ void add_slice_scores(const float* q, std::int64_t head_dim, const float* k,
 
 /// out_h[0:kSlice] += sum over j of p[h][j0 + j] * v_j[0:kSlice] for each
 /// head h of the tile and each of n values, out_h being h * head_dim floats
-/// past out. The tile's output slices stay in registers, and each V vector
-/// is loaded once for all heads.
-template <std::int64_t kHeads>
-void add_slice_weighted_sum(const Scores<kHeads>& p, std::int64_t j0, const float* v,
+/// past out and v_j j * v_stride elements (floats or bf16 bits, T) past v.
+/// The tile's output slices stay in registers, and each V vector is loaded
+/// (and widened) once for all heads.
+template <std::int64_t kHeads, class T>
+void add_slice_weighted_sum(const Scores<kHeads>& p, std::int64_t j0, const T* v,
                             std::int64_t v_stride, std::int64_t n, float* out,
                             std::int64_t head_dim) {
   constexpr std::int64_t kVecs = kSlice / 4;
@@ -163,7 +196,7 @@ void add_slice_weighted_sum(const Scores<kHeads>& p, std::int64_t j0, const floa
   }
 
   for (std::int64_t j = 0; j < n; ++j) {
-    const float* vj = v + j * v_stride;
+    const T* vj = v + j * v_stride;
     f32x4 pj[kHeads];
     for (std::int64_t h = 0; h < kHeads; ++h) pj[h] = splat4(p[h][j0 + j]);
     for (std::int64_t i = 0; i < kVecs; ++i) {
@@ -228,19 +261,21 @@ inline void softmax_block(float* s, std::int64_t n, float scale, bool first_bloc
 }
 
 /// The keys and values of one KV head as one strided view: key j at
-/// k + j * k_stride, its value at v + j * v_stride. What ops::attention
-/// reads.
+/// k + j * k_stride, its value at v + j * v_stride, stored as T: float, or
+/// std::uint16_t for bf16. What ops::attention reads.
+template <class T>
 struct ContiguousKeys {
-  const float* k;
+  const T* k;
   std::int64_t k_stride;
-  const float* v;
+  const T* v;
   std::int64_t v_stride;
 
   /// The key source protocol attend() uses: calls
   /// f(offset, k, k_stride, v, v_stride, count) for runs of consecutive keys
   /// that together cover keys [begin, begin + n) in increasing order, the
-  /// run's first key being key begin + offset. A run's keys are k_stride
-  /// floats apart, and its values v_stride.
+  /// run's first key being key begin + offset. k and v point at floats or at
+  /// bf16 bits (std::uint16_t); a run's keys are k_stride elements apart, and
+  /// its values v_stride.
   template <class F>
   void for_each_run(std::int64_t begin, std::int64_t n, F&& f) const {
     f(std::int64_t{0}, k + begin * k_stride, k_stride, v + begin * v_stride, v_stride, n);
@@ -275,7 +310,7 @@ void attend(const float* q, float* out, const Keys& keys, std::int64_t n_keys,
 
     for (std::int64_t h = 0; h < kHeads; ++h) std::fill_n(s[h], n_block, 0.0f);
     keys.for_each_run(j0, n_block,
-                      [&](std::int64_t jr, const float* k, std::int64_t k_stride, const float*,
+                      [&](std::int64_t jr, const auto* k, std::int64_t k_stride, const auto*,
                           std::int64_t, std::int64_t n) {
                         for (std::int64_t d = 0; d < sliced; d += kSlice) {
                           add_slice_scores<kHeads>(q + d, head_dim, k + d, k_stride, n, s, jr);
@@ -283,7 +318,7 @@ void attend(const float* q, float* out, const Keys& keys, std::int64_t n_keys,
                         for (std::int64_t d = sliced; d < head_dim; ++d) {
                           for (std::int64_t h = 0; h < kHeads; ++h) {
                             for (std::int64_t j = 0; j < n; ++j) {
-                              s[h][jr + j] += q[h * head_dim + d] * k[j * k_stride + d];
+                              s[h][jr + j] += q[h * head_dim + d] * load1(k + j * k_stride + d);
                             }
                           }
                         }
@@ -296,7 +331,7 @@ void attend(const float* q, float* out, const Keys& keys, std::int64_t n_keys,
 
     // Unnormalized; divided by the running sum once all blocks are in.
     keys.for_each_run(j0, n_block,
-                      [&](std::int64_t jr, const float*, std::int64_t, const float* v,
+                      [&](std::int64_t jr, const auto*, std::int64_t, const auto* v,
                           std::int64_t v_stride, std::int64_t n) {
                         for (std::int64_t d = 0; d < sliced; d += kSlice) {
                           add_slice_weighted_sum<kHeads>(s, jr, v + d, v_stride, n, out + d,
@@ -306,7 +341,7 @@ void attend(const float* q, float* out, const Keys& keys, std::int64_t n_keys,
                           for (std::int64_t h = 0; h < kHeads; ++h) {
                             float acc = out[h * head_dim + d];
                             for (std::int64_t j = 0; j < n; ++j) {
-                              acc += s[h][jr + j] * v[j * v_stride + d];
+                              acc += s[h][jr + j] * load1(v + j * v_stride + d);
                             }
                             out[h * head_dim + d] = acc;
                           }
