@@ -23,10 +23,17 @@
 // on two real prompts, tokenized: a natural-language one, and a copy-heavy
 // one (code that repeats its own structure), where prompt lookup has
 // something to find. Every contender runs once per round, interleaved, so
-// that drift in the machine's state lands on all of them; a speedup is
-// plain time / speculative time within a round, and the median over rounds
-// is reported. Every speculative greedy run is also checked against plain
-// greedy decoding's ids.
+// that drift in the machine's state lands on all of them, and every time is
+// the minimum over rounds: on a shared machine the fastest round is the one
+// least disturbed. Two speedups are reported, plain time over speculative
+// time:
+//   end to end  whole generate() calls, prompt passes included: the target's
+//               prefill on both sides, and the Q8_0 draft's own prefill of
+//               the prompt on the speculative side
+//   decode      the same minus those prompt passes, timed separately in the
+//               same round: the steady state the prediction describes
+// Every speculative greedy run is also checked against plain greedy
+// decoding's ids.
 //
 // Each measurement prints a row of a human-readable table, and the run ends
 // with one machine-readable line per measurement, in minillm_bench's format:
@@ -269,40 +276,14 @@ double seconds_since(Clock::time_point start) {
   return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
-/// Summary of several samples of one quantity.
-class Stats {
- public:
-  explicit Stats(std::vector<double> values) : values_(std::move(values)) {
-    std::sort(values_.begin(), values_.end());
-  }
-  int count() const { return static_cast<int>(values_.size()); }
-  double min() const { return values_.front(); }
-  double max() const { return values_.back(); }
-  double median() const {
-    const std::size_t n = values_.size();
-    return n % 2 == 1 ? values_[n / 2] : (values_[n / 2 - 1] + values_[n / 2]) / 2.0;
-  }
-
- private:
-  std::vector<double> values_;
-};
-
-/// num / den for each round: > 1 means `den` was faster.
-Stats ratio_stats(const std::vector<double>& num, const std::vector<double>& den) {
-  std::vector<double> ratio;
-  for (std::size_t s = 0; s < num.size(); ++s) ratio.push_back(num[s] / den[s]);
-  return Stats(std::move(ratio));
-}
-
-/// One machine-readable result line, as minillm_bench prints them.
+/// One machine-readable result line, as minillm_bench prints them. Every
+/// value here is already a minimum over rounds (or a count), so none carries
+/// minillm_bench's samples/min/max fields.
 struct Measurement {
   std::string name;
   double value = 0.0;
   std::string unit;
   std::int64_t iterations = 0;
-  int samples = 0;  ///< 0 for a value that is not sampled
-  double min = 0.0;
-  double max = 0.0;
 };
 
 class Report {
@@ -310,24 +291,15 @@ class Report {
   explicit Report(int threads) : threads_(threads) {}
 
   void add_value(std::string name, double value, std::string unit, std::int64_t iterations = 1) {
-    results_.push_back({std::move(name), value, std::move(unit), iterations, 0, 0.0, 0.0});
-  }
-  void add_stats(std::string name, const Stats& s, std::string unit, std::int64_t iterations) {
-    results_.push_back(
-        {std::move(name), s.median(), std::move(unit), iterations, s.count(), s.min(), s.max()});
+    results_.push_back({std::move(name), value, std::move(unit), iterations});
   }
 
   void print_machine_lines() const {
     for (const Measurement& m : results_) {
-      std::string line = "BENCH {\"name\":\"" + m.name + "\",\"threads\":" +
-                         std::to_string(threads_) + strprintf(",\"value\":%.6g", m.value) +
-                         ",\"unit\":\"" + m.unit +
-                         "\",\"iterations\":" + std::to_string(m.iterations);
-      if (m.samples > 0) {
-        line += ",\"samples\":" + std::to_string(m.samples) +
-                strprintf(",\"min\":%.6g,\"max\":%.6g", m.min, m.max);
-      }
-      std::printf("%s}\n", line.c_str());
+      std::printf("BENCH {\"name\":\"%s\",\"threads\":%d,\"value\":%.6g,\"unit\":\"%s\","
+                  "\"iterations\":%lld}\n",
+                  m.name.c_str(), threads_, m.value, m.unit.c_str(),
+                  static_cast<long long>(m.iterations));
     }
   }
 
@@ -353,14 +325,17 @@ double peak_rss_mib() {
 
 /// Plain generation as src/cli/generate.h runs it: a prefill of the whole
 /// prompt, then one forward() per token, each id from Sampler::sample.
+/// Stores how long the prefill took in `prefill_s`, if given.
 std::vector<std::int32_t> plain_generate(Model& model, Sampler& sampler,
                                          std::span<const std::int32_t> prompt,
-                                         std::int64_t tokens) {
+                                         std::int64_t tokens, double* prefill_s = nullptr) {
   std::vector<std::int32_t> history(prompt.begin(), prompt.end());
   std::vector<std::int32_t> ids;
   std::vector<float> scratch;
+  const Clock::time_point t0 = Clock::now();
   model.reset();
   std::span<const float> logits = model.forward(prompt, 0);
+  if (prefill_s != nullptr) *prefill_s = seconds_since(t0);
   for (;;) {
     scratch.assign(logits.begin(), logits.end());
     const std::int32_t id = sampler.sample(scratch, history);
@@ -377,10 +352,21 @@ struct Speculative {
   std::string drafter;
   std::int64_t k = 0;
   std::unique_ptr<SpeculativeDecoder> decoder;
-  std::vector<double> seconds;  ///< one per round
-  SpeculativeStats stats;       ///< over the timed runs
+  std::vector<double> seconds;  ///< generate(), one per round
+  std::vector<double> decode;   ///< generate() minus its prompt passes, one per round
+  SpeculativeStats stats;       ///< of one run
   bool matches_plain = true;
 };
+
+/// Seconds for a prefill of `prompt` from an empty cache.
+double prefill_seconds(Model& model, std::span<const std::int32_t> prompt) {
+  const Clock::time_point t0 = Clock::now();
+  model.reset();
+  model.forward(prompt, 0);
+  return seconds_since(t0);
+}
+
+double min_of(const std::vector<double>& v) { return *std::min_element(v.begin(), v.end()); }
 
 /// Seconds per forward_all() of the first m tokens of `context` after the
 /// rest of it, every pass at the same positions (each one rewinds the last):
@@ -445,40 +431,37 @@ int run(const Options& opt) {
   Report report(opt.threads);
 
   // Pass costs at the code prompt's context, relative to the target's decode
-  // pass, each a ratio within a round: v(m) for every verification length a
-  // step can use, and c, the draft's decode pass.
+  // pass: v(m) for every verification length a step can use, and c, the
+  // draft's decode pass. Each is the fastest of opt.rounds interleaved
+  // measurements, and v(1) = 1.
   const std::int64_t max_k = *std::max_element(opt.ks.begin(), opt.ks.end());
   const std::span<const std::int32_t> context = prompts[1].second;
-  std::vector<std::vector<double>> verify_ratio(static_cast<std::size_t>(max_k + 2));
-  std::vector<double> draft_ratio;
-  std::vector<double> decode_ms;
+  std::vector<std::vector<double>> pass_s(static_cast<std::size_t>(max_k + 2));
+  std::vector<double> draft_s;
   for (int r = 0; r < opt.rounds; ++r) {
-    const double decode_s = pass_seconds(target, context, 1, 8);
-    decode_ms.push_back(decode_s * 1e3);
-    for (std::int64_t m = 2; m <= max_k + 1; ++m) {
-      verify_ratio[static_cast<std::size_t>(m)].push_back(pass_seconds(target, context, m, 4) /
-                                                          decode_s);
+    for (std::int64_t m = 1; m <= max_k + 1; ++m) {
+      pass_s[static_cast<std::size_t>(m)].push_back(pass_seconds(target, context, m, 8));
     }
-    if (draft_model) draft_ratio.push_back(pass_seconds(*draft_model, context, 1, 8) / decode_s);
+    if (draft_model) draft_s.push_back(pass_seconds(*draft_model, context, 1, 8));
   }
+  const double decode_pass = min_of(pass_s[1]);
   /// v(m), the cost of a verification pass of m tokens in decode passes.
   std::vector<double> verify_cost(static_cast<std::size_t>(max_k + 2), 1.0);
   std::printf("\npass cost, in %s target decode passes (%.2f ms at a %zu-token context):\n",
-              target_name, Stats(decode_ms).median(), context.size());
+              target_name, decode_pass * 1e3, context.size());
   std::string row = "  forward_all of m tokens:";
   for (std::int64_t m = 2; m <= max_k + 1; ++m) {
-    const Stats v(verify_ratio[static_cast<std::size_t>(m)]);
-    verify_cost[static_cast<std::size_t>(m)] = v.median();
-    row += strprintf("  m=%lld %.2f", static_cast<long long>(m), v.median());
-    report.add_stats("spec.verify_cost.m" + std::to_string(m), v, "x", opt.rounds);
+    const double v = min_of(pass_s[static_cast<std::size_t>(m)]) / decode_pass;
+    verify_cost[static_cast<std::size_t>(m)] = v;
+    row += strprintf("  m=%lld %.2f", static_cast<long long>(m), v);
+    report.add_value("spec.verify_cost.m" + std::to_string(m), v, "x", opt.rounds);
   }
   std::printf("%s\n", row.c_str());
   double draft_cost = 0.0;
   if (draft_model) {
-    const Stats c(draft_ratio);
-    draft_cost = c.median();
+    draft_cost = min_of(draft_s) / decode_pass;
     std::printf("  q8_0 draft decode pass:  c = %.3f\n", draft_cost);
-    report.add_stats("spec.draft_cost.q8_0", c, "x", opt.rounds);
+    report.add_value("spec.draft_cost.q8_0", draft_cost, "x", opt.rounds);
   }
 
   NgramDraft ngram;
@@ -506,13 +489,25 @@ int run(const Options& opt) {
     // Round -1 warms up plain decoding and the first contender of each
     // drafter: every contender shares the target, the draft model and its
     // scratch, so one warm-up each covers the first touch of all of it.
+    const std::span<const std::int32_t> all_but_last = std::span(ids).first(ids.size() - 1);
     std::vector<double> plain_seconds;
+    std::vector<double> plain_decode;
     std::vector<std::int32_t> plain_ids;
     for (int r = -1; r < opt.rounds; ++r) {
+      // The prompt passes a speculative run makes, timed on their own: the
+      // target's prefill of all but the last prompt token, and the draft
+      // model's of the whole prompt. The decoders reset both before use.
+      const double target_prefill = prefill_seconds(target, all_but_last);
+      const double draft_prefill = draft_model ? prefill_seconds(*draft_model, ids) : 0.0;
+
       plain_sampler.reset();
+      double prefill = 0.0;
       Clock::time_point t0 = Clock::now();
-      plain_ids = plain_generate(target, plain_sampler, ids, opt.tokens);
-      if (r >= 0) plain_seconds.push_back(seconds_since(t0));
+      plain_ids = plain_generate(target, plain_sampler, ids, opt.tokens, &prefill);
+      if (r >= 0) {
+        plain_seconds.push_back(seconds_since(t0));
+        plain_decode.push_back(plain_seconds.back() - prefill);
+      }
       for (std::size_t i = 0; i < spec.size(); ++i) {
         Speculative& s = spec[i];
         if (r < 0 && i > 0 && spec[i - 1].drafter == s.drafter) continue;
@@ -523,50 +518,46 @@ int run(const Options& opt) {
         const SpeculativeGeneration gen = s.decoder->generate(ids, opt.tokens, -1);
         if (r < 0) continue;
         s.seconds.push_back(seconds_since(t0));
+        s.decode.push_back(s.seconds.back() - target_prefill -
+                           (s.drafter == "q8_0" ? draft_prefill : 0.0));
         s.stats = s.decoder->stats();
         if (opt.temperature <= 0.0f && gen.ids != plain_ids) s.matches_plain = false;
       }
     }
 
-    const Stats plain(plain_seconds);
     const auto tok_s = [&](double seconds) { return static_cast<double>(opt.tokens) / seconds; };
     std::printf("\n== %s prompt (%zu tokens), %lld new tokens ==\n\n", prompt.name, ids.size(),
                 static_cast<long long>(opt.tokens));
-    std::printf("%-12s %9s %8s %8s %9s %12s %10s  %s\n", "", "tok/s", "speedup", "accept",
-                "tok/pass", "drafts/step", "predicted", "ids");
-    std::printf("%-12s %9.1f %7.2fx\n", "plain", tok_s(plain.min()), 1.0);
+    std::printf("%-12s %9s %9s %8s %8s %9s %12s %10s  %s\n", "", "tok/s", "end2end", "decode",
+                "accept", "tok/pass", "drafts/step", "predicted", "ids");
+    std::printf("%-12s %9.1f %8.2fx %7.2fx\n", "plain", tok_s(min_of(plain_seconds)), 1.0, 1.0);
     const std::string suffix = std::string(".") + prompt.name;
-    report.add_stats("spec.tok_s.plain" + suffix,
-                     Stats([&] {
-                       std::vector<double> v;
-                       for (const double sec : plain_seconds) v.push_back(tok_s(sec));
-                       return v;
-                     }()),
-                     "tok/s", opt.rounds);
+    report.add_value("spec.tok_s.plain" + suffix, tok_s(min_of(plain_seconds)), "tok/s",
+                     opt.rounds);
 
     for (const Speculative& s : spec) {
-      const Stats speedup = ratio_stats(plain_seconds, s.seconds);
-      const Stats seconds(s.seconds);
+      const double end_to_end = min_of(plain_seconds) / min_of(s.seconds);
+      const double decode = min_of(plain_decode) / min_of(s.decode);
       const SpeculativeStats& st = s.stats;
-      const double drafts_per_step =
-          st.steps > 0 ? static_cast<double>(st.draft_passes) / static_cast<double>(st.steps) : 0.0;
+      const double steps = static_cast<double>(std::max<std::int64_t>(st.steps, 1));
+      const double drafts_per_step = static_cast<double>(st.draft_passes) / steps;
       // A step costs a verification pass of its mean length, v(m), plus its
       // draft passes at c each (design §2.5, with v measured instead of
-      // taken as 1).
+      // taken as 1); plain decoding pays one decode pass per token.
       const double c = s.drafter == "q8_0" ? draft_cost : 0.0;
-      const double mean_m =
-          st.steps > 0 ? 1.0 + static_cast<double>(st.proposed) / static_cast<double>(st.steps)
-                       : 1.0;
+      const double mean_m = 1.0 + static_cast<double>(st.proposed) / steps;
       const auto m = static_cast<std::size_t>(
           std::clamp<long long>(std::llround(mean_m), 1, static_cast<long long>(max_k + 1)));
       const double predicted = st.tokens_per_step() / (verify_cost[m] + drafts_per_step * c);
       const std::string label = s.drafter + " k=" + std::to_string(s.k);
-      std::printf("%-12s %9.1f %7.2fx %8.3f %9.2f %12.2f %9.2fx  %s\n", label.c_str(),
-                  tok_s(seconds.min()), speedup.median(), st.acceptance_rate(),
+      std::printf("%-12s %9.1f %8.2fx %7.2fx %8.3f %9.2f %12.2f %9.2fx  %s\n", label.c_str(),
+                  tok_s(min_of(s.seconds)), end_to_end, decode, st.acceptance_rate(),
                   st.tokens_per_step(), drafts_per_step, predicted,
                   opt.temperature > 0.0f ? "-" : (s.matches_plain ? "= plain" : "DIFFER"));
       const std::string name = s.drafter + ".k" + std::to_string(s.k) + suffix;
-      report.add_stats("spec.speedup." + name, speedup, "x", opt.rounds);
+      report.add_value("spec.speedup." + name, end_to_end, "x", opt.rounds);
+      report.add_value("spec.decode_speedup." + name, decode, "x", opt.rounds);
+      report.add_value("spec.predicted_speedup." + name, predicted, "x", 1);
       report.add_value("spec.acceptance." + name, st.acceptance_rate(), "ratio", st.proposed);
       report.add_value("spec.tokens_per_pass." + name, st.tokens_per_step(), "tokens", st.steps);
       std::string depth = "    acceptance by depth:";
