@@ -11,8 +11,10 @@
 //
 // The rule makes the output distributed EXACTLY as plain sampling from the
 // target, token by token, whatever the drafter proposes: a bad drafter costs
-// speed, never quality. Under greedy decoding the output is plain greedy
-// decoding's, id for id.
+// speed, never quality. Under greedy decoding every id is the argmax of the
+// target's logits as the verification pass computes them: plain greedy
+// decoding's id, except at a near-tie (about 1e-4) that the pass's
+// reassociation can flip (SpeculativeDecoder, Guarantees).
 //
 // Two drafters:
 //   DraftModel  any Model with the target's tokenizer, e.g. a Q8_0 copy of
