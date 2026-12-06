@@ -17,8 +17,8 @@
 //     a prefix the cache holds against the same prefill from nothing. The
 //     contenders' runs are interleaved, one each per round, and the ratio is
 //     taken within each round (the machine is shared; see the README's notes
-//     on benchmarking); the table shows the best run of each and the median
-//     per-round ratio.
+//     on benchmarking); the table shows the best and the median run of each
+//     and the median per-round ratio.
 //
 // Release builds only. The machine is shared: run it niced, at one or two
 // threads, e.g.
@@ -506,7 +506,7 @@ void run_timings(const Options& opt, Report& report) {
     labels.push_back("paged, block_size " + std::to_string(bs));
   }
   const std::vector<std::vector<double>> decode = interleaved(runs, opt.rounds);
-  std::printf("  %-26s %12s %16s\n", "", "best tok/s", "vs own (median)");
+  std::printf("  %-26s %12s %14s %16s\n", "", "best tok/s", "median tok/s", "vs own (median)");
   for (std::size_t i = 0; i < runs.size(); ++i) {
     const double best = *std::min_element(decode[i].begin(), decode[i].end());
     const double tps = static_cast<double>(opt.decode_tokens) / best;
@@ -517,7 +517,8 @@ void run_timings(const Options& opt, Report& report) {
     for (const double t : decode[i]) {
       tps_samples.push_back(static_cast<double>(opt.decode_tokens) / t);
     }
-    std::printf("  %-26s %12.1f %15.3fx\n", labels[i].c_str(), tps, median(ratio));
+    std::printf("  %-26s %12.1f %14.1f %15.3fx\n", labels[i].c_str(), tps, median(tps_samples),
+                median(ratio));
     const std::string key = i == 0 ? "own" : "bs" + std::to_string(opt.block_sizes[i - 1]);
     report.add("paged.decode." + key, opt.threads, tps, "tok/s", opt.decode_tokens, tps_samples);
     if (i > 0) {
