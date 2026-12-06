@@ -82,6 +82,15 @@
 // else: paged_attention computes bit for bit what ops::attention computes
 // on the same keys gathered into one view. That includes split rows, whose
 // splits start at multiples of kSplitKeys whatever the source.
+//
+// What the keys are stored as is the other thing a source decides: floats,
+// or bf16 bits (std::uint16_t) for a BF16 KVCache. The slice kernels load
+// either through load4() / load1(), which widen a bf16 exactly (it is the
+// top half of a float: one shift per four lanes, as the BF16 matmul does),
+// so everything after the load is the F32 arithmetic in the same order. A
+// BF16 cache therefore gives bit for bit what an F32 cache holding the
+// widened values gives, at half the bytes per key, split rows and row pairs
+// included.
 
 #ifndef MINILLM_SRC_ATTENTION_ATTENTION_KERNEL_H
 #define MINILLM_SRC_ATTENTION_ATTENTION_KERNEL_H
@@ -95,7 +104,12 @@
 #include <limits>
 #include <vector>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 #include "minillm/runtime.h"
+#include "minillm/tensor.h"
 
 namespace minillm::attention_detail {
 
@@ -163,6 +177,24 @@ inline f32x4 load4(const float* p) {
 
 inline void store4(float* p, f32x4 v) { std::memcpy(p, &v, sizeof(v)); }
 
+/// Four bf16 values as floats, exactly: each one's bits shifted into the top
+/// half of a 32-bit lane.
+inline f32x4 load4(const std::uint16_t* p) {
+#if defined(__aarch64__)
+  return std::bit_cast<f32x4>(vshll_n_u16(vld1_u16(p), 16));
+#else
+  using u16x4 = std::uint16_t __attribute__((vector_size(8)));
+  using u32x4 = std::uint32_t __attribute__((vector_size(16)));
+  u16x4 h;
+  std::memcpy(&h, p, sizeof(h));
+  return std::bit_cast<f32x4>(__builtin_convertvector(h, u32x4) << 16);
+#endif
+}
+
+/// One stored key or value element as a float: load4() for the scalar loops.
+inline float load1(const float* p) { return *p; }
+inline float load1(const std::uint16_t* p) { return bf16_to_f32(*p); }
+
 inline f32x4 splat4(float x) { return f32x4{x, x, x, x}; }
 
 inline float sum4(f32x4 v) { return (v[0] + v[2]) + (v[1] + v[3]); }
@@ -211,17 +243,20 @@ inline f32x4 exp4(f32x4 x) {
 // partial sums for the block are rows x of s and part, kKeyBlock entries
 // each. A slice kernel handles kVecs 4-float vectors of head_dim for the n
 // keys of one run, the run's first key being entry j0 of the block; q, k, v
-// and out point at the slice's first dimension.
+// and out point at the slice's first dimension. Keys and values are T:
+// floats, or bf16 bits (std::uint16_t) that load4() and load1() widen
+// exactly, so k_stride and v_stride count elements, not bytes.
 
 /// The scores of one run, one slice at a time. Each score's partial sum is
 /// a 4-lane vector, part[x][j0 + j], continued by every slice: the first
 /// slice starts it at 0, the last folds it into s[x][j0 + j] with sum4().
 /// The tile's query slices stay in registers, and each K vector is loaded
-/// once for all kRows * kHeads query vectors.
-template <std::int64_t kRows, std::int64_t kHeads, std::int64_t kVecs, bool kFirst, bool kLast>
-void add_slice_scores(const float* q, std::int64_t row_stride, std::int64_t head_dim,
-                      const float* k, std::int64_t k_stride, std::int64_t n, f32x4* part,
-                      float* s, std::int64_t j0) {
+/// (and widened) once for all kRows * kHeads query vectors.
+template <std::int64_t kRows, std::int64_t kHeads, std::int64_t kVecs, bool kFirst, bool kLast,
+          class T>
+void add_slice_scores(const float* q, std::int64_t row_stride, std::int64_t head_dim, const T* k,
+                      std::int64_t k_stride, std::int64_t n, f32x4* part, float* s,
+                      std::int64_t j0) {
   constexpr std::int64_t kQ = kRows * kHeads;
   f32x4 qv[kQ][kVecs];
   for (std::int64_t r = 0; r < kRows; ++r) {
@@ -233,7 +268,7 @@ void add_slice_scores(const float* q, std::int64_t row_stride, std::int64_t head
   }
 
   for (std::int64_t j = 0; j < n; ++j) {
-    const float* kj = k + j * k_stride;
+    const T* kj = k + j * k_stride;
     f32x4 acc[kQ];
     for (std::int64_t x = 0; x < kQ; ++x) {
       acc[x] = kFirst ? splat4(0.0f) : part[x * kKeyBlock + j0 + j];
@@ -254,10 +289,10 @@ void add_slice_scores(const float* q, std::int64_t row_stride, std::int64_t head
 
 /// out_x[0:4 * kVecs] += sum over j of p[x][j0 + j] * v_j[0:4 * kVecs] for
 /// each query vector x of the tile and each of the run's n values. The
-/// tile's output slices stay in registers, and each V vector is loaded once
-/// for all kRows * kHeads query vectors.
-template <std::int64_t kRows, std::int64_t kHeads, std::int64_t kVecs>
-void add_slice_weighted_sum(const float* p, std::int64_t j0, const float* v, std::int64_t v_stride,
+/// tile's output slices stay in registers, and each V vector is loaded (and
+/// widened) once for all kRows * kHeads query vectors.
+template <std::int64_t kRows, std::int64_t kHeads, std::int64_t kVecs, class T>
+void add_slice_weighted_sum(const float* p, std::int64_t j0, const T* v, std::int64_t v_stride,
                             std::int64_t n, float* out, std::int64_t row_stride,
                             std::int64_t head_dim) {
   constexpr std::int64_t kQ = kRows * kHeads;
@@ -271,7 +306,7 @@ void add_slice_weighted_sum(const float* p, std::int64_t j0, const float* v, std
   }
 
   for (std::int64_t j = 0; j < n; ++j) {
-    const float* vj = v + j * v_stride;
+    const T* vj = v + j * v_stride;
     f32x4 pj[kQ];
     for (std::int64_t x = 0; x < kQ; ++x) pj[x] = splat4(p[x * kKeyBlock + j0 + j]);
     for (std::int64_t i = 0; i < kVecs; ++i) {
@@ -304,11 +339,11 @@ void for_each_slice(std::int64_t n_vecs, F&& f) {
 }
 
 /// s[x][j0 + j] = q_x . k_j for each query vector x of the tile and each of
-/// the run's n keys, k_j being j * k_stride floats past k. Summed as the
+/// the run's n keys, k_j being j * k_stride elements past k. Summed as the
 /// file comment says: whole vectors through part, then the trailing
 /// head_dim % 4 products in order.
-template <std::int64_t kRows, std::int64_t kHeads>
-void run_scores(const float* q, std::int64_t row_stride, std::int64_t head_dim, const float* k,
+template <std::int64_t kRows, std::int64_t kHeads, class T>
+void run_scores(const float* q, std::int64_t row_stride, std::int64_t head_dim, const T* k,
                 std::int64_t k_stride, std::int64_t n, f32x4* part, float* s, std::int64_t j0) {
   constexpr std::int64_t kQ = kRows * kHeads;
   const std::int64_t n_vecs = head_dim / 4;
@@ -316,7 +351,7 @@ void run_scores(const float* q, std::int64_t row_stride, std::int64_t head_dim, 
     const bool first = i == 0;
     const bool last = i + kVecs == n_vecs;
     const float* qi = q + 4 * i;
-    const float* ki = k + 4 * i;
+    const T* ki = k + 4 * i;
     if (first && last) {
       add_slice_scores<kRows, kHeads, kVecs, true, true>(qi, row_stride, head_dim, ki, k_stride,
                                                          n, part, s, j0);
@@ -339,9 +374,9 @@ void run_scores(const float* q, std::int64_t row_stride, std::int64_t head_dim, 
       const float* qx = q + r * row_stride + h * head_dim;
       float* sx = s + (r * kHeads + h) * kKeyBlock + j0;
       for (std::int64_t j = 0; j < n; ++j) {
-        const float* kj = k + j * k_stride;
+        const T* kj = k + j * k_stride;
         float acc = n_vecs == 0 ? 0.0f : sx[j];
-        for (std::int64_t d = d0; d < head_dim; ++d) acc += qx[d] * kj[d];
+        for (std::int64_t d = d0; d < head_dim; ++d) acc += qx[d] * load1(kj + d);
         sx[j] = acc;
       }
     }
@@ -349,11 +384,11 @@ void run_scores(const float* q, std::int64_t row_stride, std::int64_t head_dim, 
 }
 
 /// out_x += sum over j of p[x][j0 + j] * v_j for each query vector x of the
-/// tile and each of the run's n values, v_j being j * v_stride floats past
+/// tile and each of the run's n values, v_j being j * v_stride elements past
 /// v. Each output element is one chain over the keys in order, whatever the
 /// slices.
-template <std::int64_t kRows, std::int64_t kHeads>
-void run_weighted_sum(const float* p, std::int64_t j0, const float* v, std::int64_t v_stride,
+template <std::int64_t kRows, std::int64_t kHeads, class T>
+void run_weighted_sum(const float* p, std::int64_t j0, const T* v, std::int64_t v_stride,
                       std::int64_t n, float* out, std::int64_t row_stride,
                       std::int64_t head_dim) {
   constexpr std::int64_t kQ = kRows * kHeads;
@@ -369,7 +404,7 @@ void run_weighted_sum(const float* p, std::int64_t j0, const float* v, std::int6
       float* ox = out + r * row_stride + h * head_dim;
       for (std::int64_t d = 4 * n_vecs; d < head_dim; ++d) {
         float acc = ox[d];
-        for (std::int64_t j = 0; j < n; ++j) acc += px[j] * v[j * v_stride + d];
+        for (std::int64_t j = 0; j < n; ++j) acc += px[j] * load1(v + j * v_stride + d);
         ox[d] = acc;
       }
     }
@@ -433,19 +468,21 @@ inline void softmax_block(float* s, std::int64_t n, float scale, bool first_bloc
 }
 
 /// The keys and values of one KV head as one strided view: key j at
-/// k + j * k_stride, its value at v + j * v_stride. What ops::attention
-/// reads.
+/// k + j * k_stride, its value at v + j * v_stride, stored as T: float, or
+/// std::uint16_t for bf16. What ops::attention reads.
+template <class T>
 struct ContiguousKeys {
-  const float* k;
+  const T* k;
   std::int64_t k_stride;
-  const float* v;
+  const T* v;
   std::int64_t v_stride;
 
   /// The key source protocol attend_keys() uses: calls
   /// f(offset, k, k_stride, v, v_stride, count) for runs of consecutive keys
   /// that together cover keys [begin, begin + n) in increasing order, the
-  /// run's first key being key begin + offset. A run's keys are k_stride
-  /// floats apart, and its values v_stride.
+  /// run's first key being key begin + offset. k and v point at floats or at
+  /// bf16 bits (std::uint16_t); a run's keys are k_stride elements apart, and
+  /// its values v_stride.
   template <class F>
   void for_each_run(std::int64_t begin, std::int64_t n, F&& f) const {
     f(std::int64_t{0}, k + begin * k_stride, k_stride, v + begin * v_stride, v_stride, n);
@@ -525,7 +562,7 @@ void attend_keys(const float* q, std::int64_t q_stride, const Keys& keys, std::i
 
     if (n_shared > 0) {
       keys.for_each_run(j0, n_shared,
-                        [&](std::int64_t jr, const float* k, std::int64_t k_stride, const float*,
+                        [&](std::int64_t jr, const auto* k, std::int64_t k_stride, const auto*,
                             std::int64_t, std::int64_t n) {
                           run_scores<kRows, kHeads>(q, q_stride, head_dim, k, k_stride, n, part,
                                                     s, jr);
@@ -533,7 +570,7 @@ void attend_keys(const float* q, std::int64_t q_stride, const Keys& keys, std::i
     }
     if (n_edge > 0) {
       keys.for_each_run(j0 + n_shared, n_edge,
-                        [&](std::int64_t jr, const float* k, std::int64_t k_stride, const float*,
+                        [&](std::int64_t jr, const auto* k, std::int64_t k_stride, const auto*,
                             std::int64_t, std::int64_t n) {
                           run_scores<1, kHeads>(q_last, q_stride, head_dim, k, k_stride, n,
                                                 part_last, s_last, n_shared + jr);
@@ -553,7 +590,7 @@ void attend_keys(const float* q, std::int64_t q_stride, const Keys& keys, std::i
     // Unnormalized; the caller divides by the sum once every key is in.
     if (n_shared > 0) {
       keys.for_each_run(j0, n_shared,
-                        [&](std::int64_t jr, const float*, std::int64_t, const float* v,
+                        [&](std::int64_t jr, const auto*, std::int64_t, const auto* v,
                             std::int64_t v_stride, std::int64_t n) {
                           run_weighted_sum<kRows, kHeads>(s, jr, v, v_stride, n, p.out,
                                                           p.out_stride, head_dim);
@@ -561,7 +598,7 @@ void attend_keys(const float* q, std::int64_t q_stride, const Keys& keys, std::i
     }
     if (n_edge > 0) {
       keys.for_each_run(j0 + n_shared, n_edge,
-                        [&](std::int64_t jr, const float*, std::int64_t, const float* v,
+                        [&](std::int64_t jr, const auto*, std::int64_t, const auto* v,
                             std::int64_t v_stride, std::int64_t n) {
                           run_weighted_sum<1, kHeads>(s_last, n_shared + jr, v, v_stride, n,
                                                       out_last, p.out_stride, head_dim);

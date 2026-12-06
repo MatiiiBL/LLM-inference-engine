@@ -61,6 +61,18 @@ class Model {
   /// Takes ownership of the weights. `max_seq_len` sizes the KV cache and is
   /// capped by cfg.max_position_embeddings.
   ///
+  /// `kv_dtype` is what the model's own KV cache stores keys and values as.
+  /// F32, the default, is exact. BF16 is opt-in and lossy: it halves the
+  /// cache, and every key (after RoPE) and value is rounded to bf16 when the
+  /// pass that computed it stores it, so that position's own attention reads
+  /// it rounded too. The logits differ from an F32 cache's by the rounding
+  /// (tests/model holds KL and top-1 agreement on SmolLM2 to a budget). They
+  /// also agree less closely across paths than with an F32 cache: prefill,
+  /// decode and forward_all() compute keys and values that differ in their
+  /// last bits, and rounding can turn that into one bf16 step, so logits for
+  /// the same position can differ by ~1e-2 (the distributions hardly at all).
+  /// Any other dtype throws std::invalid_argument.
+  ///
   /// Throws std::runtime_error if a required tensor is missing or has the
   /// wrong shape for `cfg` — all shape checking happens here, so the forward
   /// pass itself can assume consistency.
@@ -69,7 +81,8 @@ class Model {
   /// F32, BF16 or Q8_0, as convert_weights_bf16 and quantize_weights_q8_0
   /// leave them; every other tensor must be F32. A tensor of any other dtype
   /// is a std::runtime_error.
-  Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len);
+  Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len,
+        DType kv_dtype = DType::F32);
   ~Model();
 
   Model(Model&&) noexcept;
@@ -80,10 +93,11 @@ class Model {
   /// Loads config.json + the safetensors checkpoint from a model directory.
   /// `weight_dtype` F32 (the default) keeps the weights as loaded; BF16 runs
   /// convert_weights_bf16 on them first (and so throws for a checkpoint that
-  /// bf16 cannot hold exactly), Q8_0 quantize_weights_q8_0. Any other dtype
-  /// throws std::invalid_argument before anything is read.
+  /// bf16 cannot hold exactly), Q8_0 quantize_weights_q8_0. `kv_dtype` is
+  /// the constructor's. Any other dtype for either throws
+  /// std::invalid_argument before anything is read.
   static Model from_dir(const std::filesystem::path& model_dir, std::int64_t max_seq_len,
-                        DType weight_dtype = DType::F32);
+                        DType weight_dtype = DType::F32, DType kv_dtype = DType::F32);
 
   /// Runs `tokens` through the model, appending their keys and values to the
   /// KV cache at positions [start_pos, start_pos + tokens.size()).
@@ -137,7 +151,8 @@ class Model {
   /// never changed under it. The logits, and every hidden state the hook
   /// sees, are those forward() computes on the model's own cache for the
   /// same tokens at the same positions, up to the reassociation
-  /// paged_attention may do (tol::kAttention per layer).
+  /// paged_attention may do (tol::kAttention per layer), when that cache is
+  /// F32: a PagedKVCache stores F32 whatever the model's own kv_dtype.
   ///
   /// One model serves any number of paged sequences, one pass at a time. A
   /// paged sequence may grow to cfg.max_position_embeddings positions: only

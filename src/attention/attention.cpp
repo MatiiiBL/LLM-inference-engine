@@ -6,6 +6,11 @@
 // paged_attention.cpp shares: this file validates a call and hands the
 // kernel the K/V views, one strided run of keys per KV head.
 //
+// The K/V views are F32, or BF16 (a BF16 KVCache's). The kernel is the same
+// for both, instantiated on the element type: a bf16 is widened exactly as
+// it is loaded, and the arithmetic after the load does not change, so a
+// BF16 cache gives bit for bit the F32 result on its widened values.
+//
 // Causality is the loop bound, exactly as in the reference: query row t reads
 // keys [0, start_pos + t] and nothing past them.
 //
@@ -33,7 +38,8 @@ void require_f32_rank3(const char* name, const Tensor& t) {
 }
 
 /// The reference's checks, so a bad call throws std::invalid_argument
-/// whichever implementation it reaches.
+/// whichever implementation it reaches; and the cache views' dtype, which
+/// the reference requires to be F32 and ops:: also takes as BF16.
 void validate(const Tensor& q, const Tensor& k_cache, const Tensor& v_cache,
               std::int64_t start_pos, const Tensor& out) {
   require_f32_rank3("q", q);
@@ -41,8 +47,15 @@ void validate(const Tensor& q, const Tensor& k_cache, const Tensor& v_cache,
   require_f32_rank3("out", out);
   if (!out.is_contiguous()) fail("out must be contiguous, got " + out.to_string());
   // The cache views may be strided (a slice of the full cache).
-  require_f32_rank3("k_cache", k_cache);
-  require_f32_rank3("v_cache", v_cache);
+  if (k_cache.dtype() != DType::F32 && k_cache.dtype() != DType::BF16) {
+    fail("k_cache must be f32 or bf16, got " + k_cache.to_string());
+  }
+  if (v_cache.dtype() != k_cache.dtype()) {
+    fail("v_cache must be " + std::string(dtype_name(k_cache.dtype())) + " like k_cache, got " +
+         v_cache.to_string());
+  }
+  if (k_cache.ndim() != 3) fail("k_cache must have rank 3, got " + k_cache.to_string());
+  if (v_cache.ndim() != 3) fail("v_cache must have rank 3, got " + v_cache.to_string());
   if (q.shape() != out.shape()) {
     fail("q is " + q.shape().to_string() + " but out is " + out.shape().to_string());
   }
@@ -78,34 +91,53 @@ void validate(const Tensor& q, const Tensor& k_cache, const Tensor& v_cache,
 /// strides; the kernel indexes rows through stride(0) and stride(1).
 bool rows_are_packed(const Tensor& t) { return t.shape()[2] <= 1 || t.stride(2) == 1; }
 
-}  // namespace
-
-void attention(const Tensor& q, const Tensor& k_cache, const Tensor& v_cache,
-               std::int64_t start_pos, float scale, Tensor& out) {
-  validate(q, k_cache, v_cache, start_pos, out);
-  if (!rows_are_packed(k_cache) || !rows_are_packed(v_cache)) {
-    // Not reachable through the Tensor API today; read it correctly, slowly,
-    // rather than wrongly.
-    ref::attention(q, k_cache, v_cache, start_pos, scale, out);
-    return;
-  }
-
+/// The kernel over K/V views whose elements are T: float for F32, the bf16
+/// bits (std::uint16_t) for BF16. The views have been validated and their
+/// rows are packed.
+template <class T>
+void run_kernel(const Tensor& q, const Tensor& k_cache, const Tensor& v_cache,
+                std::int64_t start_pos, float scale, Tensor& out) {
   const std::int64_t n_tokens = q.shape()[0];
   const std::int64_t n_q_heads = q.shape()[1];
   const std::int64_t head_dim = q.shape()[2];
   const std::int64_t n_kv_heads = k_cache.shape()[1];
   const std::int64_t ks = k_cache.stride(0);
   const std::int64_t vs = v_cache.stride(0);
-  const float* pk = k_cache.f32();
-  const float* pv = v_cache.f32();
+  const T* pk = k_cache.data_as<T>();
+  const T* pv = v_cache.data_as<T>();
   const std::int64_t k_head = k_cache.stride(1);
   const std::int64_t v_head = v_cache.stride(1);
 
   attention_detail::run(q.f32(), out.f32(), n_tokens, n_q_heads, n_kv_heads, head_dim, start_pos,
                         scale, [&](std::int64_t g) {
-                          return attention_detail::ContiguousKeys{pk + g * k_head, ks,
-                                                                  pv + g * v_head, vs};
+                          return attention_detail::ContiguousKeys<T>{pk + g * k_head, ks,
+                                                                     pv + g * v_head, vs};
                         });
+}
+
+}  // namespace
+
+void attention(const Tensor& q, const Tensor& k_cache, const Tensor& v_cache,
+               std::int64_t start_pos, float scale, Tensor& out) {
+  validate(q, k_cache, v_cache, start_pos, out);
+  const bool bf16 = k_cache.dtype() == DType::BF16;
+  if (!rows_are_packed(k_cache) || !rows_are_packed(v_cache)) {
+    // Not reachable through the Tensor API today; read it correctly, slowly,
+    // rather than wrongly. ref:: takes F32 only, and a packed copy of a BF16
+    // view is what the kernel reads anyway.
+    if (bf16) {
+      attention(q, k_cache.copy_contiguous(), v_cache.copy_contiguous(), start_pos, scale, out);
+    } else {
+      ref::attention(q, k_cache, v_cache, start_pos, scale, out);
+    }
+    return;
+  }
+
+  if (bf16) {
+    run_kernel<std::uint16_t>(q, k_cache, v_cache, start_pos, scale, out);
+  } else {
+    run_kernel<float>(q, k_cache, v_cache, start_pos, scale, out);
+  }
 }
 
 }  // namespace minillm::ops

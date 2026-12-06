@@ -9,6 +9,9 @@
 //     attention, o_proj), so a drifting block can be bisected;
 //   * through a KVCache, the way the model drives it: a prefill, then decode
 //     steps and a continuation, each attending over cache.k(layer, len).
+//   * on BF16 K/V (a BF16 KVCache's views): bit for bit what it computes on
+//     their widened F32 copies, across the same layouts, at every thread
+//     count, and through a BF16 KVCache.
 
 #include <doctest/doctest.h>
 
@@ -756,6 +759,218 @@ TEST_CASE("KVCache round trip: prefill, decode and continuation match raw tensor
   run_pass(3, "prefill after reset");
   run_pass(1, "decode after reset");
   CHECK(cache.seq_len() == 4);
+}
+
+// --- BF16 K/V: a BF16 KVCache's views --------------------------------------
+
+namespace {
+
+/// `t` rounded to bf16 (nearest even), as an owning contiguous BF16 tensor of
+/// the same shape: what a BF16 KVCache stores for it.
+Tensor to_bf16(const Tensor& t) {
+  const Tensor src = t.copy_contiguous();
+  Tensor out = Tensor::empty(src.shape(), DType::BF16);
+  auto* dst = out.data_as<std::uint16_t>();
+  for (std::int64_t i = 0; i < src.numel(); ++i) dst[i] = f32_to_bf16(src.f32()[i]);
+  return out;
+}
+
+/// A BF16 tensor's exact F32 values, contiguous: convert_to_f32 (loader.h),
+/// which this test does not link.
+Tensor widened(const Tensor& t) {
+  const Tensor src = t.copy_contiguous();
+  Tensor out = Tensor::empty(src.shape());
+  const auto* bits = src.data_as<std::uint16_t>();
+  for (std::int64_t i = 0; i < src.numel(); ++i) out.f32()[i] = bf16_to_f32(bits[i]);
+  return out;
+}
+
+/// Fails, at the first differing element, unless `actual` and `expected` are
+/// the same floats bit for bit.
+void check_bitwise(const Tensor& actual, const Tensor& expected, const std::string& label) {
+  REQUIRE(actual.shape() == expected.shape());
+  for (std::int64_t i = 0; i < actual.numel(); ++i) {
+    if (std::memcmp(actual.f32() + i, expected.f32() + i, sizeof(float)) != 0) {
+      FAIL_CHECK(label << ": element " << i << " is " << actual.f32()[i] << ", expected "
+                       << expected.f32()[i] << " bit for bit");
+      return;
+    }
+  }
+}
+
+/// ops::attention over BF16 K/V against ops::attention over their widened
+/// F32 copies (bit for bit, ops.h) and against ref::attention on those
+/// (tol::kAttention).
+void check_bf16_kv(const Tensor& q, const Tensor& k, const Tensor& v, std::int64_t start_pos,
+                   float scale, const std::string& label) {
+  REQUIRE(k.dtype() == DType::BF16);
+  const Tensor k32 = widened(k);
+  const Tensor v32 = widened(v);
+  Tensor actual = nan_filled(q.shape());
+  Tensor f32 = nan_filled(q.shape());
+  Tensor expected = Tensor::zeros(q.shape());
+  ops::attention(q, k, v, start_pos, scale, actual);
+  ops::attention(q, k32, v32, start_pos, scale, f32);
+  ref::attention(q, k32, v32, start_pos, scale, expected);
+  check_bitwise(actual, f32, "bf16 kv " + label + " vs the f32 kernel on its widened values");
+  assert_allclose(actual, expected, tol::kAttention, "bf16 kv " + label + " vs ref");
+}
+
+}  // namespace
+
+TEST_CASE("ops::attention on BF16 K/V is the F32 kernel on their widened values, bit for bit") {
+  // The same layouts as the F32 comparison above: GQA groups 1 to 12, every
+  // head_dim class (below one slice, a scalar tail, whole slices), and
+  // contexts across several key blocks.
+  struct Case {
+    const char* name;
+    std::int64_t n_tokens;
+    std::int64_t n_q_heads;
+    std::int64_t n_kv_heads;
+    std::int64_t head_dim;
+    std::int64_t start_pos;
+    std::int64_t n_kv;
+  };
+  const Case cases[] = {
+      {"single key", 1, 9, 3, 64, 0, 1},
+      {"prefill 37", 37, 9, 3, 64, 0, 37},
+      {"decode at 1000", 1, 9, 3, 64, 1000, 1001},
+      {"continuation at 300, cache longer than needed", 5, 9, 3, 64, 300, 320},
+      {"multi-head, group 1", 6, 4, 4, 64, 3, 9},
+      {"multi-query, one KV head", 4, 8, 1, 64, 130, 134},
+      {"group 9", 3, 18, 2, 32, 140, 143},
+      {"group 12", 2, 12, 1, 16, 7, 9},
+      {"head_dim 1", 3, 2, 1, 1, 2, 5},
+      {"head_dim 5", 4, 6, 2, 5, 0, 4},
+      {"head_dim 17", 3, 9, 3, 17, 129, 140},
+      {"head_dim 80", 3, 6, 2, 80, 140, 150},
+      {"head_dim 128", 2, 8, 2, 128, 255, 257},
+      // Split rows in pairs: the pair (1024, 1025) has its second row's
+      // edge key in a split of its own.
+      {"4 rows from 1024 keys, split and paired", 4, 9, 3, 64, 1023, 1027},
+  };
+  std::uint64_t seed = 470;
+  for (const Case& c : cases) {
+    const Tensor q = random_tensor({c.n_tokens, c.n_q_heads, c.head_dim}, seed++);
+    const Tensor k = to_bf16(random_tensor({c.n_kv, c.n_kv_heads, c.head_dim}, seed++));
+    const Tensor v = to_bf16(random_tensor({c.n_kv, c.n_kv_heads, c.head_dim}, seed++));
+    check_bf16_kv(q, k, v, c.start_pos, 1.0f / std::sqrt(static_cast<float>(c.head_dim)), c.name);
+  }
+
+  // Strided views: some KV heads of a wider BF16 buffer, as for F32.
+  const Tensor wide_k = to_bf16(random_tensor({140, 6, 64}, 490));
+  const Tensor wide_v = to_bf16(random_tensor({140, 6, 64}, 491));
+  const Tensor k = wide_k.slice(1, 2, 3);
+  REQUIRE_FALSE(k.is_contiguous());
+  check_bf16_kv(random_tensor({3, 9, 64}, 492), k, wide_v.slice(1, 2, 3), 130, 0.125f,
+                "kv heads [2, 5) of 6");
+}
+
+TEST_CASE("ops::attention on BF16 K/V is bitwise identical at every thread count") {
+  // A prefill, a decode, and split rows: a decode at 2048 keys, whose splits
+  // are spread over the threads from 4 on, and a 4-row pass of split pairs.
+  struct Case {
+    std::int64_t start_pos;
+    std::int64_t n_tokens;
+  };
+  for (const auto [start_pos, n_tokens] :
+       {Case{0, 128}, Case{191, 1}, Case{2047, 1}, Case{1023, 4}}) {
+    const std::int64_t n_kv = start_pos + n_tokens;
+    const Tensor q = random_tensor({n_tokens, 9, 64}, 493);
+    const Tensor k = to_bf16(random_tensor({n_kv, 3, 64}, 494));
+    const Tensor v = to_bf16(random_tensor({n_kv, 3, 64}, 495));
+    const std::string label = "bf16 kv, " + std::to_string(n_tokens) + " tokens at " +
+                              std::to_string(start_pos);
+    const Tensor single = check_thread_invariant(label, [&] {
+      Tensor out = nan_filled(q.shape());
+      ops::attention(q, k, v, start_pos, 0.125f, out);
+      return out;
+    });
+    Tensor f32 = nan_filled(q.shape());
+    ops::attention(q, widened(k), widened(v), start_pos, 0.125f, f32);
+    check_bitwise(single, f32, label + " vs the f32 kernel");
+  }
+}
+
+TEST_CASE("ops::attention takes K/V as f32 or bf16, the same for both") {
+  const Tensor q = Tensor::zeros({2, 4, 8});
+  Tensor out = Tensor::zeros({2, 4, 8});
+  const Tensor f32 = Tensor::zeros({4, 2, 8});
+  const Tensor bf16 = Tensor::zeros({4, 2, 8}, DType::BF16);
+  CHECK_NOTHROW(ops::attention(q, bf16, bf16, 0, 1.0f, out));
+  CHECK_THROWS_AS(ops::attention(q, f32, bf16, 0, 1.0f, out), std::invalid_argument);
+  CHECK_THROWS_AS(ops::attention(q, bf16, f32, 0, 1.0f, out), std::invalid_argument);
+  const Tensor f16 = Tensor::zeros({4, 2, 8}, DType::F16);
+  CHECK_THROWS_AS(ops::attention(q, f16, f16, 0, 1.0f, out), std::invalid_argument);
+  const Tensor q8_0 = Tensor::zeros({4, 1, 32}, DType::Q8_0);
+  const Tensor q32 = Tensor::zeros({2, 4, 32});
+  Tensor out32 = Tensor::zeros({2, 4, 32});
+  CHECK_THROWS_AS(ops::attention(q32, q8_0, q8_0, 0, 1.0f, out32), std::invalid_argument);
+  // The rest of the checks apply to BF16 views as they do to F32 ones.
+  CHECK_THROWS_AS(ops::attention(q, bf16, bf16, 3, 1.0f, out), std::invalid_argument);
+  const Tensor bf16_rank2 = Tensor::zeros({4, 16}, DType::BF16);
+  CHECK_THROWS_AS(ops::attention(q, bf16_rank2, bf16_rank2, 0, 1.0f, out),
+                  std::invalid_argument);
+  // q and out stay F32 whatever the cache stores.
+  const Tensor q_bf16 = Tensor::zeros({2, 4, 8}, DType::BF16);
+  CHECK_THROWS_AS(ops::attention(q_bf16, bf16, bf16, 0, 1.0f, out), std::invalid_argument);
+}
+
+TEST_CASE("ops::attention through a BF16 KVCache reads what store() rounded, exactly") {
+  // A prefill, decode steps and a continuation, as for the F32 cache above:
+  // each pass against the F32 kernel over the history rounded to bf16 and
+  // widened back, which is what the cache must hold.
+  const std::int64_t n_layers = 2;
+  const std::int64_t max_seq = 48;
+  const std::int64_t n_kv_heads = 3;
+  const std::int64_t head_dim = 64;
+  const std::int64_t slot = n_kv_heads * head_dim;
+  KVCache cache(n_layers, max_seq, n_kv_heads, head_dim, DType::BF16);
+  REQUIRE(cache.dtype() == DType::BF16);
+  std::vector<Tensor> k_hist;
+  std::vector<Tensor> v_hist;
+  for (std::int64_t l = 0; l < n_layers; ++l) {
+    k_hist.push_back(Tensor::zeros({max_seq, n_kv_heads, head_dim}));
+    v_hist.push_back(Tensor::zeros({max_seq, n_kv_heads, head_dim}));
+  }
+
+  std::uint64_t seed = 496;
+  auto run_pass = [&](std::int64_t n_tokens, const std::string& label) {
+    const std::int64_t start_pos = cache.seq_len();
+    const std::int64_t len = start_pos + n_tokens;
+    for (std::int64_t l = 0; l < n_layers; ++l) {
+      const Tensor k_new = random_tensor({n_tokens, n_kv_heads, head_dim}, seed++);
+      const Tensor v_new = random_tensor({n_tokens, n_kv_heads, head_dim}, seed++);
+      const Tensor k_round = widened(to_bf16(k_new));
+      const Tensor v_round = widened(to_bf16(v_new));
+      for (std::int64_t t = 0; t < n_tokens; ++t) {
+        cache.store(l, start_pos + t, k_new.f32() + t * slot, v_new.f32() + t * slot);
+        std::memcpy(k_hist[l].f32() + (start_pos + t) * slot, k_round.f32() + t * slot,
+                    sizeof(float) * slot);
+        std::memcpy(v_hist[l].f32() + (start_pos + t) * slot, v_round.f32() + t * slot,
+                    sizeof(float) * slot);
+      }
+    }
+    cache.set_seq_len(len);
+
+    for (std::int64_t l = 0; l < n_layers; ++l) {
+      const Tensor q = random_tensor({n_tokens, 9, head_dim}, seed++);
+      const Tensor k = cache.k(l, len);
+      REQUIRE(k.dtype() == DType::BF16);
+      Tensor actual = nan_filled(q.shape());
+      Tensor expected = nan_filled(q.shape());
+      ops::attention(q, k, cache.v(l, len), start_pos, 0.125f, actual);
+      ops::attention(q, k_hist[l].slice(0, 0, len), v_hist[l].slice(0, 0, len), start_pos,
+                     0.125f, expected);
+      check_bitwise(actual, expected,
+                    label + " layer " + std::to_string(l) + " at " + std::to_string(start_pos));
+    }
+  };
+
+  run_pass(7, "prefill");
+  for (int i = 0; i < 5; ++i) run_pass(1, "decode");
+  run_pass(4, "continuation");
+  CHECK(cache.seq_len() == 16);
 }
 
 TEST_CASE("ops::attention matches torch") {

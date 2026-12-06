@@ -19,11 +19,14 @@
 // carves its buffers from it (src/model/scratch.h), so it never touches the
 // heap.
 //
-// Keys and values are projected straight into the cache: positions
+// Keys and values are projected straight into an F32 cache: positions
 // [start_pos, start_pos + n) of one layer are a contiguous [n, kv_dim] block,
 // so the k_proj/v_proj matmuls write there and RoPE rotates the keys in place.
-// The cache therefore always holds post-RoPE keys, and store() is never
-// needed.
+// The cache therefore always holds post-RoPE keys. A BF16 cache (kv_dtype,
+// opt-in) holds no floats to project into: the projections write the arena's
+// staging rows, RoPE rotates the keys there, and store() rounds the rows into
+// the cache just before attention reads them, so the pass's own positions are
+// read rounded too, as later passes will read them.
 //
 // Single-threaded on purpose: any parallelism lives inside the ops.
 
@@ -69,6 +72,14 @@ std::int64_t checked_max_seq_len(const ModelConfig& cfg, std::int64_t max_seq_le
     bad_argument("max_seq_len must be positive, got " + std::to_string(max_seq_len));
   }
   return max_seq_len < cfg.max_position_embeddings ? max_seq_len : cfg.max_position_embeddings;
+}
+
+/// What the model's own KV cache may store: F32, or BF16 (opt-in, lossy).
+void check_kv_dtype(DType kv_dtype, const char* fn) {
+  if (kv_dtype != DType::F32 && kv_dtype != DType::BF16) {
+    bad_argument(std::string(fn) + "kv_dtype must be f32 or bf16, got " +
+                 dtype_name(kv_dtype));
+  }
 }
 
 /// What a tensor may be stored as: norms are always F32, while the
@@ -133,9 +144,10 @@ class TensorBinder {
 
 }  // namespace
 
-Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len) {
+Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, DType kv_dtype) {
   check_config(cfg);
   const std::int64_t seq_len = checked_max_seq_len(cfg, max_seq_len);
+  check_kv_dtype(kv_dtype, "");
 
   // Every tensor is checked before the cache and the arena are allocated, so
   // a bad checkpoint fails before claiming any more memory.
@@ -199,7 +211,7 @@ Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len) {
   // as rotary_emb.inv_freq — this engine computes RoPE from rope_theta.
   bind.reject_unused();
 
-  impl_ = std::make_unique<Impl>(std::move(cfg), seq_len);
+  impl_ = std::make_unique<Impl>(std::move(cfg), seq_len, kv_dtype);
   impl_->embed_tokens = std::move(embed_tokens);
   impl_->layers = std::move(layers);
   impl_->final_norm = std::move(final_norm);
@@ -270,11 +282,12 @@ void quantize_weights_q8_0(Weights& weights, const ModelConfig& cfg) {
 }
 
 Model Model::from_dir(const std::filesystem::path& model_dir, std::int64_t max_seq_len,
-                      DType weight_dtype) {
+                      DType weight_dtype, DType kv_dtype) {
   if (weight_dtype != DType::F32 && weight_dtype != DType::BF16 && weight_dtype != DType::Q8_0) {
     bad_argument("from_dir: weight_dtype must be f32, bf16 or q8_0, got " +
                  std::string(dtype_name(weight_dtype)));
   }
+  check_kv_dtype(kv_dtype, "from_dir: ");
   ModelConfig cfg = ModelConfig::from_json_file(model_dir / "config.json");
   check_config(cfg);
   // A bad argument should not wait on reading the weights.
@@ -282,7 +295,7 @@ Model Model::from_dir(const std::filesystem::path& model_dir, std::int64_t max_s
   Weights weights = load_checkpoint(model_dir);
   if (weight_dtype == DType::BF16) convert_weights_bf16(weights, cfg);
   if (weight_dtype == DType::Q8_0) quantize_weights_q8_0(weights, cfg);
-  return Model(std::move(cfg), std::move(weights), max_seq_len);
+  return Model(std::move(cfg), std::move(weights), max_seq_len, kv_dtype);
 }
 
 // ---------------------------------------------------------------------------
@@ -359,20 +372,40 @@ std::span<const float> Model::Impl::run(std::span<const std::int32_t> tokens,
 namespace {
 
 /// The model's own KVCache. Positions [start_pos, start_pos + n) of one layer
-/// are a contiguous [n, kv_dim] block of it, so the k_proj/v_proj matmuls
-/// write there and RoPE rotates the keys in place: nothing is staged.
+/// are a contiguous [n, kv_dim] block of it. An F32 cache takes the
+/// k_proj/v_proj outputs there directly, and RoPE rotates the keys in place:
+/// nothing is staged. A BF16 cache has no floats to write into, so the
+/// projections and RoPE work in the staging rows, and attend() rounds them
+/// into the cache with store() before reading the layer back.
 class OwnCache final : public model_detail::KvBackend {
  public:
   OwnCache(KVCache& cache, std::int64_t start_pos, std::int64_t n, std::int64_t kv_dim)
-      : cache_(cache), start_pos_(start_pos), n_(n), kv_dim_(kv_dim) {}
+      : cache_(cache),
+        start_pos_(start_pos),
+        n_(n),
+        kv_dim_(kv_dim),
+        staged_(cache.dtype() != DType::F32) {}
 
-  std::pair<Tensor, Tensor> new_rows(std::int64_t layer, const Tensor&, const Tensor&) override {
+  std::pair<Tensor, Tensor> new_rows(std::int64_t layer, const Tensor& stage_k,
+                                     const Tensor& stage_v) override {
+    if (staged_) {
+      k_rows_ = stage_k;
+      v_rows_ = stage_v;
+      return {stage_k, stage_v};
+    }
     const Shape rows{n_, kv_dim_};
     return {Tensor::wrap(cache_.k_slot(layer, start_pos_), rows),
             Tensor::wrap(cache_.v_slot(layer, start_pos_), rows)};
   }
 
   void attend(std::int64_t layer, const Tensor& q, float scale, Tensor& out) override {
+    if (staged_) {
+      const float* k = k_rows_.f32();
+      const float* v = v_rows_.f32();
+      for (std::int64_t t = 0; t < n_; ++t) {
+        cache_.store(layer, start_pos_ + t, k + t * kv_dim_, v + t * kv_dim_);
+      }
+    }
     const std::int64_t len = start_pos_ + n_;
     ops::attention(q, cache_.k(layer, len), cache_.v(layer, len), start_pos_, scale, out);
   }
@@ -382,6 +415,9 @@ class OwnCache final : public model_detail::KvBackend {
   std::int64_t start_pos_;
   std::int64_t n_;
   std::int64_t kv_dim_;
+  bool staged_;     ///< the cache is not F32: new rows go through the staging rows
+  Tensor k_rows_;   ///< this layer's staged keys, when staged_
+  Tensor v_rows_;
 };
 
 }  // namespace

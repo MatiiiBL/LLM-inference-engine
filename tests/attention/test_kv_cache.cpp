@@ -4,9 +4,13 @@
 // layout ([layer][position][kv_head][head_dim], separate K and V) and the
 // "store does not advance seq_len" contract — both things an optimization
 // pass is likely to want to change, and both things the model relies on.
+// The opt-in BF16 storage keeps the layout and rounds in store().
 
 #include <doctest/doctest.h>
 
+#include <cmath>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -153,4 +157,84 @@ TEST_CASE("a default-constructed KVCache is empty") {
   CHECK(cache.max_seq_len() == 0);
   CHECK(cache.seq_len() == 0);
   CHECK(cache.bytes() == 0);
+}
+
+// --- BF16 storage (opt-in) ---------------------------------------------------
+
+TEST_CASE("KVCache is F32 unless asked for BF16, which halves it") {
+  CHECK(KVCache().dtype() == DType::F32);
+  CHECK(KVCache(4, 32, 3, 64).dtype() == DType::F32);
+
+  const KVCache bf16(4, 32, 3, 64, DType::BF16);
+  CHECK(bf16.dtype() == DType::BF16);
+  CHECK(bf16.bytes() == 2u * 4 * 32 * 3 * 64 * sizeof(std::uint16_t));
+  CHECK(bf16.k(1, 5).dtype() == DType::BF16);
+  CHECK(bf16.v(1, 5).shape() == Shape{5, 3, 64});
+  CHECK(bf16.k(1, 5).is_contiguous());
+
+  ModelConfig cfg;
+  cfg.num_hidden_layers = 30;
+  cfg.num_key_value_heads = 3;
+  cfg.head_dim = 64;
+  cfg.max_position_embeddings = 8192;
+  CHECK(KVCache::for_model(cfg, 128).dtype() == DType::F32);
+  const KVCache from_cfg = KVCache::for_model(cfg, 128, DType::BF16);
+  CHECK(from_cfg.dtype() == DType::BF16);
+  CHECK(from_cfg.bytes() * 2 == KVCache::for_model(cfg, 128).bytes());
+
+  // Only F32 and BF16.
+  for (const DType other : {DType::F16, DType::Q8_0}) {
+    CAPTURE(dtype_name(other));
+    CHECK_THROWS_AS(KVCache(4, 32, 3, 64, other), std::invalid_argument);
+    CHECK_THROWS_AS(KVCache::for_model(cfg, 128, other), std::invalid_argument);
+  }
+}
+
+TEST_CASE("a BF16 KVCache's store() rounds to the nearest bf16, ties to even") {
+  // 1 + 2^-8 is halfway between bf16 neighbours 1 and 1 + 2^-7: even is 1.
+  // 1 + 3 * 2^-8 is halfway between 1 + 2^-7 and 1 + 2^-6: even is the latter.
+  // Values bf16 holds, infinity and NaN pass through.
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  const std::vector<float> k = {1.0f + 0x1p-8f, 1.0f + 3 * 0x1p-8f, -2.5f, 0.0f, inf, nan};
+  const std::vector<float> v = {1.0f + 0x1p-9f, -(1.0f + 0x1.8p-8f), 1e-3f, -0.0f, -inf, 3.0f};
+  KVCache cache(2, 4, 2, 3, DType::BF16);
+  cache.store(1, 2, k.data(), v.data());
+  cache.set_seq_len(3);
+
+  const Tensor kt = cache.k(1, 3);
+  const Tensor vt = cache.v(1, 3);
+  const auto* kb = kt.data_as<std::uint16_t>() + kt.offset(2, 0, 0);
+  const auto* vb = vt.data_as<std::uint16_t>() + vt.offset(2, 0, 0);
+  for (std::size_t i = 0; i < k.size(); ++i) {
+    CAPTURE(i);
+    CHECK(kb[i] == f32_to_bf16(k[i]));
+    CHECK(vb[i] == f32_to_bf16(v[i]));
+  }
+  CHECK(bf16_to_f32(kb[0]) == 1.0f);
+  CHECK(bf16_to_f32(kb[1]) == 1.0f + 0x1p-6f);
+  CHECK(bf16_to_f32(kb[2]) == -2.5f);
+  CHECK(bf16_to_f32(kb[4]) == inf);
+  CHECK(std::isnan(bf16_to_f32(kb[5])));
+  CHECK(bf16_to_f32(vb[0]) == 1.0f);
+  CHECK(bf16_to_f32(vb[1]) == -(1.0f + 0x1p-7f));
+  CHECK(std::signbit(bf16_to_f32(vb[3])));
+
+  // Positions 0 and 1 and the other layer are still zero.
+  for (std::int64_t i = 0; i < 2 * 2 * 3; ++i) CHECK(kt.data_as<std::uint16_t>()[i] == 0);
+  const Tensor other = cache.k(0, 3);
+  for (std::int64_t i = 0; i < other.numel(); ++i) CHECK(other.data_as<std::uint16_t>()[i] == 0);
+}
+
+TEST_CASE("a BF16 KVCache has no float slots, and bounds-checks store()") {
+  KVCache cache(2, 4, 1, 2, DType::BF16);
+  CHECK_THROWS_AS(cache.k_slot(0, 0), std::logic_error);
+  CHECK_THROWS_AS(cache.v_slot(0, 0), std::logic_error);
+
+  const std::vector<float> data{1.0f, 2.0f};
+  CHECK_THROWS_AS(cache.store(2, 0, data.data(), data.data()), std::out_of_range);
+  CHECK_THROWS_AS(cache.store(0, 4, data.data(), data.data()), std::out_of_range);
+  CHECK_THROWS_AS(cache.store(0, 0, data.data(), nullptr), std::invalid_argument);
+  cache.store(0, 3, data.data(), data.data());
+  CHECK(cache.seq_len() == 0);  // as for F32: the caller sets the length
 }

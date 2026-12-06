@@ -66,9 +66,9 @@ class KvBackend {
 }  // namespace model_detail
 
 struct Model::Impl {
-  Impl(ModelConfig cfg, std::int64_t max_seq_len)
+  Impl(ModelConfig cfg, std::int64_t max_seq_len, DType kv_dtype)
       : config(std::move(cfg)),
-        cache(KVCache::for_model(config, max_seq_len)),
+        cache(KVCache::for_model(config, max_seq_len, kv_dtype)),
         arena(model_detail::scratch_bytes(
             config, max_seq_len, std::min(Model::kMaxForwardAllTokens, max_seq_len))),
         attention_scale(config.attention_scale()) {}

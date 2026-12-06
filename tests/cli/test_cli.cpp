@@ -17,7 +17,9 @@
 //      oracle/data/model_q8_0/. A tiny fabricated checkpoint stored in f32
 //      shows that auto falls back to f32 where bf16 cannot hold a weight.
 //      Two speculative runs (not under TSan), --draft ngram and --draft
-//      q8_0, are held to the same oracle as plain decoding.
+//      q8_0, are held to the same oracle as plain decoding. One run with
+//      --kv-cache bf16 (not under TSan) is checked for the cache it reports;
+//      its quality is tests/model's (tol::kBf16Kv), not an oracle's.
 //
 // This target links the tokenizer and the sampler but not the model (see
 // tests/CMakeLists.txt), so the forward pass is only ever reached through the
@@ -613,6 +615,7 @@ struct EndToEnd {
   RunResult q8_0;                   ///< kQ8_0Prompt with --weights q8_0, --threads 1
   RunResult draft_ngram;            ///< stop_at_eos's run with --draft ngram --ngram 2; not TSan
   RunResult draft_q8_0;             ///< oracle[0]'s run with --draft q8_0; not under TSan
+  RunResult kv_bf16;                ///< oracle[2]'s run with --kv-cache bf16; not under TSan
 };
 
 /// The prompt of the --weights q8_0 run. Prompt 2 is the one whose Q8_0
@@ -729,6 +732,10 @@ const EndToEnd& end_to_end() {
       std::vector<std::string> draft = greedy_args(kOraclePrompts[0], n_tokens[0], true, 1);
       draft.insert(draft.end(), {"--draft", "q8_0", "--num-draft", "8"});
       add(r.draft_q8_0, std::move(draft));
+      // The attention kernels' bf16 loads are tests/attention's, under TSan too.
+      std::vector<std::string> kv = greedy_args(kOraclePrompts[2], n_tokens[2], true, 1);
+      kv.insert(kv.end(), {"--kv-cache", "bf16"});
+      add(r.kv_bf16, std::move(kv));
     }
     std::vector<RunResult> results = run_all(batch, kRunsAtOnce);
     for (std::size_t i = 0; i < results.size(); ++i) *into[i] = std::move(results[i]);
@@ -738,7 +745,7 @@ const EndToEnd& end_to_end() {
     // first stub it reaches and says so.
     for (const RunResult* run : {&r.oracle[0], &r.oracle[1], &r.oracle[2], &r.stop_at_eos,
                                  &r.f32, &r.multibyte, &r.threaded, &r.q8_0, &r.draft_ngram,
-                                 &r.draft_q8_0}) {
+                                 &r.draft_q8_0, &r.kv_bf16}) {
       if (run->exit_code != 0 && contains(run->err, "not implemented")) {
         r.skip_reason =
             "the engine is incomplete — " + line_containing(run->err, "not implemented");
@@ -842,7 +849,7 @@ struct FlagSpec {
   std::string_view name;
   bool takes_value;
 };
-constexpr std::array<FlagSpec, 16> kFlags = {{
+constexpr std::array<FlagSpec, 17> kFlags = {{
     {"--model", true},
     {"--prompt", true},
     {"--max-tokens", true},
@@ -853,6 +860,7 @@ constexpr std::array<FlagSpec, 16> kFlags = {{
     {"--seed", true},
     {"--threads", true},
     {"--weights", true},
+    {"--kv-cache", true},
     {"--draft", true},
     {"--num-draft", true},
     {"--ngram", true},
@@ -879,6 +887,7 @@ TEST_CASE("parse_args: defaults are the documented ones") {
   CHECK(o.sampling.seed == 42u);
   CHECK(o.threads == 0);
   CHECK_FALSE(o.weights.has_value());  // --weights auto
+  CHECK(o.kv_cache == DType::F32);
   CHECK(o.draft == cli::Draft::kNone);
   CHECK(o.num_draft == 4);
   CHECK(o.ngram == 3);
@@ -899,6 +908,7 @@ TEST_CASE("parse_args: every flag round-trips, as two arguments or as --flag=val
     CHECK(o.sampling.seed == 18446744073709551615ull);
     CHECK(o.threads == 4);
     CHECK(o.weights == DType::Q8_0);
+    CHECK(o.kv_cache == DType::BF16);
     CHECK(o.draft == cli::Draft::kNgram);
     CHECK(o.num_draft == 8);
     CHECK(o.ngram == 2);
@@ -909,12 +919,13 @@ TEST_CASE("parse_args: every flag round-trips, as two arguments or as --flag=val
   check_all(parse({"--model", "/m", "--prompt", "東京 = Tokyo", "--max-tokens", "7",
                    "--temperature", "0.7", "--top-k", "40", "--top-p", "0.9",
                    "--repetition-penalty", "1.3", "--seed", "18446744073709551615", "--threads",
-                   "4", "--weights", "q8_0", "--draft", "ngram", "--num-draft", "8", "--ngram",
-                   "2", "--ignore-eos", "--print-ids"}));
+                   "4", "--weights", "q8_0", "--kv-cache", "bf16", "--draft", "ngram",
+                   "--num-draft", "8", "--ngram", "2", "--ignore-eos", "--print-ids"}));
   check_all(parse({"--print-ids", "--ignore-eos", "--ngram=2", "--num-draft=8", "--draft=ngram",
-                   "--weights=q8_0", "--threads=4", "--seed=18446744073709551615",
-                   "--repetition-penalty=1.3", "--top-p=0.9", "--top-k=40", "--temperature=0.7",
-                   "--max-tokens=7", "--prompt=東京 = Tokyo", "--model=/m"}));
+                   "--kv-cache=bf16", "--weights=q8_0", "--threads=4",
+                   "--seed=18446744073709551615", "--repetition-penalty=1.3", "--top-p=0.9",
+                   "--top-k=40", "--temperature=0.7", "--max-tokens=7", "--prompt=東京 = Tokyo",
+                   "--model=/m"}));
 }
 
 TEST_CASE("parse_args: boundary values are accepted") {
@@ -962,6 +973,16 @@ TEST_CASE("parse_args: --weights takes auto, f32, bf16 or q8_0") {
   CHECK(weights("f32") == DType::F32);
   CHECK(weights("bf16") == DType::BF16);
   CHECK(weights("q8_0") == DType::Q8_0);
+}
+
+TEST_CASE("parse_args: --kv-cache takes f32 or bf16") {
+  const auto kv_cache = [](std::string_view value) {
+    return parse({"--model", "m", "--prompt", "p", "--kv-cache", value}).kv_cache;
+  };
+  CHECK(kv_cache("f32") == DType::F32);
+  CHECK(kv_cache("bf16") == DType::BF16);
+  CHECK(parse({"--model", "m", "--prompt", "p", "--kv-cache", "bf16", "--kv-cache", "f32"})
+            .kv_cache == DType::F32);
 }
 
 TEST_CASE("parse_args: --draft takes none, q8_0 or ngram; --num-draft and --ngram need one") {
@@ -1065,6 +1086,11 @@ TEST_CASE("parse_args: malformed or out-of-range values name the flag and the va
       {"--weights", "Auto", "auto, f32, bf16 or q8_0"},
       {"--weights", "f16", "auto, f32, bf16 or q8_0"},
       {"--weights", "", "auto, f32, bf16 or q8_0"},
+      {"--kv-cache", "q8_0", "f32 or bf16"},
+      {"--kv-cache", "BF16", "f32 or bf16"},
+      {"--kv-cache", "f16", "f32 or bf16"},
+      {"--kv-cache", "auto", "f32 or bf16"},
+      {"--kv-cache", "", "f32 or bf16"},
       {"--draft", "Q8_0", "none, q8_0 or ngram"},
       {"--draft", "q8", "none, q8_0 or ngram"},
       {"--draft", "n-gram", "none, q8_0 or ngram"},
@@ -1131,7 +1157,8 @@ TEST_CASE("the usage text lists exactly the flags the parser accepts, with their
   const std::pair<std::string_view, std::string_view> defaults[] = {
       {"--max-tokens", "64"}, {"--temperature", "0"}, {"--top-k", "0"},  {"--top-p", "1"},
       {"--repetition-penalty", "1"}, {"--seed", "42"}, {"--threads", "0"},
-      {"--weights", "auto"}, {"--draft", "none"}, {"--num-draft", "4"}, {"--ngram", "3"},
+      {"--weights", "auto"}, {"--kv-cache", "f32"}, {"--draft", "none"}, {"--num-draft", "4"},
+      {"--ngram", "3"},
   };
   for (const auto& [flag, value] : defaults) {
     const std::string line = line_containing(std::string(cli::kUsage), std::string(flag) + " ");
@@ -1166,6 +1193,15 @@ TEST_CASE("the usage text says what --weights does") {
     CAPTURE(line);
     CHECK(line.size() < 80);
   }
+}
+
+TEST_CASE("the usage text says what --kv-cache does") {
+  const std::string usage(cli::kUsage);
+  CHECK(contains(line_containing(usage, "--kv-cache "), "f32 or bf16"));
+  CHECK(contains(usage, "--kv-cache bf16 stores the keys and values in bf16"));
+  // It must say it is lossy, unlike --weights bf16.
+  CHECK(contains(usage, "it rounds every key and value, so the output can differ from f32's"));
+  CHECK(contains(usage, "It applies to a --draft q8_0 copy too."));
 }
 
 TEST_CASE("the usage text says what --draft does") {
@@ -1749,6 +1785,23 @@ TEST_CASE("end to end: --weights q8_0 reproduces the Q8_0 oracle's tokens") {
                "q8_0 input ids");
   assert_equal(generated_ids(run), expected_greedy_ids(kQ8_0Prompt, "model_q8_0"),
                "prompt " + std::to_string(kQ8_0Prompt) + " greedy ids with --weights q8_0");
+}
+
+// Not under TSan (see the batch in end_to_end()).
+TEST_CASE("end to end: --kv-cache bf16 runs with half the KV cache, which the banner reports" *
+          doctest::skip(kTsan)) {
+  const EndToEnd* e2e = e2e_or_skip();
+  if (!e2e) return;
+  // Prompt 2's 15 tokens plus 64 generated: 79 positions of 30 layers' keys
+  // and values, 192 each, are 3.64 MB as f32 and 1.82 MB as bf16.
+  CHECK(contains(line_containing(e2e->oracle[2].err, "minillm: loaded "),
+                 "; 1 thread(s); f32 KV cache, 3.6 MB"));
+  const RunResult& run = e2e->kv_bf16;
+  CHECK(contains(line_containing(run.err, "minillm: loaded "),
+                 "; 1 thread(s); bf16 KV cache, 1.8 MB"));
+  // Lossy, so not held to the oracle id for id: tests/model holds a BF16
+  // cache to the f32 engine (tol::kBf16Kv).
+  CHECK(generated_ids(run).size() == expected_greedy_ids(2).size());
 }
 
 // The checkpoints are tiny, so this runs in full under TSan too.
