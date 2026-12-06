@@ -16,12 +16,20 @@
 // probabilities against a double-precision reference, and draws pinned to
 // mt19937_64's output. That sample() draws from distribution() statistically
 // is tests/speculative's job, next to the other chi-square tests.
+//
+// The fast paths (keep()'s top_k = 0 pass, the block-marked walks, the fused
+// calls of src/sampling/sampler_detail.h) are held, at the end, to a verbatim
+// copy of the code before them (common/legacy_sampler.h): the same ids from
+// the same seeds, the same probabilities bit for bit, the same RNG outputs
+// consumed and the same exceptions, over every stage combination and the
+// rows each stage treats differently.
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <numeric>
@@ -32,7 +40,9 @@
 #include <string>
 #include <vector>
 
+#include "../../src/sampling/sampler_detail.h"
 #include "common/allclose.h"
+#include "common/legacy_sampler.h"
 #include "common/random.h"
 #include "common/tolerances.h"
 #include "minillm/sampler.h"
@@ -970,4 +980,478 @@ TEST_CASE("sample_from rejects bad weights before drawing") {
   CHECK(sampler.sample_from(std::vector<float>{-0.0f, 2.0f}) == 1);
   // The rejected calls drew nothing: the one accepted call took output 0.
   CHECK(sampler.uniform() == engine_uniforms(12, 2)[1]);
+}
+
+// --- the fast paths, draw for draw against the code before them --------------
+
+namespace {
+
+bool same_bits(std::span<const float> a, std::span<const float> b) {
+  return a.size() == b.size() &&
+         (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+bool same_bits(float a, float b) { return std::memcmp(&a, &b, sizeof(float)) == 0; }
+
+/// Counts disagreements and keeps the first, so that a failing matrix of
+/// thousands of cases reports one readable line instead of thousands.
+struct Mismatches {
+  std::int64_t count = 0;
+  std::int64_t checked = 0;
+  std::string first;
+
+  void check(bool same, const std::string& label, const std::string& what) {
+    ++checked;
+    if (same) return;
+    if (count++ == 0) first = label + ": " + what;
+  }
+};
+
+/// Rows of n logits that the stages treat differently: plain, tied, so sharp
+/// that most weights underflow to 0, with -inf holes, with a NaN, with a
+/// +inf (one-hot), all -inf (one-hot), flat, and one finite logit.
+std::vector<std::pair<std::string, std::vector<float>>> fast_path_rows(std::int64_t n,
+                                                                        std::uint64_t seed) {
+  const auto size = static_cast<std::size_t>(n);
+  std::vector<std::pair<std::string, std::vector<float>>> rows;
+  rows.emplace_back("normal", random_row(n, seed));
+  rows.emplace_back("tied", tied_row(n, seed + 1));
+  std::vector<float> sharp = random_row(n, seed + 2);
+  for (float& v : sharp) v *= 40.0f;
+  rows.emplace_back("sharp", sharp);
+  std::vector<float> holes = random_row(n, seed + 3);
+  for (std::size_t i = 1; i < size; i += 3) holes[i] = -kInf;
+  rows.emplace_back("-inf holes", holes);
+  std::vector<float> nan = random_row(n, seed + 4);
+  nan[size / 2] = kNaN;
+  rows.emplace_back("a NaN", nan);
+  std::vector<float> inf = random_row(n, seed + 5);
+  inf[size - 1] = kInf;
+  rows.emplace_back("+inf", inf);
+  rows.emplace_back("all -inf", std::vector<float>(size, -kInf));
+  rows.emplace_back("flat", std::vector<float>(size, 0.0f));
+  std::vector<float> lone(size, -kInf);
+  lone[size / 3] = 1.5f;
+  rows.emplace_back("one finite", lone);
+  return rows;
+}
+
+/// Every stage on and off: greedy and three temperatures, top-k off, 1, 5
+/// and past the vocabulary, top-p off, 0.9 and 0.3, a penalty or not.
+std::vector<SamplingParams> fast_path_params(std::int64_t n) {
+  std::vector<SamplingParams> out;
+  for (const float temperature : {0.0f, 0.25f, 1.0f, 2.5f}) {
+    for (const std::int64_t top_k : {std::int64_t{0}, std::int64_t{1}, std::int64_t{5}, n + 3}) {
+      for (const float top_p : {1.0f, 0.9f, 0.3f}) {
+        for (const float penalty : {1.0f, 1.3f}) {
+          SamplingParams p;
+          p.temperature = temperature;
+          p.top_k = top_k;
+          p.top_p = top_p;
+          p.repetition_penalty = penalty;
+          out.push_back(p);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/// Vocabulary sizes on both sides of a walk's blocks (detail::Walk: blocks
+/// of at least 64, at most 64 marks), and past the bitmap threshold of
+/// RowDistribution's id sort.
+constexpr std::int64_t kFastPathSizes[] = {1, 3, 64, 65, 200, 1000, 4097};
+
+/// Calls f(label, row, history, params) for every size, row and params of
+/// the matrix, each case with a seed of its own.
+template <class F>
+void for_each_fast_path_case(F&& f) {
+  std::uint64_t seed = 0;
+  for (const std::int64_t n : kFastPathSizes) {
+    const std::vector<std::int32_t> history =
+        random_ids(12, static_cast<std::int32_t>(n), 500 + static_cast<std::uint64_t>(n));
+    for (const auto& [kind, row] : fast_path_rows(n, 100 + static_cast<std::uint64_t>(n))) {
+      for (SamplingParams p : fast_path_params(n)) {
+        p.seed = seed++;
+        f(kind + ", n = " + std::to_string(n) + ", " + p.to_string(), row, history, p);
+      }
+    }
+  }
+}
+
+/// The legacy sampler's sample() of a copy.
+std::int32_t legacy_sample(legacy::Sampler& sampler, const std::vector<float>& row,
+                           std::span<const std::int32_t> history) {
+  std::vector<float> scratch = row;
+  return sampler.sample(scratch, history);
+}
+
+/// The message of the E that `what` threw.
+template <class E, class F>
+std::string message_of(F&& what) {
+  try {
+    what();
+  } catch (const E& e) {
+    return e.what();
+  } catch (...) {
+    return "<another exception>";
+  }
+  return "<no exception>";
+}
+
+}  // namespace
+
+TEST_CASE("fast paths: sample() draws what the code before them drew, seed for seed") {
+  Mismatches m;
+  for_each_fast_path_case([&](const std::string& label, const std::vector<float>& row,
+                              std::span<const std::int32_t> history, const SamplingParams& p) {
+    Sampler now(p);
+    legacy::Sampler then(p);
+    for (int draw = 0; draw < 4; ++draw) {
+      const std::int32_t a = sample_copy(now, row, history);
+      const std::int32_t b = legacy_sample(then, row, history);
+      m.check(a == b, label,
+              "draw " + std::to_string(draw) + ": " + std::to_string(a) + " vs " +
+                  std::to_string(b));
+    }
+    // The same number of RNG outputs went into those draws.
+    m.check(now.uniform() == then.uniform(), label, "the RNGs drifted apart");
+  });
+  MESSAGE(m.checked << " comparisons");
+  CHECK_MESSAGE(m.count == 0, m.count << " mismatches, first: " << m.first);
+}
+
+TEST_CASE("fast paths: distribution() writes, and sample_from() draws, what they did") {
+  Mismatches m;
+  for_each_fast_path_case([&](const std::string& label, const std::vector<float>& row,
+                              std::span<const std::int32_t> history, const SamplingParams& p) {
+    Sampler now(p);
+    legacy::Sampler then(p);
+    std::vector<float> a(row.size());
+    std::vector<float> b(row.size());
+    now.distribution(row, history, a);
+    then.distribution(row, history, b);
+    m.check(same_bits(a, b), label, "distribution() differs");
+    // Over the logits' own storage too.
+    std::vector<float> in_place = row;
+    now.distribution(in_place, history, in_place);
+    m.check(same_bits(in_place, b), label, "distribution() in place differs");
+    for (int draw = 0; draw < 3; ++draw) {
+      const std::int32_t x = now.sample_from(a);
+      const std::int32_t y = then.sample_from(b);
+      m.check(x == y, label,
+              "sample_from draw " + std::to_string(draw) + ": " + std::to_string(x) + " vs " +
+                  std::to_string(y));
+    }
+    m.check(now.uniform() == then.uniform(), label, "the RNGs drifted apart");
+  });
+  MESSAGE(m.checked << " comparisons");
+  CHECK_MESSAGE(m.count == 0, m.count << " mismatches, first: " << m.first);
+}
+
+TEST_CASE("fast paths: sample_from() on raw weights, and its errors, are what they were") {
+  // Weights no distribution() writes: unnormalized, huge and tiny, runs of
+  // zeros (and -0) at the start, the end and across block boundaries.
+  Mismatches m;
+  std::uint64_t seed = 900;
+  for (const std::int64_t n : {1, 2, 63, 64, 65, 127, 128, 129, 4095, 4096, 4097, 9000}) {
+    const auto size = static_cast<std::size_t>(n);
+    std::vector<std::vector<float>> rows;
+    std::vector<float> plain = random_row(n, seed++);
+    for (float& w : plain) w = std::abs(w);
+    rows.push_back(plain);
+    std::vector<float> holes = plain;
+    for (std::size_t i = 0; i < size; ++i) {
+      if ((i / 7) % 3 == 0) holes[i] = i % 2 == 0 ? 0.0f : -0.0f;
+    }
+    if (std::all_of(holes.begin(), holes.end(), [](float w) { return w == 0.0f; })) {
+      holes.back() = 1.0f;
+    }
+    rows.push_back(holes);
+    std::vector<float> wide = plain;
+    for (std::size_t i = 0; i < size; ++i) wide[i] *= i % 2 == 0 ? 1e30f : 1e-30f;
+    rows.push_back(wide);
+    std::vector<float> last(size, 0.0f);
+    last.back() = 3e-39f;  // a single subnormal, at the very end
+    rows.push_back(last);
+    std::vector<float> first(size, 0.0f);
+    first.front() = 0.5f;
+    rows.push_back(first);
+
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+      const std::string label = "n = " + std::to_string(n) + ", row " + std::to_string(r);
+      Sampler now(with_temperature(1.0f, seed));
+      legacy::Sampler then(with_temperature(1.0f, seed));
+      ++seed;
+      for (int draw = 0; draw < 64; ++draw) {
+        const std::int32_t x = now.sample_from(rows[r]);
+        const std::int32_t y = then.sample_from(rows[r]);
+        m.check(x == y, label, std::to_string(x) + " vs " + std::to_string(y));
+      }
+      m.check(now.uniform() == then.uniform(), label, "the RNGs drifted apart");
+    }
+
+    // A bad weight in the first, a middle and the last block: the same
+    // message, and no RNG output taken.
+    for (const std::size_t at : {std::size_t{0}, size / 2, size - 1}) {
+      for (const float bad : {-0.5f, kNaN, kInf, -kInf}) {
+        std::vector<float> w = plain;
+        w[at] = bad;
+        Sampler now(with_temperature(1.0f, seed));
+        legacy::Sampler then(with_temperature(1.0f, seed));
+        ++seed;
+        const std::string label =
+            "n = " + std::to_string(n) + ", bad weight at " + std::to_string(at);
+        const std::string a = message_of<std::invalid_argument>([&] { now.sample_from(w); });
+        const std::string b = message_of<std::invalid_argument>([&] { then.sample_from(w); });
+        m.check(a == b && a.find("Sampler::sample_from: weight") == 0, label,
+                "'" + a + "' vs '" + b + "'");
+        m.check(now.uniform() == then.uniform(), label, "an error moved the RNG");
+      }
+    }
+    const std::vector<float> zeros(size, 0.0f);
+    Sampler now(with_temperature(1.0f, seed));
+    legacy::Sampler then(with_temperature(1.0f, seed));
+    m.check(message_of<std::invalid_argument>([&] { now.sample_from(zeros); }) ==
+                message_of<std::invalid_argument>([&] { then.sample_from(zeros); }),
+            "n = " + std::to_string(n), "zero weights: another message");
+    m.check(now.uniform() == then.uniform(), "n = " + std::to_string(n), "zeros moved the RNG");
+  }
+  MESSAGE(m.checked << " comparisons");
+  CHECK_MESSAGE(m.count == 0, m.count << " mismatches, first: " << m.first);
+}
+
+TEST_CASE("detail::Walk ends every walk where a walk from the first term ends") {
+  // Against the plain walk, for every target that can matter: running sums
+  // themselves, every mark included, the doubles on either side of them, 0,
+  // and random ones. Zeros make running sums tie, and a run of zeros longer
+  // than a block makes marks tie.
+  for (const std::int64_t n : {0, 1, 63, 64, 65, 127, 128, 129, 1000, 4096, 4097, 49152}) {
+    const auto size = static_cast<std::size_t>(n);
+    std::vector<float> w = random_row(std::max<std::int64_t>(n, 1), 77);
+    w.resize(size);
+    for (std::size_t i = 0; i < size; ++i) w[i] = i % 5 == 0 ? 0.0f : std::abs(w[i]);
+    const std::size_t stride = std::max(detail::Walk::kMinStride,
+                                        (size + detail::Walk::kMaxMarks - 1) /
+                                            detail::Walk::kMaxMarks);
+    if (size >= 4 * stride) {
+      std::fill(w.begin() + static_cast<std::ptrdiff_t>(stride + stride / 2),
+                w.begin() + static_cast<std::ptrdiff_t>(3 * stride + 1), 0.0f);
+    }
+
+    std::vector<double> running(size);
+    double plain_total = 0.0;
+    for (std::size_t i = 0; i < size; ++i) running[i] = plain_total += w[i];
+    const auto plain_find = [&](double target) {
+      for (std::size_t i = 0; i < size; ++i) {
+        if (target < running[i]) return i;
+      }
+      return size;
+    };
+
+    detail::Walk walk(size);
+    std::size_t calls = 0;
+    bool in_order = true;
+    const double total = walk.sum([&](std::size_t i) {
+      in_order = in_order && i == calls++;  // once each, in order
+      return w[i];
+    });
+    CAPTURE(n);
+    CHECK(in_order);
+    CHECK(calls == size);
+    CHECK(total == plain_total);
+    CHECK(walk.size() == size);
+
+    std::vector<double> targets{0.0, -0.0, total, std::nextafter(total, 0.0)};
+    const std::size_t step = std::max<std::size_t>(1, size / 400);
+    for (std::size_t i = 0; i < size; ++i) {
+      if (i % step != 0 && (i + 1) % stride != 0) continue;  // (i + 1) % stride: a mark
+      targets.push_back(running[i]);
+      targets.push_back(std::nextafter(running[i], -1.0));
+      targets.push_back(std::nextafter(running[i], 2.0 * total + 1.0));
+    }
+    std::mt19937_64 engine(5);
+    for (int i = 0; i < 400; ++i) targets.push_back(legacy::uniform01(engine) * total);
+    std::int64_t wrong = 0;
+    for (const double target : targets) {
+      if (walk.find(target, [&](std::size_t j) { return w[j]; }) != plain_find(target)) ++wrong;
+    }
+    CHECK(wrong == 0);
+  }
+}
+
+TEST_CASE("fast paths: sample_row() is sample() on a copy of the row") {
+  Mismatches m;
+  for_each_fast_path_case([&](const std::string& label, const std::vector<float>& row,
+                              std::span<const std::int32_t> history, const SamplingParams& p) {
+    Sampler now(p);
+    legacy::Sampler then(p);
+    std::vector<float> scratch;
+    for (int draw = 0; draw < 2; ++draw) {
+      const std::int32_t a = detail::sample_row(now, row, history, scratch);
+      const std::int32_t b = legacy_sample(then, row, history);
+      m.check(a == b, label, std::to_string(a) + " vs " + std::to_string(b));
+    }
+    m.check(now.uniform() == then.uniform(), label, "the RNGs drifted apart");
+  });
+  MESSAGE(m.checked << " comparisons");
+  CHECK_MESSAGE(m.count == 0, m.count << " mismatches, first: " << m.first);
+
+  // Greedy without a penalty reads the row only, and checks it as sample()
+  // does.
+  Sampler greedy(SamplingParams{});
+  legacy::Sampler legacy_greedy(SamplingParams{});
+  std::vector<float> scratch;
+  const std::vector<float> empty;
+  CHECK(message_of<std::invalid_argument>(
+            [&] { detail::sample_row(greedy, empty, {}, scratch); }) ==
+        message_of<std::invalid_argument>([&] { legacy_sample(legacy_greedy, empty, {}); }));
+  const std::vector<float> row = random_row(100, 3);
+  CHECK(detail::sample_row(greedy, row, {}, scratch) == first_argmax(row));
+  CHECK(scratch.empty());
+  // A penalty needs the copy, and checks the history as sample() does.
+  SamplingParams penalized;
+  penalized.repetition_penalty = 1.5f;
+  Sampler with_penalty(penalized);
+  legacy::Sampler legacy_penalty(penalized);
+  const std::vector<std::int32_t> bad_history{3, 100};
+  CHECK(message_of<std::out_of_range>(
+            [&] { detail::sample_row(with_penalty, row, bad_history, scratch); }) ==
+        message_of<std::out_of_range>([&] { legacy_sample(legacy_penalty, row, bad_history); }));
+}
+
+TEST_CASE("fast paths: RowDistribution is distribution(), then sample_from() of its row") {
+  // prob(), before and after a draw; sample_from() of the row, and of the
+  // row with one id at 0 (a one-hot draft's residual, as verify_draft_token
+  // writes it); write(), before and after a draw: each against the legacy
+  // distribution() and sample_from() of the same row, from the same seed.
+  Mismatches m;
+  for_each_fast_path_case([&](const std::string& label, const std::vector<float>& row,
+                              std::span<const std::int32_t> history, const SamplingParams& p) {
+    const std::size_t n = row.size();
+    Sampler now(p);
+    legacy::Sampler then(p);
+    std::vector<float> expected(n);
+    then.distribution(row, history, expected);
+    const auto probs_match = [&](const detail::RowDistribution& dist, const char* when) {
+      // prob() finds a dropped id in the kept list, so all of a large row
+      // would be quadratic: every 7th id past 1000.
+      const std::size_t stride = n <= 1000 ? 1 : 7;
+      bool same = true;
+      for (std::size_t id = 0; id < n; id += stride) {
+        same = same && same_bits(dist.prob(static_cast<std::int32_t>(id)), expected[id]);
+      }
+      m.check(same, label, std::string("prob() ") + when);
+    };
+
+    // Draw, then write.
+    std::vector<float> scratch(n);
+    detail::RowDistribution dist(now, row, history, scratch);
+    probs_match(dist, "before a draw");
+    const std::int32_t a = dist.sample_from(now);
+    const std::int32_t b = then.sample_from(expected);
+    m.check(a == b, label, "draw " + std::to_string(a) + " vs " + std::to_string(b));
+    probs_match(dist, "after a draw");
+    const std::int32_t again = dist.sample_from(now);
+    m.check(again == then.sample_from(expected), label, "a second draw from one row");
+    dist.write();
+    m.check(same_bits(scratch, expected), label, "write() after a draw");
+
+    // Write, then draw.
+    std::vector<float> written(n);
+    detail::RowDistribution first_write(now, row, history, written);
+    first_write.write();
+    m.check(same_bits(written, expected), label, "write() before a draw");
+    m.check(first_write.sample_from(now) == then.sample_from(expected), label,
+            "a draw after write()");
+
+    // One id left out: the most likely one, which can leave no mass, and
+    // two others.
+    const auto best = static_cast<std::int32_t>(
+        std::max_element(expected.begin(), expected.end()) - expected.begin());
+    for (const std::int32_t skip :
+         {best, static_cast<std::int32_t>(n / 2), static_cast<std::int32_t>(n - 1)}) {
+      std::vector<float> residual = expected;
+      residual[static_cast<std::size_t>(skip)] = 0.0f;
+      const bool any =
+          std::any_of(residual.begin(), residual.end(), [](float v) { return v > 0.0f; });
+      std::vector<float> fresh(n);
+      detail::RowDistribution left_out(now, row, history, fresh);
+      const std::int32_t x = left_out.sample_from(now, skip);
+      const std::int32_t y = any ? then.sample_from(residual) : -1;
+      m.check(x == y, label,
+              "skip " + std::to_string(skip) + ": " + std::to_string(x) + " vs " +
+                  std::to_string(y));
+      if (x < 0) {
+        m.check(left_out.sample_from(now) == then.sample_from(expected), label,
+                "the whole row after an empty residual");
+      }
+    }
+    m.check(now.uniform() == then.uniform(), label, "the RNGs drifted apart");
+  });
+  MESSAGE(m.checked << " comparisons");
+  CHECK_MESSAGE(m.count == 0, m.count << " mismatches, first: " << m.first);
+}
+
+TEST_CASE("fast paths: a [49152] row, the real vocabulary, through every path") {
+  // The matrix above at SmolLM2's vocabulary, where a walk has 64 blocks and
+  // a large nucleus takes the bitmap sort: fewer params, the same checks.
+  Mismatches m;
+  std::vector<SamplingParams> configs;
+  const auto add = [&](float temperature, std::int64_t top_k, float top_p, float penalty) {
+    SamplingParams p;
+    p.temperature = temperature;
+    p.top_k = top_k;
+    p.top_p = top_p;
+    p.repetition_penalty = penalty;
+    configs.push_back(p);
+  };
+  add(1.0f, 0, 1.0f, 1.0f);
+  add(0.7f, 0, 1.0f, 1.3f);
+  add(1.0f, 0, 0.95f, 1.0f);
+  add(1.0f, 0, 0.999f, 1.0f);
+  add(1.3f, 50, 1.0f, 1.0f);
+  add(0.8f, 40, 0.9f, 1.2f);
+  add(0.0f, 0, 1.0f, 1.0f);
+  const std::vector<std::int32_t> history =
+      random_ids(64, static_cast<std::int32_t>(kVocab), 31);
+  const std::vector<std::pair<std::string, std::vector<float>>> rows{
+      {"normal", random_row(kVocab, 32)}, {"tied", tied_row(kVocab, 33)}};
+  std::uint64_t seed = 4000;
+  for (const auto& [kind, row] : rows) {
+    for (SamplingParams p : configs) {
+      p.seed = seed++;
+      const std::string label = kind + ", " + p.to_string();
+      Sampler now(p);
+      legacy::Sampler then(p);
+      for (int draw = 0; draw < 3; ++draw) {
+        m.check(sample_copy(now, row, history) == legacy_sample(then, row, history), label,
+                "sample()");
+      }
+      std::vector<float> a(row.size());
+      std::vector<float> b(row.size());
+      now.distribution(row, history, a);
+      then.distribution(row, history, b);
+      m.check(same_bits(a, b), label, "distribution()");
+      for (int draw = 0; draw < 3; ++draw) {
+        m.check(now.sample_from(a) == then.sample_from(b), label, "sample_from()");
+      }
+      std::vector<float> scratch(row.size());
+      detail::RowDistribution dist(now, row, history, scratch);
+      const std::int32_t skip = legacy::argmax(b);
+      m.check(same_bits(dist.prob(skip), b[static_cast<std::size_t>(skip)]), label, "prob()");
+      std::vector<float> residual = b;
+      residual[static_cast<std::size_t>(skip)] = 0.0f;
+      const bool any =
+          std::any_of(residual.begin(), residual.end(), [](float v) { return v > 0.0f; });
+      m.check(dist.sample_from(now, skip) == (any ? then.sample_from(residual) : -1), label,
+              "sample_from() leaving the best id out");
+      m.check(dist.sample_from(now) == then.sample_from(b), label, "sample_from()");
+      dist.write();
+      m.check(same_bits(scratch, b), label, "write()");
+      m.check(now.uniform() == then.uniform(), label, "the RNGs drifted apart");
+    }
+  }
+  MESSAGE(m.checked << " comparisons");
+  CHECK_MESSAGE(m.count == 0, m.count << " mismatches, first: " << m.first);
 }
