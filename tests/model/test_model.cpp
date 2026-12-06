@@ -16,6 +16,11 @@
 //     oracle comparisons against oracle/data/model/, the fp32 oracle itself,
 //     with the same tolerances and token-exact greedy ids: a BF16 weight is
 //     exactly the F32 weight it was converted from.
+//   * forward_all(), the verification pass of speculative decoding: on the
+//     tiny model, every row against a pass that ends at that token; on
+//     SmolLM2, in every weight format, a verification pass's rows against
+//     the one-token decode passes plain generation runs at the same
+//     positions.
 //   * Q8_0 weights (quantize_weights_q8_0): which tensors it replaces and
 //     what the constructor accepts, on the tiny model; on SmolLM2, the C++
 //     quantizer's bytes against oracle/generate.py's for the whole
@@ -1408,6 +1413,54 @@ void check_decode_against_prefill(const Format& format) {
   }
 }
 
+/// forward_all() as speculative decoding uses it — p2's prompt prefilled
+/// but for its last token, then a verification pass over that token and the
+/// first k greedy ids — row by row against what plain decoding computes for
+/// the same positions: p2's one-shot prefill, then one-token forward() calls.
+/// The rows are not bitwise equal (ops::matmul reassociates with the row
+/// count), so they are held to tol::kLogits, and the argmax exactly; prints
+/// how many rows came out bitwise equal and the worst difference.
+void check_forward_all_against_decode(const Format& format, std::int64_t k) {
+  MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(2, "input_ids"), prompt_file(2, "greedy_ids")});
+  const std::vector<std::int32_t> ids = prompt_ids(2);
+  const std::vector<std::int32_t> greedy =
+      oracle_npy(prompt_file(2, "greedy_ids")).as_i32_narrowing();
+  REQUIRE(static_cast<std::int64_t>(greedy.size()) >= k);
+  const auto n = static_cast<std::int64_t>(ids.size());
+  const auto vocab = static_cast<std::size_t>(smollm2_config().vocab_size);
+
+  std::vector<std::int32_t> verify = {ids.back()};
+  verify.insert(verify.end(), greedy.begin(), greedy.begin() + k);
+  Model verifier = smollm2(format);
+  verifier.forward(std::span(ids).first(static_cast<std::size_t>(n - 1)), 0);
+  const std::span<const float> all = verifier.forward_all(verify, n - 1);
+  const std::vector<float> rows(all.begin(), all.end());
+  REQUIRE(rows.size() == static_cast<std::size_t>(k + 1) * vocab);
+  CHECK(verifier.kv_cache().seq_len() == n + k);
+
+  Model decoder = smollm2(format);
+  std::span<const float> expected = decoder.forward(ids, 0);
+  std::int64_t bitwise = 0;
+  double max_abs = 0.0;
+  double max_use = 0.0;
+  for (std::int64_t r = 0; r <= k; ++r) {
+    const std::span<const float> row(rows.data() + static_cast<std::size_t>(r) * vocab, vocab);
+    const std::string label = std::string(format.name) + " forward_all row " + std::to_string(r) +
+                              " of " + std::to_string(k + 1);
+    assert_allclose(row, expected, tol::kLogits, label);
+    CHECK_MESSAGE(argmax_of(row) == argmax_of(expected), label);
+    if (std::equal(row.begin(), row.end(), expected.begin(), expected.end())) ++bitwise;
+    max_abs = std::max(max_abs, compare(row, expected, tol::kLogits).max_abs_error);
+    max_use = std::max(max_use, tolerance_use(row, expected, tol::kLogits));
+    if (r < k) {
+      expected = decoder.forward(std::span(&greedy[static_cast<std::size_t>(r)], 1), n + r);
+    }
+  }
+  MESSAGE(std::string(format.name) << " k = " << k << ": " << bitwise << " of " << k + 1
+                                    << " rows bitwise equal to plain decoding's; max abs "
+                                    << max_abs << ", " << 100.0 * max_use << "% of kLogits");
+}
+
 }  // namespace
 
 TEST_CASE("SmolLM2: every hidden state matches torch in layer order, and so do the logits") {
@@ -1423,6 +1476,22 @@ TEST_CASE("SmolLM2: 64 greedy tokens reproduce torch's, id for id, for every pro
 TEST_CASE("SmolLM2: prefill then one decode step agrees with a one-shot prefill") {
   if (skip_without_checkpoint()) return;
   check_decode_against_prefill(kF32);
+}
+
+TEST_CASE("SmolLM2: forward_all rows match one-token passes, for every weight format") {
+  if (skip_without_checkpoint()) return;
+  // Under a sanitizer, F32 at one k: the rows' arithmetic is the formats'
+  // kernels, which their own cases run under both sanitizers.
+  if (kTsan || MINILLM_TEST_ASAN) {
+    check_forward_all_against_decode(kF32, 8);
+    return;
+  }
+  constexpr std::int64_t kMostDrafts = Model::kMaxForwardAllTokens - 1;
+  for (const Format* format : {&kF32, &kBf16, &kQ8_0}) {
+    for (const std::int64_t k : {std::int64_t{1}, std::int64_t{8}, kMostDrafts}) {
+      check_forward_all_against_decode(*format, k);
+    }
+  }
 }
 
 TEST_CASE("SmolLM2: after reset() a model runs a new prompt exactly as a fresh one does") {
