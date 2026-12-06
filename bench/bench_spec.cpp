@@ -541,7 +541,13 @@ int run(const Options& opt) {
 
     for (const Speculative& s : spec) {
       const double end_to_end = min_of(plain_seconds) / min_of(s.seconds);
-      const double decode = min_of(plain_decode) / min_of(s.decode);
+      // A difference of two timings: in a run too short or too noisy for
+      // the prompt passes to be a small part of it, it can come out <= 0,
+      // and then there is no decode-only figure.
+      const double plain_d = min_of(plain_decode);
+      const double spec_d = min_of(s.decode);
+      const bool have_decode = plain_d > 0.0 && spec_d > 0.0;
+      const std::string decode = have_decode ? strprintf("%7.2fx", plain_d / spec_d) : "      -";
       const SpeculativeStats& st = s.stats;
       const double steps = static_cast<double>(std::max<std::int64_t>(st.steps, 1));
       const double drafts_per_step = static_cast<double>(st.draft_passes) / steps;
@@ -554,13 +560,15 @@ int run(const Options& opt) {
           std::clamp<long long>(std::llround(mean_m), 1, static_cast<long long>(max_k + 1)));
       const double predicted = st.tokens_per_step() / (verify_cost[m] + drafts_per_step * c);
       const std::string label = s.drafter + " k=" + std::to_string(s.k);
-      std::printf("%-12s %9.1f %8.2fx %7.2fx %8.3f %9.2f %12.2f %9.2fx  %s\n", label.c_str(),
-                  tok_s(min_of(s.seconds)), end_to_end, decode, st.acceptance_rate(),
+      std::printf("%-12s %9.1f %8.2fx %s %8.3f %9.2f %12.2f %9.2fx  %s\n", label.c_str(),
+                  tok_s(min_of(s.seconds)), end_to_end, decode.c_str(), st.acceptance_rate(),
                   st.tokens_per_step(), drafts_per_step, predicted,
                   opt.temperature > 0.0f ? "-" : (s.matches_plain ? "= plain" : "DIFFER"));
       const std::string name = s.drafter + ".k" + std::to_string(s.k) + suffix;
       report.add_value("spec.speedup." + name, end_to_end, "x", opt.rounds);
-      report.add_value("spec.decode_speedup." + name, decode, "x", opt.rounds);
+      if (have_decode) {
+        report.add_value("spec.decode_speedup." + name, plain_d / spec_d, "x", opt.rounds);
+      }
       report.add_value("spec.predicted_speedup." + name, predicted, "x", 1);
       report.add_value("spec.acceptance." + name, st.acceptance_rate(), "ratio", st.proposed);
       report.add_value("spec.tokens_per_pass." + name, st.tokens_per_step(), "tokens", st.steps);
