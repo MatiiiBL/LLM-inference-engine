@@ -256,6 +256,83 @@ TEST_CASE("ops::attention is bitwise identical at every thread count") {
   }
 }
 
+TEST_CASE("ops::attention splits long rows over threads, bitwise the same at every thread count") {
+  // A row of 512 keys or more is computed in splits of 256 keys whose
+  // partials are folded in order. With fewer (row, KV head) units than
+  // threads the splits are spread over the threads; otherwise each unit's
+  // thread computes them in turn. Both must give the same bits. At threads 1
+  // every case below takes the second path; at threads 10 every case takes
+  // the first, and all but the 9-unit case already do at 4.
+  struct Case {
+    const char* name;
+    std::int64_t n_tokens;
+    std::int64_t n_q_heads;
+    std::int64_t n_kv_heads;
+    std::int64_t head_dim;
+    std::int64_t start_pos;
+  };
+  const Case cases[] = {
+      {"decode at 2047", 1, 9, 3, 64, 2047},
+      {"3 rows ending at 2048 keys", 3, 9, 3, 64, 2045},
+      {"multi-query decode at 2047", 1, 8, 1, 64, 2047},
+      // Two tiles per group (3 + 2) and a head_dim with a scalar tail.
+      {"group 5, head_dim 80, decode at 2047", 1, 10, 2, 80, 2047},
+      // Every dimension through the scalar loop.
+      {"head_dim 17, decode at 2047", 1, 6, 3, 17, 2047},
+      // 2001 keys: the last split has 209 keys and ends mid key block.
+      {"decode at 2000", 1, 9, 3, 64, 2000},
+      // Rows of 511 (not split), 512 (two splits) and 513 keys (three, the
+      // last of one key) in one pass.
+      {"rows of 511 to 513 keys", 3, 4, 1, 64, 510},
+  };
+  std::uint64_t seed = 470;
+  for (const Case& c : cases) {
+    const std::string label = std::string("ops::attention ") + c.name;
+    const std::int64_t n_kv = c.start_pos + c.n_tokens;
+    const Tensor q = random_tensor({c.n_tokens, c.n_q_heads, c.head_dim}, seed++);
+    const Tensor k = random_tensor({n_kv, c.n_kv_heads, c.head_dim}, seed++);
+    const Tensor v = random_tensor({n_kv, c.n_kv_heads, c.head_dim}, seed++);
+    const float scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
+    const Tensor single = check_thread_invariant(label, [&] {
+      Tensor out = nan_filled(q.shape());
+      ops::attention(q, k, v, c.start_pos, scale, out);
+      return out;
+    });
+    Tensor expected = Tensor::zeros(q.shape());
+    ref::attention(q, k, v, c.start_pos, scale, expected);
+    assert_allclose(single, expected, tol::kAttention, label + " vs ref");
+  }
+}
+
+TEST_CASE("ops::attention: a row of a long pass is bitwise the one-token decode at its position") {
+  // Where a row's splits fall depends on its key count alone, so a row
+  // computes the same in a pass of 16 rows (48 units, each split row done
+  // by one thread) as in a one-token decode (3 units, its splits spread over
+  // 4 threads). Rows 0-8 have 503 to 511 keys and are not split; rows 9-15,
+  // 512 to 518 keys, are.
+  struct Restore {
+    int threads;
+    ~Restore() { set_num_threads(threads); }
+  } restore{num_threads()};
+  set_num_threads(4);
+
+  const std::int64_t n_tokens = 16;
+  const std::int64_t start_pos = 502;
+  const std::int64_t n_kv = start_pos + n_tokens;
+  const Tensor q = random_tensor({n_tokens, 9, 64}, 480);
+  const Tensor k = random_tensor({n_kv, 3, 64}, 481);
+  const Tensor v = random_tensor({n_kv, 3, 64}, 482);
+  Tensor pass = nan_filled(q.shape());
+  ops::attention(q, k, v, start_pos, 0.125f, pass);
+  for (std::int64_t t = 0; t < n_tokens; ++t) {
+    Tensor decode = nan_filled({1, 9, 64});
+    ops::attention(q.slice(0, t, 1), k, v, start_pos + t, 0.125f, decode);
+    const float* row = pass.f32() + t * 9 * 64;
+    CHECK_MESSAGE(std::memcmp(decode.f32(), row, sizeof(float) * 9 * 64) == 0,
+                  "row " << t << " (" << start_pos + t + 1 << " keys) differs from the decode");
+  }
+}
+
 TEST_CASE("ops::attention agrees with ref::attention across head layouts and lengths") {
   // GQA group sizes 1 (multi-head) through 12, head_dims that are not a
   // multiple of any SIMD width, and contexts from a single key to ~1000 keys.
