@@ -103,7 +103,9 @@ class Model {
   /// [0, vocab_size), if start_pos is negative or past kv_cache().seq_len(),
   /// or if start_pos + tokens.size() exceeds the cache — every check before
   /// anything is written, so a rejected call leaves the cache and the
-  /// previous call's logits as they were.
+  /// previous call's logits as they were. If the pass itself throws (from
+  /// the hidden-state hook, say), seq_len() becomes start_pos: no position
+  /// the pass may have partly overwritten stays in the cache.
   std::span<const float> forward(std::span<const std::int32_t> tokens, std::int64_t start_pos);
 
   /// forward(), returning the logits for EVERY token of the pass: a

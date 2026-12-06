@@ -414,8 +414,17 @@ std::span<const float> Model::Impl::run_on_own_cache(std::span<const std::int32_
                  " positions");
   }
 
+  // A pass that throws (the hidden-state hook may) has overwritten some
+  // layers' positions from start_pos on and not others. None of them may
+  // stay in the cache, which matters when the pass rewound into it.
   OwnCache kv(cache, start_pos, n, config.kv_dim());
-  const std::span<const float> logits = run(tokens, start_pos, kv, all_logits ? n : 1);
+  std::span<const float> logits;
+  try {
+    logits = run(tokens, start_pos, kv, all_logits ? n : 1);
+  } catch (...) {
+    cache.set_seq_len(start_pos);
+    throw;
+  }
   cache.set_seq_len(start_pos + n);
   return logits;
 }

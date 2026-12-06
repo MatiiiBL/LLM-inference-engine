@@ -751,6 +751,38 @@ TEST_CASE("a start_pos before the cache length re-runs from there") {
   CHECK(std::equal(got.begin(), got.end(), expected.begin(), expected.end()));
 }
 
+TEST_CASE("a pass that throws midway leaves the cache at start_pos") {
+  // The hook throws after layer 0, so the pass has overwritten layer 0's
+  // keys and values from start_pos on and not layer 1's. Whether it ran at
+  // the end of the cache or rewound into it, no position it may have touched
+  // stays in the cache.
+  const ModelConfig cfg = tiny_config();
+  const Weights w = random_weights(cfg);
+  const std::vector<std::int32_t> a = random_ids(7, 40, 23);
+  const std::vector<std::int32_t> b = random_ids(3, 40, 24);
+  Model model(cfg, w, 16);
+  Model reference(cfg, w, 16);
+  for (const std::int64_t start : {7, 2}) {
+    CAPTURE(start);
+    model.reset();
+    model.forward(a, 0);
+    model.set_hidden_state_hook([](std::int64_t index, const Tensor&) {
+      if (index == 1) throw std::runtime_error("hook: stop after layer 0");
+    });
+    CHECK_THROWS_AS(model.forward(b, start), std::runtime_error);
+    model.set_hidden_state_hook({});
+    CHECK(model.kv_cache().seq_len() == start);
+
+    // Picking up from there is the same passes without the throw, to the
+    // bit: the positions before start_pos were never touched.
+    const std::span<const float> got = model.forward(b, model.kv_cache().seq_len());
+    reference.reset();
+    reference.forward(a, 0);
+    const std::span<const float> expected = reference.forward(b, start);
+    CHECK(std::equal(got.begin(), got.end(), expected.begin(), expected.end()));
+  }
+}
+
 // ===========================================================================
 // forward_all(): every token's logits, on the tiny model
 // ===========================================================================
