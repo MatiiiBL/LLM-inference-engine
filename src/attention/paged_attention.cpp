@@ -3,20 +3,22 @@
 // ops::attention reading keys and values through a block table
 // (paged_kv_cache.h). It is ops::attention's kernel (attention_kernel.h)
 // with a different key source: where a contiguous view hands the kernel one
-// run of keys per block of kKeyBlock keys, PagedKeys hands it one run per
-// cache block that the kKeyBlock block overlaps, read in place from the
-// pool. Nothing is copied, and since the kernel sums every score and every
-// output element over the same keys in the same order whatever the runs
-// are, the result is bit for bit ops::attention's on gather()'s copy, at any
-// thread count.
+// run of keys per block of kKeyBlock keys, PagedKeys (paged_keys.h) hands it
+// one run per stretch of that block whose keys sit in cache blocks that
+// follow each other in the pool, read in place. Nothing is copied, and since
+// the kernel sums every score and every output element over the same keys in
+// the same order whatever the runs are, the result is bit for bit
+// ops::attention's on gather()'s copy, at any thread count.
 //
 // The cost of reading in place is one call into the slice kernels per run
 // instead of one per kKeyBlock keys, which reloads the tile's query slices
-// (or output slices) at every cache block boundary: nothing for blocks of
-// 128 keys or more, little at 16, and a slowdown only for tiny blocks.
-// minillm_bench_paged measures it against the model's own cache.
+// (or output slices) wherever the block table jumps in the pool. A sequence
+// whose blocks are in ascending order, as a fresh pool hands them out, pays
+// nothing; one whose table is scattered pays at every cache block boundary:
+// nothing for blocks of 128 keys or more, little at 16, and a slowdown only
+// for tiny blocks. minillm_bench_paged measures it against the model's own
+// cache.
 
-#include <algorithm>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
@@ -24,38 +26,16 @@
 
 #include "attention_kernel.h"
 #include "minillm/paged_kv_cache.h"
+#include "paged_keys.h"
 
 namespace minillm {
 namespace {
 
+using paged_detail::PagedKeys;
+
 [[noreturn]] void fail(const std::string& message) {
   throw std::invalid_argument("paged_attention: " + message);
 }
-
-/// One KV head's keys and values in one layer of a paged sequence, as a key
-/// source for attention_detail::attend(): key j is slot j % block_size of
-/// block table[j / block_size].
-struct PagedKeys {
-  const float* k;  ///< this KV head's row in slot 0 of block 0 of the layer
-  const float* v;
-  std::span<const BlockId> table;
-  std::int64_t block_size;
-  std::int64_t slot_floats;   ///< n_kv_heads * head_dim: consecutive slots
-  std::int64_t block_floats;  ///< block_size * slot_floats: consecutive blocks
-
-  template <class F>
-  void for_each_run(std::int64_t begin, std::int64_t n, F&& f) const {
-    for (std::int64_t done = 0; done < n;) {
-      const std::int64_t j = begin + done;
-      const std::int64_t slot = j % block_size;
-      const std::int64_t run = std::min(block_size - slot, n - done);
-      const std::int64_t at =
-          table[static_cast<std::size_t>(j / block_size)] * block_floats + slot * slot_floats;
-      f(done, k + at, slot_floats, v + at, slot_floats, run);
-      done += run;
-    }
-  }
-};
 
 }  // namespace
 
