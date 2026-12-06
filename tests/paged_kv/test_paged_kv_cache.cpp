@@ -675,6 +675,25 @@ TEST_CASE("truncate() is the rollback: whole blocks past the new end are release
   CHECK(cache.free_blocks() == 4);
 }
 
+TEST_CASE("append() takes a span of the sequence's own tokens, even when it grows past them") {
+  // A pass that recomputes positions from the tokens the cache holds: the
+  // span points into storage that growing the sequence may reallocate.
+  PagedKVCache cache(1, 1, 2, 4, 64);
+  const SeqId s = cache.create();
+  std::vector<std::int32_t> expected = {1, 2, 3, 4, 5};
+  cache.append(s, 0, expected);
+  for (int i = 0; i < 8; ++i) {
+    const std::int64_t len = cache.length(s);
+    const std::vector<std::int32_t> tail(expected.end() - 3, expected.end());
+    expected.resize(static_cast<std::size_t>(len - 2));
+    expected.insert(expected.end(), tail.begin(), tail.end());
+    cache.append(s, len - 2, cache.tokens(s).subspan(static_cast<std::size_t>(len - 3)));
+    REQUIRE(copy_of(cache.tokens(s)) == expected);
+  }
+  write_fake(cache, s, 0);
+  CHECK(contents_error(cache, s).empty());
+}
+
 TEST_CASE("append() is all or nothing when the pool runs out, and counts what truncation frees") {
   PagedKVCache cache(1, 1, 2, 4, 3);
   const SeqId a = cache.create();
@@ -1562,6 +1581,25 @@ TEST_CASE("tiny model: a paged sequence outgrows max_seq_len, which bounds only 
   }
   CHECK(cache.length(s) == 32);
   CHECK(narrow.kv_cache().seq_len() == 0);
+}
+
+TEST_CASE("tiny model: a pass may read its tokens from the cache it appends them to") {
+  Model model = tiny_model();
+  const ModelConfig& cfg = model.config();
+  const std::vector<std::int32_t> ids =
+      random_ids(10, static_cast<std::int32_t>(cfg.vocab_size), 5);
+  PagedKVCache cache = PagedKVCache::for_model(cfg, 4, 8);
+  const SeqId s = cache.create();
+  model.forward(cache, s, ids, 0);
+  // Positions 8..11 get tokens 6..9 again, read from the cache, which grows
+  // past the storage the span points into.
+  const std::vector<float> paged =
+      copy_of(model.forward(cache, s, cache.tokens(s).subspan(6), 8));
+  model.reset();
+  model.forward(ids, 0);
+  const std::vector<float> own = copy_of(model.forward(std::span(ids).subspan(6), 8));
+  check_bitwise(paged, own, "a pass over the cache's own tokens");
+  CHECK(cache.length(s) == 12);
 }
 
 TEST_CASE("tiny model: the paged passes check every argument before anything is written") {

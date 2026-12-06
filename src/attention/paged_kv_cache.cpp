@@ -41,6 +41,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <span>
@@ -106,6 +107,15 @@ std::int64_t checked_mul(std::int64_t a, std::int64_t b) {
 }
 
 std::string str(std::int64_t v) { return std::to_string(v); }
+
+/// True if `inner` points into `v`'s storage: a caller may hand append() a
+/// span of the very sequence's tokens (to recompute positions from them),
+/// which growing the sequence would free.
+bool points_into(std::span<const std::int32_t> inner, const std::vector<std::int32_t>& v) {
+  if (inner.empty() || v.capacity() == 0) return false;
+  const std::less<const std::int32_t*> before;
+  return !before(inner.data(), v.data()) && before(inner.data(), v.data() + v.capacity());
+}
 
 }  // namespace
 
@@ -434,6 +444,11 @@ void PagedKVCache::append(SeqId seq, std::int64_t start, std::span<const std::in
     out_of_range("append: start " + str(start) + " outside [0, " + str(len) + "]");
   }
   if (tokens.empty()) bad_argument("append: tokens is empty");
+  std::vector<std::int32_t> own_copy;
+  if (points_into(tokens, s.tokens)) {
+    own_copy.assign(tokens.begin(), tokens.end());
+    tokens = own_copy;
+  }
 
   const std::int64_t new_len = start + static_cast<std::int64_t>(tokens.size());
   const std::int64_t keep = c.blocks_for(start);

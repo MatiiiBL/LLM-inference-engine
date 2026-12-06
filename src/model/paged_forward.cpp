@@ -28,10 +28,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "minillm/model.h"
 #include "minillm/paged_kv_cache.h"
@@ -136,6 +138,17 @@ std::span<const float> run_paged(Impl& impl, PagedKVCache& cache, SeqId seq,
   if (n > cfg.max_position_embeddings - start_pos) {
     bad_argument(name + ": start_pos " + str(start_pos) + " + " + str(n) + " tokens exceeds the " +
                  str(cfg.max_position_embeddings) + " positions the model has embeddings for");
+  }
+  // A caller may pass a span of the sequence's own tokens, to recompute
+  // positions from them; append() may reallocate those, so the pass reads a
+  // copy.
+  std::vector<std::int32_t> own_copy;
+  const std::span<const std::int32_t> held = cache.tokens(seq);
+  const std::less<const std::int32_t*> before;
+  if (!held.empty() && !before(tokens.data(), held.data()) &&
+      before(tokens.data(), held.data() + held.size())) {
+    own_copy.assign(tokens.begin(), tokens.end());
+    tokens = own_copy;
   }
   // All or nothing: if the pool cannot supply the blocks, nothing changed.
   try {
