@@ -1895,10 +1895,13 @@ LegacyGeneration legacy_generate(Model& target, DraftSource& draft, legacy::Samp
 /// The params the decoder and drafter cases run: every sampling stage alone
 /// and together, and greedy with and without a penalty.
 std::vector<SamplingParams> fast_path_sampling(std::uint64_t seed) {
-  return {sampling(1.0f, 0, 1.0f, 1.0f, seed),        sampling(0.7f, 5, 1.0f, 1.0f, seed + 1),
-          sampling(1.2f, 0, 0.8f, 1.0f, seed + 2),    sampling(0.9f, 0, 1.0f, 1.3f, seed + 3),
-          sampling(0.8f, 20, 0.9f, 1.2f, seed + 4),   sampling(0.0f, 0, 1.0f, 1.0f, seed + 5),
-          sampling(0.0f, 0, 1.0f, 1.4f, seed + 6)};
+  return {sampling(1.0f, 0, 1.0f, 1.0f, seed),       // plain
+          sampling(0.7f, 5, 1.0f, 1.0f, seed + 1),   // top-k
+          sampling(1.2f, 0, 0.8f, 1.0f, seed + 2),   // top-p
+          sampling(0.9f, 0, 1.0f, 1.3f, seed + 3),   // a penalty
+          sampling(0.8f, 20, 0.9f, 1.2f, seed + 4),  // everything
+          sampling(0.0f, 0, 1.0f, 1.0f, seed + 5),   // greedy
+          sampling(0.0f, 0, 1.0f, 1.4f, seed + 6)};  // greedy with a penalty
 }
 
 /// "accepted d", "rejected, t", or the invalid_argument's message.
@@ -1939,7 +1942,9 @@ TEST_CASE("fast paths: verify_draft_token decides what it decided, residual and 
     const auto size = static_cast<std::size_t>(n);
     std::set<std::int32_t> third;
     std::set<std::int32_t> rest;
-    for (std::int32_t i = 0; i < static_cast<std::int32_t>(n); ++i) (i % 3 == 0 ? third : rest).insert(i);
+    for (std::int32_t i = 0; i < static_cast<std::int32_t>(n); ++i) {
+      (i % 3 == 0 ? third : rest).insert(i);
+    }
     // p: smooth, peaked, and on a third of the ids.
     const std::vector<std::vector<float>> ps{
         random_distribution(n, seed++), random_distribution(n, seed++, 4.0f),
@@ -1956,7 +1961,9 @@ TEST_CASE("fast paths: verify_draft_token decides what it decided, residual and 
         close[j] *= 1.0f + 1e-3f * static_cast<float>(static_cast<int>(j % 3) - 1);
       }
       qs.emplace_back("close", close);
-      if (!rest.empty()) qs.emplace_back("disjoint", restricted(random_distribution(n, seed++), rest));
+      if (!rest.empty()) {
+        qs.emplace_back("disjoint", restricted(random_distribution(n, seed++), rest));
+      }
       qs.emplace_back("p itself", p);
       for (const auto& [kind, q] : qs) {
         const std::size_t step = std::max<std::size_t>(1, size / 5);
