@@ -82,7 +82,8 @@ and every table, is
 
 - C++20, CMake presets + Ninja; warning-free under `-Wall -Wextra -Wpedantic`
 - Kernels: hand-written fp32 / bf16 / Q8_0 matmuls, RMSNorm, RoPE, attention
-  with a KV cache, sampling, and a custom thread pool
+  (online softmax, paired prefill rows, split-K for long decode rows) with an
+  f32 or bf16 KV cache, sampling, and a custom thread pool
 - Decoding: speculative decoding (a draft model or n-gram prompt lookup), a
   paged KV cache with copy-on-write forks and prefix caching
 - Testing: doctest, ASan + UBSan and TSan builds, PyTorch/transformers golden
@@ -160,6 +161,15 @@ the format and why `auto` chose it:
 ```
 minillm: loaded models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.15 s; bf16 weights (auto: exact in bf16), 269.1 MB; up to 10 threads, 4 for small calls
 ```
+
+`--kv-cache bf16` (default `f32`) stores the model's own KV cache in bf16:
+23 KB instead of 46 KB per position for SmolLM2-135M. Unlike `--weights bf16`
+it rounds every key and value once, when it is stored, so the output can
+differ from f32's. Attention widens them back exactly and computes in f32.
+Against an f32 cache, teacher-forced over the oracle prompts and their greedy
+continuations, it measured a mean KL of 9.2e-6 nats per position, with the
+same argmax at all 218 positions (`tol::kBf16Kv` in
+`tests/common/tolerances.h`). The paged KV cache stays f32.
 
 ## Speculative decoding
 
