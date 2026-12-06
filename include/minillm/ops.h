@@ -144,11 +144,16 @@ void rope(Tensor& q, Tensor* k, std::span<const std::int64_t> positions, float t
 /// Causal grouped-query attention over a KV cache.
 ///
 ///   q          [n_tokens, n_q_heads, head_dim]   F32, already RoPE'd
-///   k_cache    [n_kv, n_kv_heads, head_dim]      F32, already RoPE'd
-///   v_cache    [n_kv, n_kv_heads, head_dim]      F32
+///   k_cache    [n_kv, n_kv_heads, head_dim]      F32 or BF16, already RoPE'd
+///   v_cache    [n_kv, n_kv_heads, head_dim]      same dtype as k_cache
 ///   start_pos  absolute position of q row 0
 ///   scale      attention logit scale, normally 1 / sqrt(head_dim)
 ///   out        [n_tokens, n_q_heads, head_dim]   F32, fully overwritten
+///
+/// A BF16 k_cache and v_cache (a BF16 KVCache's views) stand for exactly
+/// convert_to_f32 of them: each value is widened as it is loaded, and the
+/// arithmetic is the F32 case's, so the result is bit for bit
+/// ops::attention(q, convert_to_f32(k_cache), convert_to_f32(v_cache), ...).
 ///
 /// Query head h reads KV head h / (n_q_heads / n_kv_heads); n_q_heads must be
 /// a multiple of n_kv_heads.
