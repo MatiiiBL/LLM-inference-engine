@@ -14,14 +14,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/allclose.h"
@@ -707,5 +710,475 @@ TEST_CASE("attention block stages for a real layer match transformers") {
     ops::attention(q3, k3, v.reshape(k_heads), 0, scale, a);
     ops::matmul(a.reshape({n, q_heads[1] * q_heads[2]}), wo, o);
     assert_allclose(o, o_proj, tol::kProjection, layer + " whole block, chained");
+  }
+}
+
+// ===========================================================================
+// Adversarial softmax inputs
+// ===========================================================================
+//
+// The kernel's online softmax (attention_kernel.h) visits keys in blocks of
+// 128 and keeps a running max and sum per head. The cases below aim at the
+// places that recurrence can go wrong and a comparison on random inputs
+// never reaches: every score equal, a max that first appears in a later
+// block, scores so far below the max that exp() underflows, and non-finite
+// inputs.
+//
+// Most of them use exact scores: query head h of a row is the unit vector
+// e_i, i = h % group, and key j of KV head g holds the score of head
+// g * group + i in dimension i, zeros elsewhere. Every product but one is
+// then an exact zero, so each score is exact in any summation order and a
+// comparison isolates the softmax itself.
+
+namespace {
+
+/// Key counts around the 128-key block: one key, a partial first block,
+/// exactly one block, one key past it, and lengths that end in the scalar
+/// tail (length % 4 != 0) of a later block.
+constexpr std::int64_t kEdgeLengths[] = {1, 3, 4, 5, 127, 128, 129, 131, 256, 257, 263, 389};
+
+std::string exact(float v) {
+  char buf[32];
+  std::snprintf(buf, sizeof buf, "%.9g", static_cast<double>(v));
+  return buf;
+}
+
+bool same_bits(float a, float b) { return std::memcmp(&a, &b, sizeof(float)) == 0; }
+
+struct ExactScores {
+  Tensor q;
+  Tensor k;
+};
+
+/// q [n_tokens, n_q_heads, head_dim] and k [n_kv, n_kv_heads, head_dim] for
+/// which head h's score of key j is exactly score(h, j) at scale 1 (see
+/// above). Every query row sees the same scores; rows differ only in their
+/// causal prefix. Needs head_dim >= n_q_heads / n_kv_heads, and finite
+/// scores (0 * inf is NaN).
+ExactScores exact_scores(std::int64_t n_tokens, std::int64_t n_q_heads, std::int64_t n_kv_heads,
+                         std::int64_t head_dim, std::int64_t n_kv,
+                         const std::function<float(std::int64_t, std::int64_t)>& score) {
+  const std::int64_t group = n_q_heads / n_kv_heads;
+  REQUIRE(head_dim >= group);
+  ExactScores s{Tensor::zeros({n_tokens, n_q_heads, head_dim}),
+                Tensor::zeros({n_kv, n_kv_heads, head_dim})};
+  for (std::int64_t t = 0; t < n_tokens; ++t) {
+    for (std::int64_t h = 0; h < n_q_heads; ++h) s.q.f32()[s.q.offset(t, h, h % group)] = 1.0f;
+  }
+  for (std::int64_t j = 0; j < n_kv; ++j) {
+    for (std::int64_t h = 0; h < n_q_heads; ++h) {
+      s.k.f32()[s.k.offset(j, h / group, h % group)] = score(h, j);
+    }
+  }
+  return s;
+}
+
+/// ops::attention's output, written over NaN.
+Tensor ops_out(const Tensor& q, const Tensor& k, const Tensor& v, std::int64_t start_pos,
+               float scale) {
+  Tensor out = nan_filled(q.shape());
+  ops::attention(q, k, v, start_pos, scale, out);
+  return out;
+}
+
+Tensor ref_out(const Tensor& q, const Tensor& k, const Tensor& v, std::int64_t start_pos,
+               float scale) {
+  Tensor out = Tensor::zeros(q.shape());
+  ref::attention(q, k, v, start_pos, scale, out);
+  return out;
+}
+
+/// Fails unless out[t, h, :] is v[j, h / group, :] bit for bit.
+void check_row_is_v(const Tensor& out, std::int64_t t, std::int64_t h, const Tensor& v,
+                    std::int64_t j, std::int64_t group, const std::string& label) {
+  const std::int64_t head_dim = out.shape()[2];
+  for (std::int64_t d = 0; d < head_dim; ++d) {
+    const float got = out.f32()[out.offset(t, h, d)];
+    const float want = v.f32()[v.offset(j, h / group, d)];
+    if (!same_bits(got, want)) {
+      FAIL_CHECK(label << ": row " << t << " head " << h << " dim " << d << " is " << exact(got)
+                       << ", expected exactly v[" << j << "] = " << exact(want));
+      return;
+    }
+  }
+}
+
+/// One head of an output, [n_tokens, 1, head_dim].
+Tensor head_of(const Tensor& out, std::int64_t h) { return out.slice(1, h, 1).copy_contiguous(); }
+
+}  // namespace
+
+TEST_CASE("ops::attention: equal scores weigh every key alike, exactly, across key blocks") {
+  // Two ways to make every score equal: a zero query (every score 0) and
+  // identical keys (every score the same large dot product, computed by the
+  // same instructions). Every weight is then exp(0) = 1 exactly, so the
+  // output is the plain mean of the prefix's V rows. With V constant along
+  // the keys (small dyadic values, whose sums are exact) it is that constant,
+  // bit for bit, however many blocks the prefix spans.
+  struct Layout {
+    std::int64_t n_q_heads, n_kv_heads, head_dim;
+  };
+  const Layout layouts[] = {{9, 3, 64}, {6, 2, 17}, {12, 1, 36}};
+  std::uint64_t seed = 900;
+  for (const Layout& l : layouts) {
+    const std::int64_t group = l.n_q_heads / l.n_kv_heads;
+    const float scale = 1.0f / std::sqrt(static_cast<float>(l.head_dim));
+    for (const std::int64_t len : kEdgeLengths) {
+      const std::int64_t n_tokens = std::min<std::int64_t>(len, 3);
+      const std::int64_t start_pos = len - n_tokens;
+      const std::string label = "q heads " + std::to_string(l.n_q_heads) + ", kv heads " +
+                                std::to_string(l.n_kv_heads) + ", head_dim " +
+                                std::to_string(l.head_dim) + ", " + std::to_string(len) + " keys";
+      const Tensor v = random_tensor({len, l.n_kv_heads, l.head_dim}, ++seed);
+      Tensor v_const = Tensor::empty({len, l.n_kv_heads, l.head_dim});
+      for (std::int64_t j = 0; j < len; ++j) {
+        for (std::int64_t g = 0; g < l.n_kv_heads; ++g) {
+          for (std::int64_t d = 0; d < l.head_dim; ++d) {
+            v_const.f32()[v_const.offset(j, g, d)] =
+                0.25f * static_cast<float>((g * 7 + d) % 9 - 4);
+          }
+        }
+      }
+
+      // The mean of each row's prefix, in double.
+      Tensor mean = Tensor::zeros({n_tokens, l.n_q_heads, l.head_dim});
+      for (std::int64_t t = 0; t < n_tokens; ++t) {
+        const std::int64_t n_keys = start_pos + t + 1;
+        for (std::int64_t h = 0; h < l.n_q_heads; ++h) {
+          for (std::int64_t d = 0; d < l.head_dim; ++d) {
+            double sum = 0.0;
+            for (std::int64_t j = 0; j < n_keys; ++j) sum += v.f32()[v.offset(j, h / group, d)];
+            mean.f32()[mean.offset(t, h, d)] =
+                static_cast<float>(sum / static_cast<double>(n_keys));
+          }
+        }
+      }
+
+      const Tensor zero_q = Tensor::zeros({n_tokens, l.n_q_heads, l.head_dim});
+      const Tensor k = random_tensor({len, l.n_kv_heads, l.head_dim}, ++seed);
+      // Identical keys, and a query scaled up: scores in the tens.
+      Tensor same_k = Tensor::empty({len, l.n_kv_heads, l.head_dim});
+      for (std::int64_t j = 0; j < len; ++j) {
+        std::memcpy(same_k.f32() + same_k.offset(j, 0, 0), k.f32(),
+                    static_cast<std::size_t>(l.n_kv_heads * l.head_dim) * sizeof(float));
+      }
+      Tensor big_q = random_tensor({n_tokens, l.n_q_heads, l.head_dim}, ++seed);
+      for (std::int64_t i = 0; i < big_q.numel(); ++i) big_q.f32()[i] *= 30.0f;
+
+      const std::pair<const char*, const Tensor*> queries[] = {{"zero query", &zero_q},
+                                                               {"identical keys", &big_q}};
+      for (const auto& [name, q] : queries) {
+        const Tensor& keys = q == &zero_q ? k : same_k;
+        const std::string what = label + ", " + name;
+        assert_allclose(ops_out(*q, keys, v, start_pos, scale), mean, tol::kAttention,
+                        what + ": the mean of V");
+        check_against_ref(*q, keys, v, start_pos, scale, what);
+
+        const Tensor out = ops_out(*q, keys, v_const, start_pos, scale);
+        for (std::int64_t t = 0; t < n_tokens; ++t) {
+          for (std::int64_t h = 0; h < l.n_q_heads; ++h) {
+            check_row_is_v(out, t, h, v_const, 0, group, what + ", V constant along the keys");
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("ops::attention: a max that first appears in a later key block rescales all before it") {
+  // Five score profiles, one per query head of a group, so that the heads of
+  // one tile disagree about when, and whether, their max grows:
+  //   0  every key at -1000 but one, the peak, at 0 in a later block: the
+  //      correction underflows to exactly 0, and the earlier blocks' V rows,
+  //      1e6 each, must vanish without a trace
+  //   1  +30 at every new block: corrections of e^-30, compounded
+  //   2  1.0 in block 0, then one ulp more in each later block
+  //   3  5 in block 0, 4 in block 1, then 50 at the very last key (the
+  //      scalar tail of a partial block, for the longest row)
+  //   4  every key at -1000: equal, however negative
+  const std::int64_t n_tokens = 4;
+  const std::int64_t n_q_heads = 10;  // groups of 5: a tile of 3 and a tile of 2
+  const std::int64_t n_kv_heads = 2;
+  const std::int64_t head_dim = 33;
+  const std::int64_t group = n_q_heads / n_kv_heads;
+  std::uint64_t seed = 950;
+  for (const std::int64_t len : {129, 131, 257, 263, 300, 389}) {
+    const std::int64_t start_pos = len - n_tokens;
+    // Past block 0, and seen by at least the last row.
+    const std::int64_t peak = std::max<std::int64_t>(128, start_pos);
+    const auto score = [&](std::int64_t h, std::int64_t j) -> float {
+      switch (h % group) {
+        case 0: return j == peak ? 0.0f : -1000.0f;
+        case 1: return 30.0f * static_cast<float>(j / 128) + 0.25f * static_cast<float>(j % 7);
+        case 2: {
+          float s = 1.0f;
+          for (std::int64_t b = 0; b < j / 128; ++b) s = std::nextafter(s, 2.0f);
+          return s;
+        }
+        case 3:
+          if (j == len - 1) return 50.0f;
+          if (j == 3) return 5.0f;
+          return j == 140 ? 4.0f : 0.0f;
+        default: return -1000.0f;
+      }
+    };
+    const ExactScores s = exact_scores(n_tokens, n_q_heads, n_kv_heads, head_dim, len, score);
+    Tensor v = random_tensor({len, n_kv_heads, head_dim}, ++seed);
+    // Huge V rows wherever profile 0's weights must end up exactly 0.
+    for (std::int64_t j = 0; j < len; ++j) {
+      if (j == peak) continue;
+      for (std::int64_t g = 0; g < n_kv_heads; ++g) {
+        for (std::int64_t d = 0; d < head_dim; ++d) v.f32()[v.offset(j, g, d)] = 1e6f;
+      }
+    }
+    const std::string label = std::to_string(len) + " keys, peak at " + std::to_string(peak);
+    check_against_ref(s.q, s.k, v, start_pos, 1.0f, label);
+
+    const Tensor out = ops_out(s.q, s.k, v, start_pos, 1.0f);
+    for (std::int64_t t = 0; t < n_tokens; ++t) {
+      if (start_pos + t < peak) continue;
+      for (std::int64_t h = 0; h < n_q_heads; h += group) {
+        check_row_is_v(out, t, h, v, peak, group, label + ", profile 0");
+      }
+    }
+  }
+}
+
+TEST_CASE("ops::attention: scores more than 87.34 below the max weigh exactly 0, as documented") {
+  // attention_kernel.h: exp4 returns exactly 0 below -87.33654, where e^x
+  // leaves the normal floats, rather than a denormal. One KV head per query
+  // head and one gap per head: key `top` scores 0 and every other key -gap.
+  // The top key sits in block 0, or in a later block that the low keys come
+  // before (the correction from their max to 0 then goes through std::exp).
+  //
+  // With V rows of ordinary size, a gap of 87.34 or more gives the top
+  // key's V row bit for bit wherever the top key is, and everything agrees
+  // with ref::attention. With the other V rows at 1e35, a weight of ~1e-38
+  // per key becomes visible: below the threshold the kernel must then still
+  // agree with ref's std::exp, and above it, with the top key in block 0,
+  // still give the top row exactly. Between 87.34 and 103.97 ops and ref
+  // differ on such V by design (std::exp returns a denormal there), so that
+  // pair is not compared. (Not 1e37: 128 such rows overflow the kernel's
+  // unnormalized running sum, a limit far outside any real activation.)
+  const float flt_max = std::numeric_limits<float>::max();
+  const std::vector<float> gaps = {87.0f,  87.3f,  87.33f, 87.34f, 87.4f, 88.0f,
+                                   100.0f, 103.9f, 104.0f, 150.0f, 1e4f,  1e30f, flt_max};
+  const auto n_heads = static_cast<std::int64_t>(gaps.size());
+  const std::int64_t head_dim = 8;
+  const std::int64_t n_tokens = 2;
+  const std::int64_t len = 300;
+  const std::int64_t start_pos = len - n_tokens;
+  for (const std::int64_t top : {std::int64_t{0}, std::int64_t{77}, std::int64_t{200}, len - 2}) {
+    const auto score = [&](std::int64_t h, std::int64_t j) {
+      return j == top ? 0.0f : -gaps[static_cast<std::size_t>(h)];
+    };
+    const ExactScores s = exact_scores(n_tokens, n_heads, n_heads, head_dim, len, score);
+    for (const bool huge : {false, true}) {
+      Tensor v = random_tensor({len, n_heads, head_dim}, 960 + static_cast<std::uint64_t>(top));
+      if (huge) {
+        for (std::int64_t j = 0; j < len; ++j) {
+          if (j == top) continue;
+          for (std::int64_t i = 0; i < n_heads * head_dim; ++i) {
+            v.f32()[j * n_heads * head_dim + i] = 1e35f;
+          }
+        }
+      }
+      const std::string label = std::string(huge ? "other V rows 1e35" : "V rows N(0, 1)") +
+                                ", top key " + std::to_string(top);
+      const Tensor out = ops_out(s.q, s.k, v, start_pos, 1.0f);
+      const Tensor expected = ref_out(s.q, s.k, v, start_pos, 1.0f);
+      for (std::int64_t h = 0; h < n_heads; ++h) {
+        const float gap = gaps[static_cast<std::size_t>(h)];
+        const std::string what = label + ", gap " + exact(gap);
+        if (gap >= 87.34f && (!huge || top < 128)) {
+          for (std::int64_t t = 0; t < n_tokens; ++t) check_row_is_v(out, t, h, v, top, 1, what);
+        }
+        if (!huge || gap < 87.34f || gap >= 104.0f) {
+          assert_allclose(head_of(out, h), head_of(expected, h), tol::kAttention,
+                          what + ": ops vs ref");
+        }
+      }
+    }
+  }
+
+  // The max at +3e38 and the rest at -3e38: their difference overflows to
+  // -inf, whose weight is 0 as well, and the earlier block's correction is
+  // exp(-inf) = 0.
+  const ExactScores s = exact_scores(1, 1, 1, 4, 200, [](std::int64_t, std::int64_t j) {
+    return j == 150 ? 3e38f : -3e38f;
+  });
+  const Tensor v = random_tensor({200, 1, 4}, 970);
+  check_row_is_v(ops_out(s.q, s.k, v, 199, 1.0f), 0, 0, v, 150, 1, "ops, scores of +-3e38");
+  check_row_is_v(ref_out(s.q, s.k, v, 199, 1.0f), 0, 0, v, 150, 1, "ref, scores of +-3e38");
+}
+
+TEST_CASE("ops::attention: NaN and infinity reach exactly the outputs that read them") {
+  // attention_kernel.h documents that NaN propagates through the softmax and
+  // that a weight of e^-inf is 0. A non-finite input must therefore spoil
+  // exactly the outputs whose formula reads it, in ops and ref alike, and
+  // leave every other output as it was, bit for bit:
+  //   NaN in q[t, h, d]   ->  out[t, h, :]
+  //   NaN in k[j, g, d]   ->  out[t, h, :] for g's heads h and rows t that see j
+  //   NaN in v[j, g, d]   ->  out[t, h, d] for g's heads h and rows t that see j
+  //   +inf score          ->  as a NaN key: softmax divides inf by inf
+  //   -inf score          ->  weight 0, the output stays finite
+  //   every score -inf    ->  NaN, 0 / 0, in ops and ref alike
+  const std::int64_t n_tokens = 4;
+  const std::int64_t n_q_heads = 9;
+  const std::int64_t n_kv_heads = 3;
+  const std::int64_t head_dim = 64;
+  const std::int64_t group = n_q_heads / n_kv_heads;
+  const std::int64_t len = 300;
+  const std::int64_t start_pos = len - n_tokens;  // row t sees keys [0, 297 + t)
+  const float scale = 0.125f;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+
+  Tensor q = random_tensor({n_tokens, n_q_heads, head_dim}, 980);
+  // Dimension 0 of every query positive, so that an infinite key element
+  // there makes an infinite score of a known sign.
+  for (std::int64_t t = 0; t < n_tokens; ++t) {
+    for (std::int64_t h = 0; h < n_q_heads; ++h) {
+      float& x = q.f32()[q.offset(t, h, 0)];
+      x = std::abs(x) + 0.5f;
+    }
+  }
+  const Tensor k = random_tensor({len, n_kv_heads, head_dim}, 981);
+  const Tensor v = random_tensor({len, n_kv_heads, head_dim}, 982);
+  const Tensor clean = ops_out(q, k, v, start_pos, scale);
+  const Tensor clean_ref = ref_out(q, k, v, start_pos, scale);
+
+  /// Checks one implementation's output against its clean run: NaN exactly
+  /// where `spoiled` says, the clean bits everywhere else.
+  const auto check_spoiled = [&](const Tensor& out, const Tensor& before,
+                                 const std::function<bool(std::int64_t, std::int64_t,
+                                                          std::int64_t)>& spoiled,
+                                 const std::string& label) {
+    std::int64_t wrong = 0;
+    std::string first;
+    for (std::int64_t t = 0; t < n_tokens; ++t) {
+      for (std::int64_t h = 0; h < n_q_heads; ++h) {
+        for (std::int64_t d = 0; d < head_dim; ++d) {
+          const float got = out.f32()[out.offset(t, h, d)];
+          const bool ok = spoiled(t, h, d)
+                              ? std::isnan(got)
+                              : same_bits(got, before.f32()[before.offset(t, h, d)]);
+          if (!ok && wrong++ == 0) {
+            first = "row " + std::to_string(t) + " head " + std::to_string(h) + " dim " +
+                    std::to_string(d) + " is " + exact(got);
+          }
+        }
+      }
+    }
+    CHECK_MESSAGE(wrong == 0, label << ": " << wrong << " outputs wrong; first: " << first);
+  };
+  const auto both = [&](const Tensor& qq, const Tensor& kk, const Tensor& vv,
+                        const std::function<bool(std::int64_t, std::int64_t, std::int64_t)>& spoiled,
+                        const std::string& label) {
+    check_spoiled(ops_out(qq, kk, vv, start_pos, scale), clean, spoiled, "ops, " + label);
+    check_spoiled(ref_out(qq, kk, vv, start_pos, scale), clean_ref, spoiled, "ref, " + label);
+  };
+  const auto sees = [&](std::int64_t t, std::int64_t j) { return j <= start_pos + t; };
+
+  {  // NaN in one query element: one row of one head, not its tile mates.
+    Tensor bad = q.copy_contiguous();
+    bad.f32()[bad.offset(2, 4, 10)] = nan;
+    both(bad, k, v, [](std::int64_t t, std::int64_t h, std::int64_t) { return t == 2 && h == 4; },
+         "NaN in q[2, 4, 10]");
+  }
+  {  // NaN in one key element, in block 2: rows 1..3 of KV head 1's heads.
+    Tensor bad = k.copy_contiguous();
+    bad.f32()[bad.offset(297, 1, 5)] = nan;
+    both(q, bad, v,
+         [&](std::int64_t t, std::int64_t h, std::int64_t) { return h / group == 1 && sees(t, 297); },
+         "NaN in k[297, 1, 5]");
+  }
+  {  // NaN in one value element: one output dimension.
+    Tensor bad = v.copy_contiguous();
+    bad.f32()[bad.offset(10, 2, 7)] = nan;
+    both(q, k, bad,
+         [&](std::int64_t t, std::int64_t h, std::int64_t d) {
+           return h / group == 2 && d == 7 && sees(t, 10);
+         },
+         "NaN in v[10, 2, 7]");
+  }
+  {  // +inf score at key 150 of KV head 0: inf / inf.
+    Tensor bad = k.copy_contiguous();
+    bad.f32()[bad.offset(150, 0, 0)] = inf;
+    both(q, bad, v, [&](std::int64_t, std::int64_t h, std::int64_t) { return h / group == 0; },
+         "+inf in k[150, 0, 0]");
+  }
+  {  // -inf score at key 150 of KV head 1, in a block with finite scores:
+     // weight 0, so the same output as without that key, finite.
+    Tensor bad = k.copy_contiguous();
+    bad.f32()[bad.offset(150, 1, 0)] = -inf;
+    const Tensor out = ops_out(q, bad, v, start_pos, scale);
+    const Tensor expected = ref_out(q, bad, v, start_pos, scale);
+    for (std::int64_t i = 0; i < out.numel(); ++i) REQUIRE(std::isfinite(out.f32()[i]));
+    assert_allclose(out, expected, tol::kAttention, "-inf in k[150, 1, 0]: ops vs ref");
+    // Without the key: the same keys and values with key 150 dropped.
+    Tensor k_drop = Tensor::empty({len - 1, n_kv_heads, head_dim});
+    Tensor v_drop = Tensor::empty({len - 1, n_kv_heads, head_dim});
+    const std::size_t row = static_cast<std::size_t>(n_kv_heads * head_dim);
+    for (std::int64_t j = 0, o = 0; j < len; ++j) {
+      if (j == 150) continue;
+      std::memcpy(k_drop.f32() + o * n_kv_heads * head_dim, k.f32() + j * n_kv_heads * head_dim,
+                  row * sizeof(float));
+      std::memcpy(v_drop.f32() + o * n_kv_heads * head_dim, v.f32() + j * n_kv_heads * head_dim,
+                  row * sizeof(float));
+      ++o;
+    }
+    const Tensor dropped = ops_out(q, k_drop, v_drop, start_pos - 1, scale);
+    for (std::int64_t h = group; h < 2 * group; ++h) {
+      assert_allclose(head_of(out, h), head_of(dropped, h), tol::kAttention,
+                      "-inf in k[150, 1, 0]: head " + std::to_string(h) + " vs no key 150");
+    }
+  }
+  {  // Every score -inf: 0 / 0 in both.
+    Tensor bad = k.copy_contiguous();
+    for (std::int64_t j = 0; j < len; ++j) bad.f32()[bad.offset(j, 2, 0)] = -inf;
+    both(q, bad, v, [&](std::int64_t, std::int64_t h, std::int64_t) { return h / group == 2; },
+         "-inf in k[:, 2, 0]");
+  }
+}
+
+TEST_CASE("ops::attention: a leading key block of -inf scores weighs 0, as one -inf key does") {
+  // Every score of keys [0, 128), the kernel's whole first block, is -inf;
+  // the keys after it are ordinary. softmax gives the -inf keys weight 0
+  // (ref::attention does: its max is finite), so the output is attention
+  // over keys [128, n) alone, finite.
+  //
+  // BUG (found by this test): ops::attention returned NaN here. While every
+  // score seen is -inf the running max is -inf too, and the first block's
+  // weights were computed as exp(-inf - -inf) = exp(NaN), which no later
+  // block can wash out. A single -inf key, or a block that also holds a
+  // finite score, was fine (the case above). See the fix's commit.
+  const std::int64_t n_q_heads = 6;
+  const std::int64_t n_kv_heads = 2;
+  const std::int64_t head_dim = 40;
+  const float inf = std::numeric_limits<float>::infinity();
+  for (const std::int64_t n_lead : {128, 256}) {  // one or two whole leading blocks
+    for (const std::int64_t len : {n_lead + 1, n_lead + 77, n_lead + 300}) {
+      // Every row sees at least one finite score (a row of nothing but -inf
+      // is 0 / 0, NaN, in both: the case above).
+      const std::int64_t n_tokens = std::min<std::int64_t>(3, len - n_lead);
+      const std::int64_t start_pos = len - n_tokens;
+      Tensor q = random_tensor({n_tokens, n_q_heads, head_dim}, 990);
+      for (std::int64_t i = 0; i < q.numel(); i += head_dim) q.f32()[i] = std::abs(q.f32()[i]) + 0.5f;
+      Tensor k = random_tensor({len, n_kv_heads, head_dim}, 991);
+      const Tensor v = random_tensor({len, n_kv_heads, head_dim}, 992);
+      for (std::int64_t j = 0; j < n_lead; ++j) k.f32()[k.offset(j, 1, 0)] = -inf;
+      const std::string label = std::to_string(n_lead) + " leading -inf keys of " +
+                                std::to_string(len);
+
+      const Tensor out = ops_out(q, k, v, start_pos, 0.125f);
+      const Tensor expected = ref_out(q, k, v, start_pos, 0.125f);
+      std::int64_t non_finite = 0;
+      for (std::int64_t i = 0; i < expected.numel(); ++i) REQUIRE(std::isfinite(expected.f32()[i]));
+      for (std::int64_t i = 0; i < out.numel(); ++i) non_finite += std::isfinite(out.f32()[i]) ? 0 : 1;
+      CHECK_MESSAGE(non_finite == 0, label << ": " << non_finite << " of " << out.numel()
+                                           << " outputs are not finite");
+      assert_allclose(out, expected, tol::kAttention, label + ": ops vs ref");
+    }
   }
 }
