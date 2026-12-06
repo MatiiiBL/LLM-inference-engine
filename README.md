@@ -167,7 +167,7 @@ minillm: loaded models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) 
 it rounds every key and value once, when it is stored, so the output can
 differ from f32's. Attention widens them back exactly and computes in f32.
 Against an f32 cache, teacher-forced over the oracle prompts and their greedy
-continuations, it measured a mean KL of 9.2e-6 nats per position, with the
+continuations, it measured a mean KL of 1.0e-5 nats per position, with the
 same argmax at all 218 positions (`tol::kBf16Kv` in
 `tests/common/tolerances.h`). The paged KV cache stays f32.
 

@@ -174,10 +174,13 @@ inline constexpr KlBudget kQ8_0KlMean{1.0e-2, 4.0e-3, 2.5e-3};
 /// to fp32's. On the Q8_0 budget's prose (1060) and code (2748) corpora, for
 /// scale: KL mean 1.98e-5 / 2.01e-5, top-1 100% / 99.67% (9 near-ties). A
 /// store() that truncated instead of rounding to nearest measured 3.69e-5 on
-/// the oracle set (4.0x; 3.2x on prose and code).
+/// the oracle set (4.0x; 3.2x on prose and code). With the attention kernel
+/// that pairs prefill rows and splits long rows (both caches run it), the
+/// oracle set measured KL mean 1.04e-5 (80% of kl_mean), top-1 218 of 218,
+/// and the same greedy ids.
 ///
-///   kl_mean    1.3e-5: 1.4x the measured mean (71% used), so truncation is
-///              2.8x over it.
+///   kl_mean    1.3e-5: 1.4x the first measured mean (71% used), so
+///              truncation is 2.8x over it.
 ///   top1_rate  0.99: at most 2 of the 218 positions may change their
 ///              argmax. None does; at the code corpus's near-tie rate 0.7
 ///              would.
