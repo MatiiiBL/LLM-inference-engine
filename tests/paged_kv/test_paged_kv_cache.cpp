@@ -1623,25 +1623,34 @@ TEST_CASE("tiny model: past 512 positions, where attention splits rows, paging c
   // units than threads: the tiny model's decode steps (2 units) from 3
   // threads on, its 4-row verification pass (8 units) at 10. Through the
   // model, the paged passes must still give the own cache's logits bit for
-  // bit, and the logits must not depend on the thread count.
+  // bit, and the logits must not depend on the thread count. Past the
+  // 600-token prompt every row has three splits, the last one short.
+  constexpr std::int64_t kPrompt = 600;
+  constexpr std::int64_t kMaxLen = 640;
   ModelConfig cfg = tiny_config();
-  cfg.max_position_embeddings = 1024;
-  Model model(cfg, random_weights(cfg), 1024);
+  cfg.max_position_embeddings = kMaxLen;
+  Model model(cfg, random_weights(cfg), kMaxLen);
   const std::vector<std::int32_t> ids =
-      random_ids(1008, static_cast<std::int32_t>(cfg.vocab_size), 41);
+      random_ids(kPrompt + 8, static_cast<std::int32_t>(cfg.vocab_size), 41);
   const auto at = [&](std::int64_t i) { return ids.begin() + i; };
   std::vector<Pass> passes;
-  passes.push_back({std::vector<std::int32_t>(at(0), at(1000)), 0, false});
-  for (std::int64_t pos = 1000; pos < 1004; ++pos) passes.push_back({{*at(pos)}, pos, false});
-  passes.push_back({std::vector<std::int32_t>(at(1004), at(1008)), 1004, true});
-  passes.push_back({{ids[3], ids[2]}, 1005, true});  // a rewind over a rejected draft
-  passes.push_back({{ids[0]}, 1007, false});
+  passes.push_back({std::vector<std::int32_t>(at(0), at(kPrompt)), 0, false});
+  for (std::int64_t pos = kPrompt; pos < kPrompt + 4; ++pos) {
+    passes.push_back({{*at(pos)}, pos, false});
+  }
+  passes.push_back(
+      {std::vector<std::int32_t>(at(kPrompt + 4), at(kPrompt + 8)), kPrompt + 4, true});
+  passes.push_back({{ids[3], ids[2]}, kPrompt + 5, true});  // a rewind over a rejected draft
+  passes.push_back({{ids[0]}, kPrompt + 7, false});
 
+  // Under a sanitizer, one block size: a sanitized prefill is slow.
+  const std::vector<std::int64_t> block_sizes =
+      kSanitized ? std::vector<std::int64_t>{100} : std::vector<std::int64_t>{16, 100};
   std::vector<float> at_one_thread;  // the last pass's logits, own cache, 1 thread
   for (const int threads : {1, 4, 10}) {
     const ThreadCount thread_count(threads);
-    for (const std::int64_t bs : {16, 100}) {
-      PagedKVCache cache = PagedKVCache::for_model(cfg, bs, ceil_div(1024, bs) + 1);
+    for (const std::int64_t bs : block_sizes) {
+      PagedKVCache cache = PagedKVCache::for_model(cfg, bs, ceil_div(kMaxLen, bs) + 1);
       scramble_free_list(cache, static_cast<std::uint64_t>(threads * 1000 + bs));
       const SeqId seq = cache.create();
       check_paged_matches_own(model, cache, seq, passes,
