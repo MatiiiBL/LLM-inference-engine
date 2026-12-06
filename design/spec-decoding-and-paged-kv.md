@@ -378,12 +378,18 @@ existing `MINILLM_SKIP_WITHOUT_ORACLE` paths, which CI provides.
   drafter's; `probs` rows are `distribution()` of its logits.
 * **Greedy:** speculative ids equal plain greedy ids exactly, for every drafter
   and k in {1, 2, 4, 8}, on the tiny model and on SmolLM2 (oracle prompts;
-  ids against `p*_greedy_ids.npy` too).
+  ids against `p*_greedy_ids.npy` too), and with a repetition penalty on the
+  tiny model.
 * **Sampling:** on a tiny model with a small vocabulary (for example 8), with a
   draft model given different weights, enumerate the exact distribution of
   3-token continuations and run fixed-seed speculative generations
   (tens of thousands; the tiny model runs in microseconds). Chi-square at a
-  1e-6 critical value, under temperature with top-k / top-p.
+  1e-6 critical value, under temperature with top-k / top-p. Added after
+  review: a repetition penalty with a draft model (an n-gram draft only
+  copies ids the history already penalizes, so it cannot tell which history
+  a row was verified with), 4-token continuations at k = 3 so that a step
+  tests a third draft, and a draft and a decoder built from one set of
+  params, as the CLI builds them.
 * Stopping (eos inside an accepted run, `max_tokens`), stats consistency
   (Σ histogram = steps, accepted ≤ proposed), and the target's cache length
   after each step.
