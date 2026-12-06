@@ -65,6 +65,22 @@ inline constexpr Tolerance kMatmul{1e-4, 2e-4};
 /// abs 3.6e-7 on the three oracle cases, abs 1.3e-6 on the real layers, and
 /// at most abs 3.3e-6 from ref::attention across tests/attention, that one
 /// with logits near 100.
+///
+/// Rows of 512 keys or more are computed in splits of 256 keys whose
+/// partials are folded (split-K, src/attention/attention_kernel.h), which
+/// sums in a different order than the one-pass kernel did. No looser bound
+/// is needed: against ref::attention on N(0, 1) inputs, 9 query and 3 KV
+/// heads of 64, the worst element's share of this bound went, one-pass ->
+/// split (release, AppleClang 21 / arm64):
+///   2048 keys:  1.9% -> 1.4%  (max abs 3.9e-7 -> 2.1e-7)
+///   8192 keys:  1.9% -> 1.8%  (max abs 2.8e-7 -> 3.0e-7)
+///   49152 keys: 2.2% -> 1.6%  (max abs 2.7e-7 -> 1.9e-7)
+///   keys x 3, a peaked softmax, at 2048 / 8192 keys: 6.8% -> 6.3% and
+///   14.7% -> 11.4% (max abs 1.17e-5 -> 9.8e-6 and 1.61e-5 -> 1.56e-5)
+/// and 0.98-1.8% for 512 to 4096 keys, a 5-row pass and head_dim 128. A
+/// split costs each output element two more roundings, in its fold, and
+/// shortens the chain of terms it is accumulated over from every key to
+/// 256; the error stays put or shrinks.
 inline constexpr Tolerance kAttention{1e-4, 1e-5};
 
 /// RoPE at small positions. The reference reproduces transformers' inv_freq

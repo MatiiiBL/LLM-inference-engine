@@ -33,7 +33,7 @@ namespace {
 }
 
 /// One KV head's keys and values in one layer of a paged sequence, as a key
-/// source for attention_detail::attend(): key j is slot j % block_size of
+/// source for attention_detail::attend_keys(): key j is slot j % block_size of
 /// block table[j / block_size].
 struct PagedKeys {
   const float* k;  ///< this KV head's row in slot 0 of block 0 of the layer
