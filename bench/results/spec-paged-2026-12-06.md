@@ -60,6 +60,7 @@ nice -n 19 ./build/benchrel/bench/minillm_bench_spec --threads 2 --tokens 64 --r
 nice -n 19 ./build/benchrel/bench/minillm_bench_spec --threads 2 --tokens 64 --rounds 3 --k 1,2,3,4,6,8 --prompts prose,code --target bf16 # run spec-bf16-greedy      50 s
 nice -n 19 ./build/benchrel/bench/minillm_bench_paged --threads 2 --rounds 7 --block-sizes 16,8,32                                       # run paged-f32             33 s
 nice -n 19 ./build/fix/bench/minillm_bench_paged --memory-only                                                                    # run paged-memory          0.1 s
+nice -n 19 ./build/fix/bench/minillm_bench_paged --threads 2 --rounds 3 --decode-tokens 32 --prompt-tokens 1024 --block-sizes 16,8  # text only, 1024 context 31 s
 ```
 
 `paged-memory` is the block accounting alone (Release build in `build/fix`),
@@ -398,6 +399,17 @@ tokens another request already prefilled: 219.8 ms from nothing, 27.3 ms with
 a prefix-cache hit (128 positions reused, 16 computed), 8.32x faster to the
 first token (median per-round ratio, range 7.4x to 8.5x over 7 rounds).
 
+That is one short context: at 128 + 64 positions attention is a small share
+of a token's work, so these runs cannot see what paged_attention's walk over
+block runs costs. A shorter check at a 1024-token prompt (3 rounds, 32 decode
+steps, block sizes 16 and 8, load average 2.4 to 3.6; human-readable output
+only) measured 93.8 best tok/s on the own cache, 91.1 at block size 16 and
+91.5 at block size 8, median per-round ratios 0.958x and 0.963x. That is
+inside the noise band above, but both block sizes came out below 1, so a
+few percent of overhead at long contexts is plausible and not ruled out. The
+prefix-cache hit pays off more there: 1545.8 ms cold against 33.9 ms for a
+1040-token request with 1024 positions reused, 45.6x.
+
 ## What the numbers say
 
 * **n-gram drafting is the useful one here.** It costs no forward passes and
@@ -420,8 +432,10 @@ first token (median per-round ratio, range 7.4x to 8.5x over 7 rounds).
   slowdown at every k. A same-size quantized draft is the worst case for
   speculative decoding. The natural next experiment is SmolLM2-135M drafting
   for SmolLM2-360M or 1.7B, which `DraftModel` supports unchanged.
-* **The paged cache costs nothing measurable in decode speed** and, with
-  prefix sharing, needs a pool of 0.21x to 0.57x the KV bytes of
+* **The paged cache costs nothing measurable in decode speed at a short
+  context** (128-token prompt, 64 decode steps; at 1024 tokens a shorter
+  check measured 0.96x at block sizes 8 and 16, inside the noise) and,
+  with prefix sharing, needs a pool of 0.21x to 0.57x the KV bytes of
   exact-length contiguous caches in these scenarios, and 6% to 17% of what
   per-sequence 2048-position caches reserve. Block size 16 wastes 1.5% of
   the slots it allocates on lengths drawn from 64 to 1024, against 46% for
