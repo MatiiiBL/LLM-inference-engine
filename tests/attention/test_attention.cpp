@@ -47,6 +47,21 @@ Tensor nan_filled(const Shape& shape) {
 }
 
 
+/// Fails, naming the first differing element, unless `actual` and `expected`
+/// hold the same floats bit for bit. Both must be contiguous.
+void check_same_bits(const Tensor& actual, const Tensor& expected, const std::string& label) {
+  REQUIRE(actual.numel() == expected.numel());
+  const float* a = actual.f32();
+  const float* e = expected.f32();
+  for (std::int64_t i = 0; i < actual.numel(); ++i) {
+    if (std::memcmp(&a[i], &e[i], sizeof(float)) != 0) {
+      FAIL_CHECK(label << ": element " << i << " differs in its bits: " << a[i] << " vs "
+                       << e[i]);
+      return;
+    }
+  }
+}
+
 /// Runs ref:: and ops:: on the same inputs and compares the outputs.
 void check_against_ref(const Tensor& q, const Tensor& k, const Tensor& v, std::int64_t start_pos,
                        float scale, const std::string& label) {
@@ -237,6 +252,10 @@ TEST_CASE("ops::attention is bitwise identical at every thread count") {
       {"7 tokens after 30", 7, 9, 3, 30},
       {"multi-head, 7 tokens", 7, 4, 4, 5},
       {"decode at 49151", 1, 9, 3, 49151},
+      // Rows go in pairs: an odd count leaves row 0 alone, and at 126 the
+      // pair (1, 2) has its edge key open a key block.
+      {"13 tokens after 126, group 4", 13, 8, 2, 126},
+      {"2 tokens after 127, group 2", 2, 4, 2, 127},
   };
   const float scale = 1.0f / 8.0f;
   for (const Case& c : cases) {
@@ -350,6 +369,115 @@ TEST_CASE("ops::attention never reads past the causal prefix") {
     assert_allclose(decode, prefill.slice(0, t, 1), tol::kAttention,
                     "prefill row " + std::to_string(t) + " vs decode at " +
                         std::to_string(start_pos + t));
+  }
+}
+
+TEST_CASE("ops::attention prefill: each row is bit for bit a one-row pass at its position") {
+  // The kernel takes a prefill's rows two at a time, from the last, so that
+  // each K and V vector it loads serves both; row 0 goes alone when the row
+  // count is odd. The second row of a pair reads one key the first must not,
+  // its own: the causal edge. A row's arithmetic does not depend on the tile
+  // it is computed in, so every row of a pass must equal, bit for bit, the
+  // pass of that row alone at its own position (a decode step), and both
+  // must be close to ref.
+  //
+  // GQA groups 1 to 4 (4 is a tile of three heads and a tile of one);
+  // head_dims of whole slices, of whole and partial slices, with trailing
+  // scalar dimensions, and of nothing but those; odd and even row counts;
+  // and start positions that make the edge key of some pair the first of a
+  // 128-key block (start + t0 + 1 = 128 for the pair (t0, t0 + 1)), the last
+  // of one, or neither.
+  struct Layout {
+    std::int64_t n_q_heads, n_kv_heads, head_dim;
+  };
+  const Layout layouts[] = {
+      {2, 2, 64}, {4, 2, 64}, {9, 3, 64}, {8, 2, 64},  // groups 1, 2, 3, 4
+      {3, 3, 5},  {4, 2, 36}, {6, 2, 17}, {8, 2, 80}, {4, 1, 3},
+  };
+  const std::int64_t row_counts[] = {1, 2, 3, 5, 8, 13};
+  const std::int64_t starts[] = {0, 1, 125, 126, 127, 250};
+
+  std::uint64_t seed = 470;
+  for (const Layout& l : layouts) {
+    for (const std::int64_t n_tokens : row_counts) {
+      for (const std::int64_t start_pos : starts) {
+        const std::int64_t n_kv = start_pos + n_tokens;
+        const Tensor q = random_tensor({n_tokens, l.n_q_heads, l.head_dim}, seed++);
+        const Tensor k = random_tensor({n_kv, l.n_kv_heads, l.head_dim}, seed++);
+        const Tensor v = random_tensor({n_kv, l.n_kv_heads, l.head_dim}, seed++);
+        const float scale = 1.0f / std::sqrt(static_cast<float>(l.head_dim));
+        const std::string label =
+            "q heads " + std::to_string(l.n_q_heads) + ", kv heads " +
+            std::to_string(l.n_kv_heads) + ", head_dim " + std::to_string(l.head_dim) + ", " +
+            std::to_string(n_tokens) + " rows after " + std::to_string(start_pos);
+
+        Tensor prefill = nan_filled(q.shape());
+        ops::attention(q, k, v, start_pos, scale, prefill);
+        Tensor expected = Tensor::zeros(q.shape());
+        ref::attention(q, k, v, start_pos, scale, expected);
+        assert_allclose(prefill, expected, tol::kAttention, label + ": vs ref");
+
+        for (std::int64_t t = 0; t < n_tokens; ++t) {
+          Tensor row = nan_filled({1, l.n_q_heads, l.head_dim});
+          ops::attention(q.slice(0, t, 1), k, v, start_pos + t, scale, row);
+          check_same_bits(prefill.slice(0, t, 1), row,
+                          label + ": row " + std::to_string(t) + " vs the one-row pass");
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("ops::attention prefill: no row reads the key of the row after it") {
+  // Within a pair, the first row must not see the second row's key. Every
+  // key of the pass's own rows scores 32 and every older key 0, so row t's
+  // output is, to within e^-32, the plain mean of value rows start_pos ..
+  // start_pos + t: one key too many or too few moves it by ~1 / (t + 2).
+  // Every position past the pass is NaN, so a read beyond the last row's
+  // key shows too. The scores are exact in any summation order.
+  const std::int64_t n_tokens = 6;
+  const std::int64_t n_q_heads = 8;  // group 4: a tile of three heads and one of one
+  const std::int64_t n_kv_heads = 2;
+  const std::int64_t head_dim = 64;
+  for (const std::int64_t start_pos : {0, 125, 126, 127}) {
+    const std::int64_t needed = start_pos + n_tokens;
+    const std::int64_t n_kv = needed + 5;
+    Tensor q = Tensor::zeros({n_tokens, n_q_heads, head_dim});
+    Tensor k = Tensor::zeros({n_kv, n_kv_heads, head_dim});
+    Tensor v = random_tensor({n_kv, n_kv_heads, head_dim}, 480 + start_pos);
+    for (std::int64_t i = 0; i < q.numel(); ++i) q.f32()[i] = 1.0f;
+    for (std::int64_t j = 0; j < needed; ++j) {
+      for (std::int64_t g = 0; g < n_kv_heads; ++g) {
+        // Keys of the pass's rows score 32 (q . k = 64 * 0.5), older ones 0.
+        const float x = j >= start_pos ? 0.5f : 0.0f;
+        for (std::int64_t d = 0; d < head_dim; ++d) k.f32()[k.offset(j, g, d)] = x;
+      }
+    }
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for (std::int64_t i = needed * n_kv_heads * head_dim; i < n_kv * n_kv_heads * head_dim; ++i) {
+      k.f32()[i] = nan;
+      v.f32()[i] = nan;
+    }
+    const std::string label = "dominant edge keys after " + std::to_string(start_pos);
+    check_against_ref(q, k, v, start_pos, 1.0f, label);
+
+    // Each row t weighs keys start_pos .. start_pos + t equally and the rest
+    // by e^-32: its output is all but the mean of those value rows.
+    Tensor out = nan_filled(q.shape());
+    ops::attention(q, k, v, start_pos, 1.0f, out);
+    for (std::int64_t t = 0; t < n_tokens; ++t) {
+      for (std::int64_t h = 0; h < n_q_heads; ++h) {
+        const std::int64_t g = h / (n_q_heads / n_kv_heads);
+        for (std::int64_t d = 0; d < head_dim; ++d) {
+          double mean = 0.0;
+          for (std::int64_t j = start_pos; j <= start_pos + t; ++j) {
+            mean += v.f32()[v.offset(j, g, d)];
+          }
+          mean /= static_cast<double>(t + 1);
+          REQUIRE(std::fabs(out.f32()[out.offset(t, h, d)] - mean) < 1e-5);
+        }
+      }
+    }
   }
 }
 
