@@ -399,18 +399,24 @@ class BrokenDraft : public DraftSource {
 // ---------------------------------------------------------------------------
 
 /// Plain greedy decoding as src/cli/generate.h runs it: a prefill of the whole
-/// prompt, then one token per forward(), each id sample()'s argmax.
+/// prompt, then one token per forward(), each id sample()'s argmax with the
+/// prompt and the ids so far as the history. `params` must be greedy; its
+/// repetition penalty applies.
 std::vector<std::int32_t> plain_greedy(Model& model, std::span<const std::int32_t> prompt,
-                                       std::int64_t n_tokens) {
-  Sampler greedy(SamplingParams{});
+                                       std::int64_t n_tokens,
+                                       const SamplingParams& params = {}) {
+  REQUIRE(params.temperature <= 0.0f);
+  Sampler greedy(params);
   model.reset();
   std::span<const float> logits = model.forward(prompt, 0);
+  std::vector<std::int32_t> history(prompt.begin(), prompt.end());
   std::vector<std::int32_t> ids;
   std::vector<float> scratch;
   for (std::int64_t i = 0; i < n_tokens; ++i) {
     scratch.assign(logits.begin(), logits.end());
-    const std::int32_t next = greedy.sample(scratch, {});
+    const std::int32_t next = greedy.sample(scratch, history);
     ids.push_back(next);
+    history.push_back(next);
     if (i + 1 < n_tokens) logits = model.forward(std::span(&next, 1), model.kv_cache().seq_len());
   }
   return ids;
@@ -1048,6 +1054,56 @@ TEST_CASE("greedy on the tiny model: the decoder's ids are plain greedy's, every
   }
 }
 
+TEST_CASE("greedy with a repetition penalty: row i is chosen with the drafts before it as history") {
+  // The penalty makes each row's argmax depend on the history it is chosen
+  // with: the context plus exactly the drafts accepted before that row.
+  // Verifying with the step's starting context, or with every draft of the
+  // step, changes ids here.
+  ModelConfig cfg = tiny_config();
+  cfg.max_position_embeddings = 64;
+  const Weights w = spread_weights(cfg, 60);
+  Model target(cfg, w, 64);
+  Model reference(cfg, w, 64);
+  Model same(cfg, w, 64);
+  Model other(cfg, spread_weights(cfg, 61), 64);
+  constexpr std::int64_t kTokens = 40;
+
+  for (const float penalty : {1.3f, 2.0f}) {
+    SamplingParams params;
+    params.repetition_penalty = penalty;
+    for (const std::vector<std::int32_t>& prompt : {random_ids(5, 40, 62), random_ids(9, 40, 63)}) {
+      const std::vector<std::int32_t> expected = plain_greedy(reference, prompt, kTokens, params);
+      // The penalty must matter: unpenalized greedy goes elsewhere.
+      CHECK(expected != plain_greedy(reference, prompt, kTokens));
+      std::vector<std::int32_t> script = prompt;
+      script.insert(script.end(), expected.begin(), expected.end());
+      for (const std::int64_t k : {1, 2, 4, 8}) {
+        DraftModel agreeing(same, params);
+        DraftModel disagreeing(other, params);
+        NgramDraft ngram;
+        ScriptedDraft right(script, 40, ScriptedDraft::Mode::kRight);
+        ScriptedDraft wrong(script, 40, ScriptedDraft::Mode::kWrong);
+        const std::pair<const char*, DraftSource*> drafters[] = {
+            {"draft model, same weights", &agreeing},
+            {"draft model, other weights", &disagreeing},
+            {"n-gram", &ngram},
+            {"always right", &right},
+            {"always wrong", &wrong}};
+        for (const auto& [name, drafter] : drafters) {
+          const std::string label = std::string(name) + ", penalty " + std::to_string(penalty) +
+                                    ", k = " + std::to_string(k) + ", prompt of " +
+                                    std::to_string(prompt.size());
+          CAPTURE(label);
+          SpeculativeDecoder decoder(target, *drafter, params, SpeculativeParams{k});
+          assert_equal(decoder.generate(prompt, kTokens, -1).ids, expected, label);
+          if (drafter == &right) CHECK(decoder.stats().accepted == decoder.stats().proposed);
+          if (drafter == &agreeing) CHECK(decoder.stats().acceptance_rate() > 0.99);
+        }
+      }
+    }
+  }
+}
+
 TEST_CASE("the decoder stops at eos inside an accepted run, and after exactly max_tokens") {
   ModelConfig cfg = tiny_config();
   cfg.max_position_embeddings = 64;
@@ -1250,8 +1306,29 @@ TEST_CASE("sampling: top-k and top-p, with an unfiltered draft proposing outside
                   2, std::vector<std::int32_t>{3, 0, 6});
 }
 
+TEST_CASE("sampling: a repetition penalty, with a sampling draft model of other weights") {
+  // The penalty makes row i's p depend on its history, the context plus the
+  // drafts accepted before it, and the draft's own q on the drafts before
+  // it. Unlike an n-gram draft, which only copies ids the context already
+  // holds, a draft model proposes ids the history may not have penalized
+  // yet, so a row verified with the wrong history draws from the wrong p.
+  const ModelConfig cfg = small_vocab_config();
+  Model draft_model(cfg, spread_weights(cfg, 71), 16);
+  Model draft_reference(cfg, spread_weights(cfg, 71), 16);
+  const SamplingParams draft_params = sampling(1.0f, 0, 1.0f, 2.0f, 17);
+  DraftModel draft(draft_model, draft_params);
+  check_sequences("T = 1, penalty 2, other weights, k = 2", sampling(1.0f, 0, 1.0f, 2.0f, 18),
+                  draft, 2, std::vector<std::int32_t>{1, 5, 2}, &draft_reference, draft_params);
+  Model mild_model(cfg, spread_weights(cfg, 72), 16);
+  DraftModel mild(mild_model, sampling(0.9f, 0, 1.0f, 1.3f, 19));
+  check_sequences("T = 0.9, penalty 1.3, other weights, k = 2", sampling(0.9f, 0, 1.0f, 1.3f, 20),
+                  mild, 2, std::vector<std::int32_t>{4, 4, 6});
+}
+
 TEST_CASE("sampling: one-hot drafts, from n-grams and from a greedy draft model") {
-  // The repetition penalty makes row i's history matter.
+  // n-gram drafts copy ids from the context, so a repetition penalty
+  // penalizes them already; the case above is the one where the history
+  // changes which ids are penalized.
   NgramDraft ngram(2, 1);
   check_sequences("T = 1, penalty 1.3, n-gram, k = 2", sampling(1.0f, 0, 1.0f, 1.3f, 9), ngram, 2,
                   std::vector<std::int32_t>{3, 1, 3, 1, 3});
