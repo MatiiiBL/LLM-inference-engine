@@ -1619,3 +1619,72 @@ TEST_CASE("ops::attention: a leading key block of -inf scores weighs 0, as one -
     }
   }
 }
+
+TEST_CASE("ops::attention: a split of -inf scores weighs 0 in the fold, as a block of them does") {
+  // A row of 512 keys or more is computed in splits of 256 keys, each a
+  // fresh online softmax, whose partials merge_split() folds in split order.
+  // A split whose every score is -inf leaves max -inf and sum 0: it is
+  // empty, and must weigh 0 in the fold, as its keys do in ref::attention
+  // (whose max is finite) and in the unsplit kernel (the case above).
+  //
+  // BUG found in review, fixed in merge_split (attention_kernel.h): folding
+  // two empty partials took their factors as e^(-inf - -inf) = NaN, so a row
+  // whose first two splits scored -inf came out NaN, all of it, where ref
+  // gives a finite result.
+  //
+  // The -inf keys cover the first split, the first two, the first three,
+  // one or two in the middle, and the last two. Three rows make a pair and
+  // a row alone; four rows from 1023 keys make the pair (1024, 1025), whose
+  // second row's edge key is a split of its own. Every case also runs at
+  // every thread count, so the fold of run_split() (where the 4 units are
+  // fewer than the threads) is held to attend()'s, bit for bit.
+  const std::int64_t n_q_heads = 6;
+  const std::int64_t n_kv_heads = 2;
+  const std::int64_t head_dim = 40;
+  const float inf = std::numeric_limits<float>::infinity();
+  struct Case {
+    std::int64_t len;  // keys of the last row
+    std::int64_t n_tokens;
+    std::int64_t inf_begin;  // keys [inf_begin, inf_end) score -inf for KV head 1
+    std::int64_t inf_end;
+  };
+  const Case cases[] = {
+      {900, 3, 0, 256},    // splits [0, 256) [256, 512) [512, 768) [768, n): the first
+      {900, 3, 0, 512},    // the first two: the review's case
+      {900, 3, 0, 768},    // the first three
+      {900, 3, 256, 512},  // the second
+      {900, 3, 256, 768},  // the second and third
+      {900, 3, 512, 900},  // the last two
+      {1027, 4, 0, 512},   // rows of 1024 to 1027 keys
+      {1027, 4, 0, 768},
+  };
+  const auto count_non_finite = [](const Tensor& t) {
+    std::int64_t n = 0;
+    for (std::int64_t i = 0; i < t.numel(); ++i) n += std::isfinite(t.f32()[i]) ? 0 : 1;
+    return n;
+  };
+  std::uint64_t seed = 1000;
+  for (const Case& c : cases) {
+    const std::int64_t start_pos = c.len - c.n_tokens;
+    // Dimension 0 of every query positive, so that -inf there scores -inf.
+    Tensor q = random_tensor({c.n_tokens, n_q_heads, head_dim}, seed++);
+    for (std::int64_t i = 0; i < q.numel(); i += head_dim) {
+      q.f32()[i] = std::abs(q.f32()[i]) + 0.5f;
+    }
+    Tensor k = random_tensor({c.len, n_kv_heads, head_dim}, seed++);
+    const Tensor v = random_tensor({c.len, n_kv_heads, head_dim}, seed++);
+    for (std::int64_t j = c.inf_begin; j < c.inf_end; ++j) k.f32()[k.offset(j, 1, 0)] = -inf;
+    const std::string label = "keys [" + std::to_string(c.inf_begin) + ", " +
+                              std::to_string(c.inf_end) + ") of " + std::to_string(c.len) +
+                              " score -inf, " + std::to_string(c.n_tokens) + " rows";
+
+    const Tensor out =
+        check_thread_invariant(label, [&] { return ops_out(q, k, v, start_pos, 0.125f); });
+    const Tensor expected = ref_out(q, k, v, start_pos, 0.125f);
+    REQUIRE(count_non_finite(expected) == 0);
+    const std::int64_t non_finite = count_non_finite(out);
+    CHECK_MESSAGE(non_finite == 0, label << ": " << non_finite << " of " << out.numel()
+                                         << " outputs are not finite");
+    assert_allclose(out, expected, tol::kAttention, label + ": ops vs ref");
+  }
+}

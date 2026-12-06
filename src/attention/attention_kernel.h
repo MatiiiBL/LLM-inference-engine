@@ -619,14 +619,26 @@ void attend_keys(const float* q, std::int64_t q_stride, const Keys& keys, std::i
 /// attend_keys() leaves them: each side is rescaled to the larger of the two
 /// maxima and the two are added. One of the two factors is e^0, exactly 1.
 ///
+/// A side whose scores are all -inf (max -inf, sum 0, out 0, as
+/// softmax_block leaves a split of such keys) is empty and weighs exactly 0,
+/// as each of its keys does in the unsplit kernel. e^(max - m) says so
+/// already unless both sides are empty: m is then -inf too, and the factors
+/// would be e^(-inf + inf) = NaN, which turned the whole row NaN where the
+/// unsplit kernel and ref::attention give a finite result (a row whose
+/// first two splits score -inf). So an empty side's factor is 0 outright.
+/// Unless m is -inf, that is the very value e^(max - m) has, so no other
+/// fold changes by a bit; and a fold of empty sides stays empty (max -inf,
+/// sum 0) until a split with a finite score arrives.
+///
 /// The fold of a row's splits is always this function applied in split
 /// order, to the partials attend_keys() computed for them: attend() and
 /// run_split() differ only in where the partials are kept in between.
 inline void merge_split(float& max, float& sum, float* out, float part_max, float part_sum,
                         const float* part, std::int64_t head_dim) {
+  constexpr float kEmpty = -std::numeric_limits<float>::infinity();
   const float m = std::max(max, part_max);
-  const float a = std::exp(max - m);
-  const float b = std::exp(part_max - m);
+  const float a = max == kEmpty ? 0.0f : std::exp(max - m);
+  const float b = part_max == kEmpty ? 0.0f : std::exp(part_max - m);
   sum = sum * a + part_sum * b;
   for (std::int64_t d = 0; d < head_dim; ++d) out[d] = out[d] * a + part[d] * b;
   max = m;
