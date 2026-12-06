@@ -1,17 +1,23 @@
 // Model — the forward pass, assembled from the loader, the ops and the KV cache.
 //
 // The data flow is docs/ARCHITECTURE.md §4, step for step. The constructor
-// does every check that depends on the checkpoint, so forward() checks only
-// its own arguments and then runs straight through.
+// does every check that depends on the checkpoint, so a pass checks only its
+// own arguments and then runs straight through.
+//
+// Every pass is Impl::run() (model_impl.h), which reaches keys and values
+// through a KvBackend. This file holds the backend for the model's own
+// KVCache and the entry points that use it, forward() and forward_all();
+// paged_forward.cpp holds the PagedKVCache ones. forward_all() differs from
+// forward() only in how many rows go through the LM head.
 //
 // Memory: the weights are held by handle (Tensor copies share storage, so
 // nothing is copied, including the tied LM head). The projections and the
 // embedding may be BF16 or Q8_0 (convert_weights_bf16, quantize_weights_q8_0);
 // forward() never looks at a dtype, because ops::matmul and ops::embedding
 // dispatch on it. The KV cache and one Arena are allocated in the
-// constructor, both sized for max_seq_len; forward() rewinds the arena and
-// carves its buffers from it (src/model/scratch.h), so a pass never touches
-// the heap.
+// constructor, both sized for max_seq_len; a pass rewinds the arena and
+// carves its buffers from it (src/model/scratch.h), so it never touches the
+// heap.
 //
 // Keys and values are projected straight into the cache: positions
 // [start_pos, start_pos + n) of one layer are a contiguous [n, kv_dim] block,
@@ -32,10 +38,13 @@
 #include "minillm/model.h"
 #include "minillm/ops.h"
 #include "minillm/runtime.h"
+#include "model_impl.h"
 #include "scratch.h"
 
 namespace minillm {
 namespace {
+
+using model_detail::LayerWeights;
 
 [[noreturn]] void fail(const std::string& message) {
   throw std::runtime_error("Model: " + message);
@@ -122,38 +131,7 @@ class TensorBinder {
   std::set<std::string> used_;
 };
 
-/// One decoder layer's weights, by handle.
-struct LayerWeights {
-  Tensor input_norm;  ///< [hidden]
-  Tensor q_proj;      ///< [n_heads * head_dim, hidden]
-  Tensor k_proj;      ///< [n_kv_heads * head_dim, hidden]
-  Tensor v_proj;      ///< [n_kv_heads * head_dim, hidden]
-  Tensor o_proj;      ///< [hidden, n_heads * head_dim]
-  Tensor post_norm;   ///< [hidden]
-  Tensor gate_proj;   ///< [intermediate, hidden]
-  Tensor up_proj;     ///< [intermediate, hidden]
-  Tensor down_proj;   ///< [hidden, intermediate]
-};
-
 }  // namespace
-
-struct Model::Impl {
-  Impl(ModelConfig cfg, std::int64_t max_seq_len)
-      : config(std::move(cfg)),
-        cache(KVCache::for_model(config, max_seq_len)),
-        arena(model_detail::scratch_bytes(config, max_seq_len)),
-        attention_scale(config.attention_scale()) {}
-
-  ModelConfig config;
-  Tensor embed_tokens;  ///< [vocab, hidden]
-  std::vector<LayerWeights> layers;
-  Tensor final_norm;  ///< [hidden]
-  Tensor lm_head;     ///< [vocab, hidden]; the embed_tokens handle itself when tied
-  KVCache cache;
-  Arena arena;
-  float attention_scale;
-  Model::HiddenStateHook hook;
-};
 
 Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len) {
   check_config(cfg);
@@ -307,64 +285,53 @@ Model Model::from_dir(const std::filesystem::path& model_dir, std::int64_t max_s
   return Model(std::move(cfg), std::move(weights), max_seq_len);
 }
 
-std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std::int64_t start_pos) {
-  Impl& m = *impl_;
-  const ModelConfig& cfg = m.config;
-  KVCache& cache = m.cache;
+// ---------------------------------------------------------------------------
+// The pass
+// ---------------------------------------------------------------------------
 
-  // Every argument is checked before anything is written, so a rejected call
-  // leaves the cache and the previous call's logits exactly as they were.
-  const auto n = static_cast<std::int64_t>(tokens.size());
-  if (n == 0) bad_argument("forward: tokens is empty");
+void Model::Impl::check_tokens(std::span<const std::int32_t> tokens, const char* fn) const {
+  if (tokens.empty()) bad_argument(std::string(fn) + ": tokens is empty");
   for (std::size_t t = 0; t < tokens.size(); ++t) {
-    if (tokens[t] < 0 || tokens[t] >= cfg.vocab_size) {
-      bad_argument("forward: token id " + std::to_string(tokens[t]) + " at index " +
-                   std::to_string(t) + " is outside [0, " + std::to_string(cfg.vocab_size) + ")");
+    if (tokens[t] < 0 || tokens[t] >= config.vocab_size) {
+      bad_argument(std::string(fn) + ": token id " + std::to_string(tokens[t]) + " at index " +
+                   std::to_string(t) + " is outside [0, " + std::to_string(config.vocab_size) +
+                   ")");
     }
   }
-  if (start_pos < 0) bad_argument("forward: start_pos " + std::to_string(start_pos) + " is negative");
-  // Attention reads every position before start_pos, so they must all have
-  // been written. Starting earlier is fine: it overwrites from start_pos on.
-  if (start_pos > cache.seq_len()) {
-    bad_argument("forward: start_pos " + std::to_string(start_pos) + " is past the " +
-                 std::to_string(cache.seq_len()) +
-                 " cached positions, so the positions in between were never written");
-  }
-  if (n > cache.max_seq_len() - start_pos) {
-    bad_argument("forward: start_pos " + std::to_string(start_pos) + " + " + std::to_string(n) +
-                 " tokens exceeds the KV cache's " + std::to_string(cache.max_seq_len()) +
-                 " positions");
-  }
+}
 
-  m.arena.reset();
-  model_detail::Scratch s = model_detail::carve(m.arena, cfg, n);
+std::span<const float> Model::Impl::run(std::span<const std::int32_t> tokens,
+                                        std::int64_t start_pos, model_detail::KvBackend& kv,
+                                        std::int64_t logit_rows) {
+  const ModelConfig& cfg = config;
+  const auto n = static_cast<std::int64_t>(tokens.size());
+
+  arena.reset();
+  model_detail::Scratch s = model_detail::carve(arena, cfg, n, logit_rows);
   for (std::int64_t t = 0; t < n; ++t) s.positions[t] = start_pos + t;
   const std::span<const std::int64_t> positions(s.positions, static_cast<std::size_t>(n));
 
-  const std::int64_t len = start_pos + n;
   const std::int64_t n_layers = cfg.num_hidden_layers;
-  const Shape kv_rows{n, cfg.kv_dim()};
   const Shape kv_heads{n, cfg.num_key_value_heads, cfg.head_dim};
   // matmul sees q and the attention output as [n, n_heads * head_dim] rows.
   Tensor q_rows = s.q.reshape(Shape{n, cfg.q_dim()});
   const Tensor attn_rows = s.attn.reshape(Shape{n, cfg.q_dim()});
 
-  ops::embedding(m.embed_tokens, tokens, s.h);
+  ops::embedding(embed_tokens, tokens, s.h);
   for (std::int64_t l = 0; l < n_layers; ++l) {
     // The input to layer l; for l = 0 that is the embedding output.
-    if (m.hook) m.hook(l, s.h);
-    const LayerWeights& lw = m.layers[static_cast<std::size_t>(l)];
+    if (hook) hook(l, s.h);
+    const LayerWeights& lw = layers[static_cast<std::size_t>(l)];
 
     // ---- attention block ----
     ops::rmsnorm(s.h, lw.input_norm, cfg.rms_norm_eps, s.x);
     ops::matmul(s.x, lw.q_proj, q_rows);
-    Tensor k_new = Tensor::wrap(cache.k_slot(l, start_pos), kv_rows);
-    Tensor v_new = Tensor::wrap(cache.v_slot(l, start_pos), kv_rows);
+    auto [k_new, v_new] = kv.new_rows(l, s.k_stage, s.v_stage);
     ops::matmul(s.x, lw.k_proj, k_new);
     ops::matmul(s.x, lw.v_proj, v_new);
     Tensor k_rot = k_new.reshape(kv_heads);
     ops::rope(s.q, &k_rot, positions, cfg.rope_theta);
-    ops::attention(s.q, cache.k(l, len), cache.v(l, len), start_pos, m.attention_scale, s.attn);
+    kv.attend(l, s.q, attention_scale, s.attn);
     ops::matmul(attn_rows, lw.o_proj, s.x);
     ops::add(s.h, s.x, s.h);
 
@@ -376,14 +343,90 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
     ops::matmul(s.gate, lw.down_proj, s.x);
     ops::add(s.h, s.x, s.h);
   }
-  cache.set_seq_len(len);
 
   // Every row is normed, because the hook sees all of them; only the last
-  // row goes through the LM head.
-  ops::rmsnorm(s.h, m.final_norm, cfg.rms_norm_eps, s.h);
-  if (m.hook) m.hook(n_layers, s.h);
-  ops::matmul(s.h.slice(0, n - 1, 1), m.lm_head, s.logits);
-  return {s.logits.f32(), static_cast<std::size_t>(cfg.vocab_size)};
+  // logit_rows rows go through the LM head.
+  ops::rmsnorm(s.h, final_norm, cfg.rms_norm_eps, s.h);
+  if (hook) hook(n_layers, s.h);
+  ops::matmul(s.h.slice(0, n - logit_rows, logit_rows), lm_head, s.logits);
+  return {s.logits.f32(), static_cast<std::size_t>(logit_rows * cfg.vocab_size)};
+}
+
+// ---------------------------------------------------------------------------
+// The model's own KV cache
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// The model's own KVCache. Positions [start_pos, start_pos + n) of one layer
+/// are a contiguous [n, kv_dim] block of it, so the k_proj/v_proj matmuls
+/// write there and RoPE rotates the keys in place: nothing is staged.
+class OwnCache final : public model_detail::KvBackend {
+ public:
+  OwnCache(KVCache& cache, std::int64_t start_pos, std::int64_t n, std::int64_t kv_dim)
+      : cache_(cache), start_pos_(start_pos), n_(n), kv_dim_(kv_dim) {}
+
+  std::pair<Tensor, Tensor> new_rows(std::int64_t layer, const Tensor&, const Tensor&) override {
+    const Shape rows{n_, kv_dim_};
+    return {Tensor::wrap(cache_.k_slot(layer, start_pos_), rows),
+            Tensor::wrap(cache_.v_slot(layer, start_pos_), rows)};
+  }
+
+  void attend(std::int64_t layer, const Tensor& q, float scale, Tensor& out) override {
+    const std::int64_t len = start_pos_ + n_;
+    ops::attention(q, cache_.k(layer, len), cache_.v(layer, len), start_pos_, scale, out);
+  }
+
+ private:
+  KVCache& cache_;
+  std::int64_t start_pos_;
+  std::int64_t n_;
+  std::int64_t kv_dim_;
+};
+
+}  // namespace
+
+std::span<const float> Model::Impl::run_on_own_cache(std::span<const std::int32_t> tokens,
+                                                     std::int64_t start_pos, bool all_logits,
+                                                     const char* fn) {
+  const std::string name = fn;
+
+  // Every argument is checked before anything is written, so a rejected call
+  // leaves the cache and the previous call's logits exactly as they were.
+  check_tokens(tokens, fn);
+  const auto n = static_cast<std::int64_t>(tokens.size());
+  if (all_logits && n > Model::kMaxForwardAllTokens) {
+    bad_argument(name + ": " + std::to_string(n) + " tokens, but one call takes at most " +
+                 std::to_string(Model::kMaxForwardAllTokens) +
+                 " (Model::kMaxForwardAllTokens, the rows its logits scratch holds)");
+  }
+  if (start_pos < 0) bad_argument(name + ": start_pos " + std::to_string(start_pos) + " is negative");
+  // Attention reads every position before start_pos, so they must all have
+  // been written. Starting earlier is fine: it overwrites from start_pos on.
+  if (start_pos > cache.seq_len()) {
+    bad_argument(name + ": start_pos " + std::to_string(start_pos) + " is past the " +
+                 std::to_string(cache.seq_len()) +
+                 " cached positions, so the positions in between were never written");
+  }
+  if (n > cache.max_seq_len() - start_pos) {
+    bad_argument(name + ": start_pos " + std::to_string(start_pos) + " + " + std::to_string(n) +
+                 " tokens exceeds the KV cache's " + std::to_string(cache.max_seq_len()) +
+                 " positions");
+  }
+
+  OwnCache kv(cache, start_pos, n, config.kv_dim());
+  const std::span<const float> logits = run(tokens, start_pos, kv, all_logits ? n : 1);
+  cache.set_seq_len(start_pos + n);
+  return logits;
+}
+
+std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std::int64_t start_pos) {
+  return impl_->run_on_own_cache(tokens, start_pos, false, "forward");
+}
+
+std::span<const float> Model::forward_all(std::span<const std::int32_t> tokens,
+                                          std::int64_t start_pos) {
+  return impl_->run_on_own_cache(tokens, start_pos, true, "forward_all");
 }
 
 const ModelConfig& Model::config() const { return impl_->config; }

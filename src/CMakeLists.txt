@@ -40,10 +40,14 @@ add_library(minillm_ops STATIC
   ops/rope.cpp)
 target_link_libraries(minillm_ops PUBLIC minillm_ops_ref minillm_runtime)
 
-# --- attention: ops::attention + the KV cache (workflow 06) ----------------
+# --- attention: ops::attention + the KV cache (workflow 06), and the paged
+#     KV cache with its block allocator and paged_attention (paged KV) -----
 add_library(minillm_attention STATIC
   attention/attention.cpp
-  attention/kv_cache.cpp)
+  attention/block_allocator.cpp
+  attention/kv_cache.cpp
+  attention/paged_attention.cpp
+  attention/paged_kv_cache.cpp)
 target_link_libraries(minillm_attention PUBLIC minillm_ops)
 
 # --- loader: config.json + safetensors -> fp32 tensors (workflow 01) -------
@@ -63,13 +67,25 @@ add_library(minillm_sampling STATIC
   sampling/sampler.cpp)
 target_link_libraries(minillm_sampling PUBLIC minillm_common)
 
-# --- model: the forward pass, assembled from the modules above -------------
+# --- model: the forward pass, assembled from the modules above. The
+#     PagedKVCache overloads live in paged_forward.cpp (paged KV). -----------
 add_library(minillm_model STATIC
-  model/model.cpp)
+  model/model.cpp
+  model/paged_forward.cpp)
 target_link_libraries(minillm_model PUBLIC minillm_loader minillm_attention)
+
+# --- speculative: drafters and the speculative decoder (speculative) -------
+add_library(minillm_speculative STATIC
+  speculative/draft_model.cpp
+  speculative/ngram_draft.cpp
+  speculative/speculative_decoder.cpp)
+target_link_libraries(minillm_speculative PUBLIC minillm_model minillm_sampling)
 
 # --- cli: the `minillm` executable (workflow 09) ---------------------------
 add_executable(minillm_cli
   cli/main.cpp)
 set_target_properties(minillm_cli PROPERTIES OUTPUT_NAME minillm)
-target_link_libraries(minillm_cli PRIVATE minillm_model minillm_tokenizer minillm_sampling)
+# minillm_speculative (speculative decoding from the command line) brings
+# minillm_model and minillm_sampling with it. Naming them again here would
+# make Apple's linker warn about duplicate libraries.
+target_link_libraries(minillm_cli PRIVATE minillm_speculative minillm_tokenizer)

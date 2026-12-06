@@ -1,6 +1,10 @@
 // minillm — model.h
 //
-// The Llama forward pass. One sequence, no batching, fp32 compute.
+// The Llama forward pass. One sequence per call, no batching, fp32 compute.
+//
+// A pass runs against the model's own KVCache (forward, forward_all) or
+// against one sequence of a PagedKVCache (the overloads taking one). Both
+// run the same layers; only where keys and values live differs.
 //
 // THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md.
 
@@ -16,6 +20,7 @@
 #include "minillm/config.h"
 #include "minillm/kv_cache.h"
 #include "minillm/loader.h"
+#include "minillm/paged_kv_cache.h"
 #include "minillm/tensor.h"
 
 namespace minillm {
@@ -44,9 +49,15 @@ void quantize_weights_q8_0(Weights& weights, const ModelConfig& cfg);
 /// One forward pass (see docs/ARCHITECTURE.md for the full data flow):
 ///   h = embed_tokens[tokens]
 ///   for each layer: h += attn(rmsnorm(h)); h += mlp(rmsnorm(h))
-///   h = rmsnorm(h); logits = h · lm_headᵀ   (last token only)
+///   h = rmsnorm(h); logits = h · lm_headᵀ   (last token, or every token)
 class Model {
  public:
+  /// The most tokens one forward_all() call takes. Its logits scratch holds
+  /// this many rows of vocab_size floats (6.3 MB for SmolLM2's 49152), not
+  /// one row per position the model can cache. A speculative decoder
+  /// verifies k draft tokens with k + 1 rows, so k <= 31.
+  static constexpr std::int64_t kMaxForwardAllTokens = 32;
+
   /// Takes ownership of the weights. `max_seq_len` sizes the KV cache and is
   /// capped by cfg.max_position_embeddings.
   ///
@@ -82,15 +93,79 @@ class Model {
   /// decode are the same call — prefill passes the whole prompt with
   /// start_pos = 0, decode passes one token with start_pos = cache length.
   ///
+  /// start_pos may be anywhere in [0, kv_cache().seq_len()]. Below it, the
+  /// pass rewinds: positions from start_pos on are overwritten, and
+  /// seq_len() becomes start_pos + tokens.size(). That is all a speculative
+  /// decoder's rollback of rejected draft tokens takes; with no pass to run,
+  /// kv_cache().set_seq_len(len) rewinds alone.
+  ///
   /// Throws std::invalid_argument if tokens is empty, if an id is outside
-  /// [0, vocab_size), or if start_pos + tokens.size() exceeds the cache.
+  /// [0, vocab_size), if start_pos is negative or past kv_cache().seq_len(),
+  /// or if start_pos + tokens.size() exceeds the cache — every check before
+  /// anything is written, so a rejected call leaves the cache and the
+  /// previous call's logits as they were.
   std::span<const float> forward(std::span<const std::int32_t> tokens, std::int64_t start_pos);
+
+  /// forward(), returning the logits for EVERY token of the pass: a
+  /// [tokens.size() * vocab_size] span, row-major, whose row t (at offset
+  /// t * vocab_size) predicts the token after tokens[t], at position
+  /// start_pos + t + 1. Valid until the next pass of any kind. The layers run
+  /// exactly as in forward(); the last row is what forward() returns for the
+  /// same call, up to the reassociation ops::matmul may do when the LM head
+  /// runs on several rows at once (tol::kMatmul).
+  ///
+  /// This is the verification pass of speculative decoding: the last
+  /// accepted token plus k draft tokens in, k + 1 next-token distributions
+  /// out, for one pass over the weights.
+  ///
+  /// Throws like forward(), and std::invalid_argument if tokens.size() >
+  /// kMaxForwardAllTokens.
+  std::span<const float> forward_all(std::span<const std::int32_t> tokens,
+                                     std::int64_t start_pos);
+
+  /// forward() against sequence `seq` of `cache` instead of the model's own
+  /// KVCache, which the paged overloads neither read nor write. The pass:
+  ///
+  ///   cache.append(seq, start_pos, tokens)   rewinds to start_pos, makes room
+  ///   every layer: keys and values of the new positions through the block
+  ///                table, then paged_attention over [0, start_pos + n)
+  ///   cache.commit(seq)
+  ///
+  /// so a block another sequence shares is copied before it is written,
+  /// never changed under it. The logits, and every hidden state the hook
+  /// sees, are those forward() computes on the model's own cache for the
+  /// same tokens at the same positions, up to the reassociation
+  /// paged_attention may do (tol::kAttention per layer).
+  ///
+  /// One model serves any number of paged sequences, one pass at a time. A
+  /// paged sequence may grow to cfg.max_position_embeddings positions: only
+  /// one pass's tokens, which the model's scratch holds, are bounded by
+  /// max_seq_len.
+  ///
+  /// Throws std::invalid_argument if the cache's geometry (layers, KV heads,
+  /// head_dim) is not the model's, if tokens is empty or holds an id outside
+  /// [0, vocab_size), if tokens.size() exceeds kv_cache().max_seq_len(), if
+  /// start_pos is outside [0, cache.length(seq)], or if start_pos +
+  /// tokens.size() exceeds cfg.max_position_embeddings; std::out_of_range if
+  /// seq is not a live sequence of the cache; std::runtime_error if the
+  /// cache cannot supply the blocks. Every check happens before anything is
+  /// written.
+  std::span<const float> forward(PagedKVCache& cache, SeqId seq,
+                                 std::span<const std::int32_t> tokens, std::int64_t start_pos);
+
+  /// forward_all() against sequence `seq` of `cache`: the paged forward()
+  /// above, returning every token's logits as forward_all() does. Throws
+  /// like both.
+  std::span<const float> forward_all(PagedKVCache& cache, SeqId seq,
+                                     std::span<const std::int32_t> tokens,
+                                     std::int64_t start_pos);
 
   const ModelConfig& config() const;
   KVCache& kv_cache();
   const KVCache& kv_cache() const;
 
-  /// Clears the KV cache so the next forward() can start at position 0.
+  /// Clears the model's own KV cache so the next forward() can start at
+  /// position 0. A PagedKVCache is not the model's; erase its sequences.
   void reset();
 
   /// Observer for hidden states, used to compare against the oracle.

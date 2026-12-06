@@ -1,8 +1,9 @@
 // Model scratch — the buffers one forward pass works in. Private to src/model/.
 //
 // Every buffer a pass needs comes from one Arena that the Model sizes once,
-// in its constructor, for the worst case: a prefill of max_seq_len tokens.
-// forward() rewinds the arena and carves these buffers again for its own n,
+// in its constructor, for the worst case: a prefill of max_seq_len tokens,
+// with logits for min(Model::kMaxForwardAllTokens, max_seq_len) of them.
+// Each pass rewinds the arena and carves these buffers again for its own n,
 // so a pass never touches the heap and nothing is ever resized.
 //
 // scratch_bytes() and carve() must describe the same buffers in the same
@@ -39,11 +40,15 @@ struct Scratch {
   Tensor attn;              ///< [n, n_heads, head_dim] attention output
   Tensor gate;              ///< [n, intermediate] gate_proj, then silu(gate) * up
   Tensor up;                ///< [n, intermediate] up_proj
-  Tensor logits;            ///< [1, vocab] the last token's logits
+  Tensor k_stage;           ///< [n, kv_dim] new keys, for a KV backend that stages them
+  Tensor v_stage;           ///< [n, kv_dim] new values, likewise
+  Tensor logits;            ///< [logit_rows, vocab] the last logit_rows tokens' logits
 };
 
-/// Bytes an arena needs to carve() a Scratch for n tokens, padding included.
-inline std::size_t scratch_bytes(const ModelConfig& cfg, std::int64_t n) {
+/// Bytes an arena needs to carve() a Scratch for n tokens and logit_rows rows
+/// of logits, padding included.
+inline std::size_t scratch_bytes(const ModelConfig& cfg, std::int64_t n,
+                                 std::int64_t logit_rows = 1) {
   const auto floats = [](std::int64_t count) { return static_cast<std::size_t>(count) * sizeof(float); };
   const std::size_t sizes[] = {
       static_cast<std::size_t>(n) * sizeof(std::int64_t),  // positions
@@ -53,7 +58,9 @@ inline std::size_t scratch_bytes(const ModelConfig& cfg, std::int64_t n) {
       floats(n * cfg.q_dim()),                             // attn
       floats(n * cfg.intermediate_size),                   // gate
       floats(n * cfg.intermediate_size),                   // up
-      floats(cfg.vocab_size),                              // logits
+      floats(n * cfg.kv_dim()),                            // k_stage
+      floats(n * cfg.kv_dim()),                            // v_stage
+      floats(logit_rows * cfg.vocab_size),                 // logits
   };
   std::size_t used = 0;
   for (const std::size_t size : sizes) {
@@ -62,8 +69,10 @@ inline std::size_t scratch_bytes(const ModelConfig& cfg, std::int64_t n) {
   return used;
 }
 
-/// Carves the buffers for n tokens out of `arena`, in scratch_bytes() order.
-inline Scratch carve(Arena& arena, const ModelConfig& cfg, std::int64_t n) {
+/// Carves the buffers for n tokens and logit_rows rows of logits out of
+/// `arena`, in scratch_bytes() order.
+inline Scratch carve(Arena& arena, const ModelConfig& cfg, std::int64_t n,
+                     std::int64_t logit_rows = 1) {
   Scratch s;
   s.positions = arena.allocate_array<std::int64_t>(static_cast<std::size_t>(n));
   s.h = arena.tensor(Shape{n, cfg.hidden_size});
@@ -72,7 +81,9 @@ inline Scratch carve(Arena& arena, const ModelConfig& cfg, std::int64_t n) {
   s.attn = arena.tensor(Shape{n, cfg.num_attention_heads, cfg.head_dim});
   s.gate = arena.tensor(Shape{n, cfg.intermediate_size});
   s.up = arena.tensor(Shape{n, cfg.intermediate_size});
-  s.logits = arena.tensor(Shape{1, cfg.vocab_size});
+  s.k_stage = arena.tensor(Shape{n, cfg.kv_dim()});
+  s.v_stage = arena.tensor(Shape{n, cfg.kv_dim()});
+  s.logits = arena.tensor(Shape{logit_rows, cfg.vocab_size});
   return s;
 }
 

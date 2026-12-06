@@ -57,6 +57,7 @@
 #include "common/allclose.h"
 #include "common/oracle.h"
 #include "common/random.h"
+#include "common/tiny_model.h"
 #include "common/tolerances.h"
 #include "minillm/config.h"
 #include "minillm/kv_cache.h"
@@ -226,71 +227,9 @@ struct HookRecorder {
 };
 
 // ---------------------------------------------------------------------------
-// A tiny random model
+// A tiny random model: tiny_config(), tensor_shapes() and random_weights()
+// come from common/tiny_model.h.
 // ---------------------------------------------------------------------------
-
-/// Every dimension distinct, so a shape in an error message names one kind of
-/// tensor; GQA (2 query heads per KV head) and head_dim * n_heads != hidden,
-/// so neither can be assumed by accident.
-ModelConfig tiny_config() {
-  ModelConfig c;
-  c.vocab_size = 40;
-  c.hidden_size = 12;
-  c.intermediate_size = 20;
-  c.num_hidden_layers = 2;
-  c.num_attention_heads = 4;
-  c.num_key_value_heads = 2;
-  c.head_dim = 4;
-  c.max_position_embeddings = 32;
-  c.rms_norm_eps = 1e-5f;
-  c.rope_theta = 10000.0f;
-  c.tie_word_embeddings = true;
-  c.model_type = "llama";
-  return c;
-}
-
-/// Every tensor loader.h lists for `c`, with its shape, in loader.h order.
-std::vector<std::pair<std::string, Shape>> tensor_shapes(const ModelConfig& c) {
-  const std::int64_t h = c.hidden_size;
-  const std::int64_t inter = c.intermediate_size;
-  std::vector<std::pair<std::string, Shape>> out;
-  out.emplace_back("model.embed_tokens.weight", Shape{c.vocab_size, h});
-  for (std::int64_t i = 0; i < c.num_hidden_layers; ++i) {
-    const std::string p = "model.layers." + std::to_string(i) + ".";
-    out.emplace_back(p + "input_layernorm.weight", Shape{h});
-    out.emplace_back(p + "self_attn.q_proj.weight", Shape{c.q_dim(), h});
-    out.emplace_back(p + "self_attn.k_proj.weight", Shape{c.kv_dim(), h});
-    out.emplace_back(p + "self_attn.v_proj.weight", Shape{c.kv_dim(), h});
-    out.emplace_back(p + "self_attn.o_proj.weight", Shape{h, c.q_dim()});
-    out.emplace_back(p + "post_attention_layernorm.weight", Shape{h});
-    out.emplace_back(p + "mlp.gate_proj.weight", Shape{inter, h});
-    out.emplace_back(p + "mlp.up_proj.weight", Shape{inter, h});
-    out.emplace_back(p + "mlp.down_proj.weight", Shape{h, inter});
-  }
-  out.emplace_back("model.norm.weight", Shape{h});
-  if (!c.tie_word_embeddings) out.emplace_back("lm_head.weight", Shape{c.vocab_size, h});
-  return out;
-}
-
-/// Random weights for `c`: norm weights near 1 as in a real checkpoint, linear
-/// weights scaled by 1/sqrt(fan_in) so activations stay O(1) through the layers.
-Weights random_weights(const ModelConfig& c, std::uint64_t seed = 1) {
-  Weights w;
-  for (const auto& [name, shape] : tensor_shapes(c)) {
-    ++seed;
-    if (shape.ndim() == 1) {
-      w.insert(name, random_tensor_uniform(shape, seed, 0.8f, 1.2f));
-      continue;
-    }
-    Tensor t = random_tensor(shape, seed);
-    if (name != "model.embed_tokens.weight") {
-      const float scale = 1.0f / std::sqrt(static_cast<float>(shape[1]));
-      for (std::int64_t i = 0; i < t.numel(); ++i) t.f32()[i] *= scale;
-    }
-    w.insert(name, std::move(t));
-  }
-  return w;
-}
 
 /// `w` minus `drop`, plus `add` (which replaces a tensor of the same name).
 Weights edited(const Weights& w, std::initializer_list<std::string> drop,
@@ -570,15 +509,25 @@ TEST_CASE("scratch_bytes is exactly what carve takes from the arena") {
 
   for (const ModelConfig& cfg : {tiny_config(), smollm2_shape}) {
     for (const std::int64_t n : {1, 5, 7, 192}) {
-      CAPTURE(cfg.hidden_size);
-      CAPTURE(n);
-      Arena arena(model_detail::scratch_bytes(cfg, n));
-      const model_detail::Scratch s = model_detail::carve(arena, cfg, n);
-      CHECK(arena.peak() == arena.capacity());
-      CHECK(s.h.shape() == Shape{n, cfg.hidden_size});
-      CHECK(s.logits.shape() == Shape{1, cfg.vocab_size});
-      // The constructor sizes for max_seq_len, so every shorter pass must fit.
-      CHECK(model_detail::scratch_bytes(cfg, n) <= model_detail::scratch_bytes(cfg, n + 1));
+      // One row of logits (forward), or one per token (forward_all).
+      for (const std::int64_t rows : {std::int64_t{1}, std::min(n, Model::kMaxForwardAllTokens)}) {
+        CAPTURE(cfg.hidden_size);
+        CAPTURE(n);
+        CAPTURE(rows);
+        Arena arena(model_detail::scratch_bytes(cfg, n, rows));
+        const model_detail::Scratch s = model_detail::carve(arena, cfg, n, rows);
+        CHECK(arena.peak() == arena.capacity());
+        CHECK(s.h.shape() == Shape{n, cfg.hidden_size});
+        CHECK(s.k_stage.shape() == Shape{n, cfg.kv_dim()});
+        CHECK(s.v_stage.shape() == Shape{n, cfg.kv_dim()});
+        CHECK(s.logits.shape() == Shape{rows, cfg.vocab_size});
+        // The constructor sizes for max_seq_len tokens and the most rows of
+        // logits, so every smaller pass must fit.
+        CHECK(model_detail::scratch_bytes(cfg, n, rows) <=
+              model_detail::scratch_bytes(cfg, n + 1, rows));
+        CHECK(model_detail::scratch_bytes(cfg, n, rows) <=
+              model_detail::scratch_bytes(cfg, n, rows + 1));
+      }
     }
   }
 }
@@ -795,6 +744,82 @@ TEST_CASE("a start_pos before the cache length re-runs from there") {
   const std::span<const float> got = reused.forward(b, 0);
   CHECK(reused.kv_cache().seq_len() == 4);
   CHECK(std::equal(got.begin(), got.end(), expected.begin(), expected.end()));
+}
+
+// ===========================================================================
+// forward_all(): every token's logits, on the tiny model
+// ===========================================================================
+
+TEST_CASE("forward_all: row t is the logits of a pass that ends at token t") {
+  const ModelConfig cfg = tiny_config();
+  const Weights w = random_weights(cfg, 300);
+  const std::vector<std::int32_t> ids = random_ids(9, 40, 31);
+  const auto vocab = static_cast<std::size_t>(cfg.vocab_size);
+
+  /// The last-token logits of a fresh model's one-shot pass over ids[0, t].
+  const auto ending_at = [&](std::size_t t) {
+    Model fresh(cfg, w, 16);
+    const std::span<const float> l = fresh.forward(std::span(ids).first(t + 1), 0);
+    return std::vector<float>(l.begin(), l.end());
+  };
+
+  SUBCASE("a prefill") {
+    Model model(cfg, w, 16);
+    const std::span<const float> all = model.forward_all(ids, 0);
+    REQUIRE(all.size() == ids.size() * vocab);
+    CHECK(model.kv_cache().seq_len() == 9);
+    for (std::size_t t = 0; t < ids.size(); ++t) {
+      assert_allclose(all.subspan(t * vocab, vocab), ending_at(t), tol::kLogits,
+                      "forward_all row " + std::to_string(t));
+    }
+  }
+  SUBCASE("a verification pass after a prefill, then a rewind") {
+    Model model(cfg, w, 16);
+    model.forward(std::span(ids).first(5), 0);
+    const std::span<const float> all = model.forward_all(std::span(ids).subspan(5), 5);
+    REQUIRE(all.size() == 4 * vocab);
+    CHECK(model.kv_cache().seq_len() == 9);
+    for (std::size_t r = 0; r < 4; ++r) {
+      assert_allclose(all.subspan(r * vocab, vocab), ending_at(5 + r), tol::kLogits,
+                      "verification row " + std::to_string(r));
+    }
+    // Drop the last two positions, as a rejected draft would be, and redo
+    // them: the same logits as before.
+    const std::vector<float> row3(all.begin() + static_cast<std::ptrdiff_t>(3 * vocab), all.end());
+    model.kv_cache().set_seq_len(7);
+    const std::span<const float> again = model.forward_all(std::span(ids).subspan(7), 7);
+    CHECK(model.kv_cache().seq_len() == 9);
+    assert_allclose(again.subspan(vocab, vocab), row3, tol::kLogits, "row 3 after a rewind");
+  }
+  SUBCASE("the last row is forward()'s") {
+    Model a(cfg, w, 16);
+    Model b(cfg, w, 16);
+    const std::span<const float> all = a.forward_all(ids, 0);
+    const std::span<const float> last = b.forward(ids, 0);
+    assert_allclose(all.subspan((ids.size() - 1) * vocab, vocab), last, tol::kMatmul,
+                    "forward_all's last row against forward()");
+  }
+}
+
+TEST_CASE("forward_all takes at most kMaxForwardAllTokens tokens, and checks like forward()") {
+  ModelConfig cfg = tiny_config();
+  cfg.max_position_embeddings = 64;
+  Model model(cfg, random_weights(cfg), 64);
+  const std::vector<std::int32_t> ids = random_ids(Model::kMaxForwardAllTokens + 1, 40, 41);
+
+  const std::string too_many = thrown<std::invalid_argument>([&] { model.forward_all(ids, 0); });
+  CHECK(contains(too_many, "forward_all"));
+  CHECK(contains(too_many, "kMaxForwardAllTokens"));
+  CHECK(model.kv_cache().seq_len() == 0);
+
+  const std::span<const std::int32_t> most = std::span(ids).first(Model::kMaxForwardAllTokens);
+  CHECK(model.forward_all(most, 0).size() ==
+        static_cast<std::size_t>(Model::kMaxForwardAllTokens * cfg.vocab_size));
+  CHECK(contains(thrown<std::invalid_argument>([&] { model.forward_all({}, 0); }),
+                 "forward_all: tokens is empty"));
+  const std::int32_t one = 1;
+  CHECK(contains(thrown<std::invalid_argument>([&] { model.forward_all(std::span(&one, 1), 33); }),
+                 "past the 32 cached positions"));
 }
 
 // ===========================================================================

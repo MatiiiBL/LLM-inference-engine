@@ -251,6 +251,23 @@ std::int32_t Sampler::sample(std::span<float> logits, std::span<const std::int32
   return ids.back();  // unreachable: target < total, and this walk sums to exactly total
 }
 
+// The speculative decoder's view of the same stages (sampler.h) — owned by
+// the speculative-decoding workflow. The plan: factor stages 1-4 out of
+// sample() so that sample() and distribution() share them line for line.
+
+void Sampler::distribution(std::span<const float>, std::span<const std::int32_t>,
+                           std::span<float>) const {
+  throw std::logic_error("not implemented: Sampler::distribution (speculative workflow)");
+}
+
+std::int32_t Sampler::sample_from(std::span<const float>) {
+  throw std::logic_error("not implemented: Sampler::sample_from (speculative workflow)");
+}
+
+double Sampler::uniform() {
+  throw std::logic_error("not implemented: Sampler::uniform (speculative workflow)");
+}
+
 void Sampler::reset() { rng_.seed(params_.seed); }
 
 }  // namespace minillm

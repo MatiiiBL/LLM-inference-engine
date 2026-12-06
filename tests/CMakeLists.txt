@@ -86,3 +86,14 @@ minillm_add_test(model
 minillm_add_test(cli
   SOURCES cli/test_cli.cpp
   LIBS minillm_tokenizer minillm_sampling)
+
+# --- speculative decoding and the paged KV cache: one suite each -----------
+minillm_add_test(speculative
+  SOURCES speculative/test_speculative.cpp
+  LIBS minillm_speculative)
+
+# Links the model, not just the attention library: a paged pass is checked
+# against the same pass on the model's own cache.
+minillm_add_test(paged_kv
+  SOURCES paged_kv/test_paged_kv_cache.cpp
+  LIBS minillm_model)
