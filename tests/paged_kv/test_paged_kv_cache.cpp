@@ -24,10 +24,12 @@
 //     share one kernel, attention_kernel.h), within tol::kAttention of
 //     ref::attention, and thread-invariant, for block sizes that do and do
 //     not divide the length, over shuffled block tables and over tables
-//     that are contiguous, partly contiguous and permuted in the pool. The
-//     key source under it (PagedKeys, paged_keys.h) hands the kernel one run
-//     per stretch of blocks consecutive in the pool: checked against the
-//     maximal runs for every key range of such tables.
+//     that are contiguous, partly contiguous and permuted in the pool; and
+//     at 2048 keys, where rows are split along their keys and the splits
+//     spread over the threads, with block sizes that do and do not divide a
+//     split. The key source under it (PagedKeys, paged_keys.h) hands the
+//     kernel one run per stretch of blocks consecutive in the pool: checked
+//     against the maximal runs for every key range of such tables.
 //   * Model::forward / forward_all through the cache: the logits and hidden
 //     states of the same passes on the model's own cache, BIT FOR BIT, for
 //     block sizes 1, 7 and 16, prefill, decode, rewinds, two forks that
@@ -1665,6 +1667,54 @@ TEST_CASE("paged_attention pairs prefill rows exactly as ops::attention does") {
   }
 }
 
+TEST_CASE("paged_attention splits long rows as ops::attention does, at any thread count") {
+  // At 2048 keys a row is computed in splits of 256 keys, spread over the
+  // threads when the pass has fewer (row pair, KV head) units than threads
+  // (3 and 6 here). A split starts at a multiple of 256 keys whatever the block
+  // size, so paged and contiguous fold the same partials: bit for bit, with
+  // both thread-invariant. Block sizes 16 (which divides a split) and 130
+  // (which does not, so splits start and end mid block), over shuffled
+  // tables.
+  const std::int64_t len = 2048;
+  std::uint64_t seed = 200;
+  for (const std::int64_t bs : {16, 130}) {
+    for (const std::int64_t n_tokens : {1, 3}) {
+      const std::int64_t start_pos = len - n_tokens;
+      PagedKVCache cache(2, 3, 64, bs, ceil_div(len, bs) + 1);
+      scramble_free_list(cache, ++seed);
+      const SeqId s = random_sequence(cache, len, ++seed);
+      const Tensor q = random_tensor(Shape{n_tokens, 9, 64}, ++seed);
+      const std::string label = "block_size " + std::to_string(bs) + ", " +
+                                std::to_string(n_tokens) + " rows ending at " +
+                                std::to_string(len) + " keys";
+
+      Tensor k = Tensor::empty(Shape{len, 3, 64});
+      Tensor v = Tensor::empty(Shape{len, 3, 64});
+      cache.gather(s, 1, k, v);
+      const auto nan_filled = [&] {
+        Tensor out = Tensor::empty(q.shape());
+        std::fill_n(out.f32(), out.numel(), std::numeric_limits<float>::quiet_NaN());
+        return out;
+      };
+      const Tensor contiguous = check_thread_invariant(label + ", ops::attention", [&] {
+        Tensor out = nan_filled();
+        ops::attention(q, k, v, start_pos, 0.125f, out);
+        return out;
+      });
+      const Tensor paged = check_thread_invariant(label + ", paged_attention", [&] {
+        Tensor out = nan_filled();
+        paged_attention(q, cache, s, 1, start_pos, 0.125f, out);
+        return out;
+      });
+      const std::span<const float> got(paged.f32(), static_cast<std::size_t>(paged.numel()));
+      check_bitwise(got, {contiguous.f32(), got.size()}, label + ": paged vs ops::attention");
+      Tensor reference = Tensor::zeros(q.shape());
+      ref::attention(q, k, v, start_pos, 0.125f, reference);
+      assert_allclose(paged, reference, tol::kAttention, label + ": paged vs ref::attention");
+    }
+  }
+}
+
 TEST_CASE("paged_attention reads shared blocks, and checks its arguments as ops::attention does") {
   PagedKVCache cache(2, 2, 8, 4, 16);
   const SeqId a = random_sequence(cache, 10, 1);
@@ -2135,6 +2185,61 @@ TEST_CASE("tiny model: contiguous, partly and non-contiguous tables give the own
                                layout.order.begin()),
                     label);
       CHECK(cache.stats().cow_copies == 0);
+    }
+  }
+}
+
+TEST_CASE("tiny model: past 512 positions, where attention splits rows, paging changes no bit") {
+  // Attention computes a row of 512 keys or more in splits of 256 keys, and
+  // spreads the splits over the threads when a pass has fewer (row pair, KV
+  // head) units than threads: the tiny model's decode steps (2 units) from 3
+  // threads on, its 4-row verification pass (2 row pairs: 4 units) from 5. Through the
+  // model, the paged passes must still give the own cache's logits bit for
+  // bit, and the logits must not depend on the thread count. Past the
+  // 600-token prompt every row has three splits, the last one short.
+  constexpr std::int64_t kPrompt = 600;
+  constexpr std::int64_t kMaxLen = 640;
+  ModelConfig cfg = tiny_config();
+  cfg.max_position_embeddings = kMaxLen;
+  Model model(cfg, random_weights(cfg), kMaxLen);
+  const std::vector<std::int32_t> ids =
+      random_ids(kPrompt + 8, static_cast<std::int32_t>(cfg.vocab_size), 41);
+  const auto at = [&](std::int64_t i) { return ids.begin() + i; };
+  std::vector<Pass> passes;
+  passes.push_back({std::vector<std::int32_t>(at(0), at(kPrompt)), 0, false});
+  for (std::int64_t pos = kPrompt; pos < kPrompt + 4; ++pos) {
+    passes.push_back({{*at(pos)}, pos, false});
+  }
+  passes.push_back(
+      {std::vector<std::int32_t>(at(kPrompt + 4), at(kPrompt + 8)), kPrompt + 4, true});
+  passes.push_back({{ids[3], ids[2]}, kPrompt + 5, true});  // a rewind over a rejected draft
+  passes.push_back({{ids[0]}, kPrompt + 7, false});
+
+  // Under a sanitizer, one block size: a sanitized prefill is slow.
+  const std::vector<std::int64_t> block_sizes =
+      kSanitized ? std::vector<std::int64_t>{100} : std::vector<std::int64_t>{16, 100};
+  std::vector<float> at_one_thread;  // the last pass's logits, own cache, 1 thread
+  for (const int threads : {1, 4, 10}) {
+    const ThreadCount thread_count(threads);
+    for (const std::int64_t bs : block_sizes) {
+      PagedKVCache cache = PagedKVCache::for_model(cfg, bs, ceil_div(kMaxLen, bs) + 1);
+      scramble_free_list(cache, static_cast<std::uint64_t>(threads * 1000 + bs));
+      const SeqId seq = cache.create();
+      check_paged_matches_own(model, cache, seq, passes,
+                              std::to_string(threads) + " threads, block_size " +
+                                  std::to_string(bs));
+    }
+    model.reset();
+    std::vector<float> last;
+    for (const Pass& p : passes) {
+      last = copy_of(p.all ? model.forward_all(p.tokens, p.start_pos)
+                           : model.forward(p.tokens, p.start_pos));
+    }
+    if (threads == 1) {
+      at_one_thread = last;
+    } else {
+      check_bitwise(last, at_one_thread,
+                    std::to_string(threads) + " threads vs 1: the last pass's logits");
     }
   }
 }

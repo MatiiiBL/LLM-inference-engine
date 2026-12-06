@@ -7,8 +7,9 @@
 //   * Keys are visited in blocks of kKeyBlock. A head's scores for one block
 //     live on the stack; its running max and running sum are updated once
 //     per block, and the output accumulated so far is rescaled only when the
-//     max grows. The kernel therefore never allocates and has no length
-//     limit.
+//     max grows. The kernel therefore has no length limit, and allocates
+//     nothing but the split rows' scratch (below), which each thread keeps
+//     from call to call.
 //   * The query heads that share a KV head (one GQA group) are processed as
 //     tiles of up to kMaxTile heads, and up to kMaxRows adjacent query rows
 //     of a prefill go through the keys together, so every K or V vector
@@ -28,9 +29,34 @@
 //     the dot products out of 2-wide operations and cannot vectorize the
 //     reductions at all without -ffast-math, which this file does not need:
 //     every reassociation is written out explicitly.
-//   * Threads split the (row pair, KV head) units. Each unit's output rows
-//     are computed start to finish by one thread, exactly as on one thread,
-//     so the result does not depend on the thread count.
+//   * Threads split the (row pair, KV head) units: a unit is two adjacent
+//     query rows (or one, see run()) and every query head of one KV head's
+//     group. A prefill has hundreds of units, but a decode step has
+//     n_kv_heads of them (3 on SmolLM2) and a speculative verification pass
+//     a few times that, too few to keep every thread busy however long the
+//     context.
+//   * So a row of at least kSplitMinKeys keys is split along its keys
+//     (split-K, or flash-decoding): it is computed as consecutive splits of
+//     kSplitKeys keys, each a fresh online softmax that yields a partial
+//     (max, sum, unnormalized output) per head, and the partials are then
+//     folded in split order (merge_split) and normalized once. Where the
+//     splits are is a function of the row's key count alone — never of the
+//     thread count, the number of rows in the pass, the row it is paired
+//     with or where the keys live — and the fold is the same left fold in
+//     the same order whoever computes the partials. When a call has fewer
+//     units than threads, the splits are spread over the threads as work
+//     items of their own and folded after (run_split); otherwise each
+//     unit's thread computes its splits one after another, folding as it
+//     goes (attend). Both do the same arithmetic on the same values, so a
+//     row's output depends only on its query and its keys: it is the same at
+//     any thread count, and the same in a prefill or verification pass as in
+//     a one-token decode at its position.
+//
+//     The split changes the summation order, not just the schedule: a split
+//     row is not bit for bit what the unsplit kernel would give, and rows of
+//     fewer than kSplitMinKeys keys are computed exactly as before. A split
+//     row sits as close to ref::attention as an unsplit one, within
+//     tol::kAttention (see the measurements in tests/common/tolerances.h).
 //
 // Every row's result is the same bits whichever tile it is computed in.
 // Each score is one 4-lane chain of multiply-adds over head_dim's whole
@@ -40,18 +66,22 @@
 // order. Neither depends on the slice width, on the number of heads or rows
 // in the tile, or on which rows were paired. So a prefill row is bit for bit
 // the one-row decode at its position, and an odd row count, which leaves
-// one row unpaired, changes nothing.
+// one row unpaired, changes nothing. A pair of split rows goes through each
+// split together (attend_split()): the rows' splits are the same keys but
+// for the second row's edge key, which ends its last split or is a split of
+// its own.
 //
 // Where the keys live is the one other thing the two callers differ in, so
-// the kernel reads them through a key source (see attend()): a contiguous
-// view is one run of keys per block of kKeyBlock, a paged sequence one run
-// per stretch of that block lying in cache blocks that follow each other in
-// the pool (paged_keys.h). The kKeyBlock blocks themselves are the same
-// either way, and every score and every output element is accumulated over
-// the same keys in the same order whatever the runs are, so a source
-// changes where values are loaded from and nothing else: paged_attention
-// computes bit for bit what ops::attention computes on the same keys
-// gathered into one view.
+// the kernel reads them through a key source (see attend_keys()): a
+// contiguous view is one run of keys per block of kKeyBlock, a paged
+// sequence one run per stretch of that block lying in cache blocks that
+// follow each other in the pool (paged_keys.h). The kKeyBlock blocks
+// themselves are the same either way, and every score and every output
+// element is accumulated over the same keys in the same order whatever the
+// runs are, so a source changes where values are loaded from and nothing
+// else: paged_attention computes bit for bit what ops::attention computes
+// on the same keys gathered into one view. That includes split rows, whose
+// splits start at multiples of kSplitKeys whatever the source.
 
 #ifndef MINILLM_SRC_ATTENTION_ATTENTION_KERNEL_H
 #define MINILLM_SRC_ATTENTION_ATTENTION_KERNEL_H
@@ -63,6 +93,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <vector>
 
 #include "minillm/runtime.h"
 
@@ -88,6 +119,35 @@ inline constexpr std::int64_t kMaxRows = 2;
 /// registers. head_dim / 4 % slice_vecs trailing vectors take narrower
 /// slices of 4 and 1 vectors (see for_each_slice()).
 constexpr std::int64_t slice_vecs(std::int64_t n_q) { return n_q <= 3 ? 8 : 4; }
+
+/// Keys per split of a split row (see the top of this file). A multiple of
+/// kKeyBlock, so a split is whole key blocks but for the row's last one.
+/// Two blocks: a decode step's 3 units of 2048 keys make 24 work items,
+/// 6 per thread at 4 threads and 2-3 at 10, while a split costs one fresh
+/// start, one fold (two exps and 2 * head_dim multiply-adds per head) and
+/// head_dim + 2 floats of scratch per head, against its own 256 * 2 *
+/// head_dim multiply-adds per head.
+inline constexpr std::int64_t kSplitKeys = 256;
+/// Rows of fewer keys are not split, and compute exactly what they did
+/// before the split existed. Both constants are a starting point chosen by
+/// that arithmetic, not by timing it. They decide which rows' bits change,
+/// so retuning them means measuring against ref::attention again, not only
+/// timing (tests/common/tolerances.h, kAttention).
+inline constexpr std::int64_t kSplitMinKeys = 2 * kSplitKeys;
+static_assert(kSplitKeys % kKeyBlock == 0, "a split is whole key blocks");
+
+/// How many splits a row of n_keys keys is computed in: 1 below
+/// kSplitMinKeys, otherwise ceil(n_keys / kSplitKeys). A function of the key
+/// count and nothing else, which is what keeps split rows thread-invariant.
+inline std::int64_t n_splits(std::int64_t n_keys) {
+  return n_keys < kSplitMinKeys ? 1 : (n_keys + kSplitKeys - 1) / kSplitKeys;
+}
+
+/// Split c of a row of n_keys keys in `splits` splits is keys
+/// [c * kSplitKeys, split_end(c, splits, n_keys)).
+inline std::int64_t split_end(std::int64_t c, std::int64_t splits, std::int64_t n_keys) {
+  return c + 1 == splits ? n_keys : (c + 1) * kSplitKeys;
+}
 
 /// Four floats in one SIMD register: NEON on arm64, SSE on x86-64. GCC and
 /// Clang, the supported compilers, lower arithmetic on it directly to vector
@@ -381,7 +441,7 @@ struct ContiguousKeys {
   const float* v;
   std::int64_t v_stride;
 
-  /// The key source protocol attend() uses: calls
+  /// The key source protocol attend_keys() uses: calls
   /// f(offset, k, k_stride, v, v_stride, count) for runs of consecutive keys
   /// that together cover keys [begin, begin + n) in increasing order, the
   /// run's first key being key begin + offset. A run's keys are k_stride
@@ -392,27 +452,48 @@ struct ContiguousKeys {
   }
 };
 
-/// kRows adjacent query rows against one KV head, for a tile of kHeads
-/// consecutive query heads of that head's group. Row r reads keys
-/// [0, n_keys + r): the rows sit at consecutive positions, so the causal
-/// edge moves by one key per row.
+/// Where attend_keys() leaves a tile's partials. Row r's head h has its
+/// unnormalized output at out + r * out_stride + h * head_dim (head_dim
+/// floats), and its max and sum at max[r * ms_stride + h] and
+/// sum[r * ms_stride + h].
+struct Partial {
+  float* out;
+  std::int64_t out_stride;
+  float* max;
+  float* sum;
+  std::int64_t ms_stride;
+};
+
+/// kRows adjacent query rows against keys [begin, end) of one KV head, and
+/// with `edge` the last row also against key `end`, for a tile of kHeads
+/// consecutive query heads of that head's group: a fresh online softmax,
+/// left unnormalized. For each query vector (row r, head h) of the tile,
 ///
-///   q, out      row r's head h at r * row_stride + h * head_dim floats past
-///               q (or out); out is overwritten
-///   keys        that KV head's keys and values: a source with
-///               for_each_run(), as ContiguousKeys documents it
+///   max  the largest scaled score over its keys
+///   sum  the sum over its keys of e^(score - max)
+///   out  the sum over its keys of e^(score - max) * v
 ///
-/// The rows share every key below n_keys, and each K or V vector of those is
-/// loaded once for the whole tile. Key n_keys, the last one row 1 reads, is
-/// the one key row 0 must not: it goes through the one-row kernels for row 1
-/// alone, after the shared keys of its block, so in its place in key order.
-/// If it opens a block of its own, row 0 sits that block out. A run boundary
-/// inside a block of kKeyBlock keys changes nothing but where the loads come
-/// from: each score and each output element is still summed over the same
-/// terms in the same order.
+/// out / sum is that row and head's attention over those keys alone.
+///
+///   q     row r's head h at r * q_stride + h * head_dim floats past q
+///   keys  that KV head's keys and values: a source with for_each_run(),
+///         as ContiguousKeys documents it
+///   p     where the partials go; every one of them is overwritten
+///
+/// Rows at consecutive positions see one key more each, so a pair's second
+/// row reads key `end` where the first must not: edge says whether this
+/// range holds it. The rows share every key below end, and each K or V
+/// vector of those is loaded once for the whole tile. The edge key goes
+/// through the one-row kernels for the last row alone, after the shared
+/// keys of its block, so in its place in key order. If it opens a block of
+/// its own, the other row sits that block out. A run boundary inside a
+/// block of kKeyBlock keys changes nothing but where the loads come from:
+/// each score and each output element is still summed over the same terms
+/// in the same order.
 template <std::int64_t kRows, std::int64_t kHeads, class Keys>
-void attend(const float* q, float* out, std::int64_t row_stride, const Keys& keys,
-            std::int64_t n_keys, std::int64_t head_dim, float scale) {
+void attend_keys(const float* q, std::int64_t q_stride, const Keys& keys, std::int64_t begin,
+                 std::int64_t end, bool edge, std::int64_t head_dim, float scale,
+                 const Partial& p) {
   static_assert(kRows == 1 || kRows == 2, "the causal edge below handles one or two rows");
   constexpr std::int64_t kQ = kRows * kHeads;
   float s[kQ * kKeyBlock];
@@ -424,41 +505,39 @@ void attend(const float* q, float* out, std::int64_t row_stride, const Keys& key
     running_sum[x] = 0.0f;
   }
   for (std::int64_t r = 0; r < kRows; ++r) {
-    std::fill_n(out + r * row_stride, kHeads * head_dim, 0.0f);
+    std::fill_n(p.out + r * p.out_stride, kHeads * head_dim, 0.0f);
   }
 
-  const std::int64_t n_last = n_keys + kRows - 1;  // keys of the tile's last row
-  for (std::int64_t j0 = 0; j0 < n_last; j0 += kKeyBlock) {
+  // The last row's own slice of the tile, for the edge key.
+  float* const s_last = s + (kRows - 1) * kHeads * kKeyBlock;
+  f32x4* const part_last = part + (kRows - 1) * kHeads * kKeyBlock;
+  const float* const q_last = q + (kRows - 1) * q_stride;
+  float* const out_last = p.out + (kRows - 1) * p.out_stride;
+
+  const std::int64_t n_last = end + (edge ? 1 : 0);  // the last row's keys end here
+  for (std::int64_t j0 = begin; j0 < n_last; j0 += kKeyBlock) {
     // Keys of this block that every row reads, and that the last row reads.
-    // With two rows, n_tail > n_shared by the one key, n_keys, if this block
+    // With the edge, n_tail > n_shared by the one key, end, if this block
     // holds it, and n_shared is 0 if the block holds nothing else.
-    const std::int64_t n_shared = std::clamp<std::int64_t>(n_keys - j0, 0, kKeyBlock);
+    const std::int64_t n_shared = std::clamp<std::int64_t>(end - j0, 0, kKeyBlock);
     const std::int64_t n_tail = std::min(kKeyBlock, n_last - j0);
-    // The last row's own slice of the tile, for the edge key. Used only when
-    // kRows > 1.
-    [[maybe_unused]] const std::int64_t n_edge = n_tail - n_shared;
-    [[maybe_unused]] float* const s_last = s + (kRows - 1) * kHeads * kKeyBlock;
-    [[maybe_unused]] f32x4* const part_last = part + (kRows - 1) * kHeads * kKeyBlock;
-    [[maybe_unused]] const float* const q_last = q + (kRows - 1) * row_stride;
-    [[maybe_unused]] float* const out_last = out + (kRows - 1) * row_stride;
+    const std::int64_t n_edge = n_tail - n_shared;
 
     if (n_shared > 0) {
       keys.for_each_run(j0, n_shared,
                         [&](std::int64_t jr, const float* k, std::int64_t k_stride, const float*,
                             std::int64_t, std::int64_t n) {
-                          run_scores<kRows, kHeads>(q, row_stride, head_dim, k, k_stride, n, part,
+                          run_scores<kRows, kHeads>(q, q_stride, head_dim, k, k_stride, n, part,
                                                     s, jr);
                         });
     }
-    if constexpr (kRows > 1) {
-      if (n_edge > 0) {
-        keys.for_each_run(j0 + n_shared, n_edge,
-                          [&](std::int64_t jr, const float* k, std::int64_t k_stride,
-                              const float*, std::int64_t, std::int64_t n) {
-                            run_scores<1, kHeads>(q_last, row_stride, head_dim, k, k_stride, n,
-                                                  part_last, s_last, n_shared + jr);
-                          });
-      }
+    if (n_edge > 0) {
+      keys.for_each_run(j0 + n_shared, n_edge,
+                        [&](std::int64_t jr, const float* k, std::int64_t k_stride, const float*,
+                            std::int64_t, std::int64_t n) {
+                          run_scores<1, kHeads>(q_last, q_stride, head_dim, k, k_stride, n,
+                                                part_last, s_last, n_shared + jr);
+                        });
     }
 
     for (std::int64_t r = 0; r < kRows; ++r) {
@@ -466,51 +545,327 @@ void attend(const float* q, float* out, std::int64_t row_stride, const Keys& key
       if (n_block == 0) continue;
       for (std::int64_t h = 0; h < kHeads; ++h) {
         const std::int64_t x = r * kHeads + h;
-        softmax_block(s + x * kKeyBlock, n_block, scale, j0 == 0, running_max[x],
-                      running_sum[x], out + r * row_stride + h * head_dim, head_dim);
+        softmax_block(s + x * kKeyBlock, n_block, scale, j0 == begin, running_max[x],
+                      running_sum[x], p.out + r * p.out_stride + h * head_dim, head_dim);
       }
     }
 
-    // Unnormalized; divided by the running sum once all blocks are in.
+    // Unnormalized; the caller divides by the sum once every key is in.
     if (n_shared > 0) {
       keys.for_each_run(j0, n_shared,
                         [&](std::int64_t jr, const float*, std::int64_t, const float* v,
                             std::int64_t v_stride, std::int64_t n) {
-                          run_weighted_sum<kRows, kHeads>(s, jr, v, v_stride, n, out, row_stride,
-                                                          head_dim);
+                          run_weighted_sum<kRows, kHeads>(s, jr, v, v_stride, n, p.out,
+                                                          p.out_stride, head_dim);
                         });
     }
-    if constexpr (kRows > 1) {
-      if (n_edge > 0) {
-        keys.for_each_run(j0 + n_shared, n_edge,
-                          [&](std::int64_t jr, const float*, std::int64_t, const float* v,
-                              std::int64_t v_stride, std::int64_t n) {
-                            run_weighted_sum<1, kHeads>(s_last, n_shared + jr, v, v_stride, n,
-                                                        out_last, row_stride, head_dim);
-                          });
-      }
+    if (n_edge > 0) {
+      keys.for_each_run(j0 + n_shared, n_edge,
+                        [&](std::int64_t jr, const float*, std::int64_t, const float* v,
+                            std::int64_t v_stride, std::int64_t n) {
+                          run_weighted_sum<1, kHeads>(s_last, n_shared + jr, v, v_stride, n,
+                                                      out_last, p.out_stride, head_dim);
+                        });
     }
   }
 
   for (std::int64_t r = 0; r < kRows; ++r) {
     for (std::int64_t h = 0; h < kHeads; ++h) {
-      float* oh = out + r * row_stride + h * head_dim;
-      const float sum = running_sum[r * kHeads + h];
-      for (std::int64_t d = 0; d < head_dim; ++d) oh[d] /= sum;
+      p.max[r * p.ms_stride + h] = running_max[r * kHeads + h];
+      p.sum[r * p.ms_stride + h] = running_sum[r * kHeads + h];
     }
   }
 }
 
-/// attend() for a tile of `tile` heads, 1 <= tile <= kMaxTile.
-template <std::int64_t kRows, class Keys>
-void attend_tile(std::int64_t tile, const float* q, float* out, std::int64_t row_stride,
-                 const Keys& keys, std::int64_t n_keys, std::int64_t head_dim, float scale) {
-  static_assert(kMaxTile == 3, "instantiate attend<> for every tile size");
-  switch (tile) {
-    case 3: attend<kRows, 3>(q, out, row_stride, keys, n_keys, head_dim, scale); break;
-    case 2: attend<kRows, 2>(q, out, row_stride, keys, n_keys, head_dim, scale); break;
-    default: attend<kRows, 1>(q, out, row_stride, keys, n_keys, head_dim, scale); break;
+/// Folds the next split's partial of one head (part_max, part_sum, part)
+/// into the head's state so far (max, sum, out), both unnormalized as
+/// attend_keys() leaves them: each side is rescaled to the larger of the two
+/// maxima and the two are added. One of the two factors is e^0, exactly 1.
+///
+/// The fold of a row's splits is always this function applied in split
+/// order, to the partials attend_keys() computed for them: attend() and
+/// run_split() differ only in where the partials are kept in between.
+inline void merge_split(float& max, float& sum, float* out, float part_max, float part_sum,
+                        const float* part, std::int64_t head_dim) {
+  const float m = std::max(max, part_max);
+  const float a = std::exp(max - m);
+  const float b = std::exp(part_max - m);
+  sum = sum * a + part_sum * b;
+  for (std::int64_t d = 0; d < head_dim; ++d) out[d] = out[d] * a + part[d] * b;
+  max = m;
+}
+
+/// out /= sum: the last step of every row, split or not.
+inline void normalize(float* out, float sum, std::int64_t head_dim) {
+  for (std::int64_t d = 0; d < head_dim; ++d) out[d] /= sum;
+}
+
+/// Scratch for split rows, one per thread and kept between calls, like the
+/// matmul panels (ops/f32_panel.h): a call allocates only while it is longer
+/// than every call before it on its thread.
+struct SplitScratch {
+  /// attend(): one split's partial output for a tile, up to kMaxRows *
+  /// kMaxTile * head_dim floats.
+  std::vector<float> part;
+  /// run_split(): where each unit's work items start, and their partials.
+  std::vector<std::int64_t> first;
+  std::vector<float> partials;
+};
+
+inline SplitScratch& split_scratch() {
+  thread_local SplitScratch scratch;
+  return scratch;
+}
+
+/// Split c of kRows adjacent query rows against one KV head, row r reading
+/// keys [0, n_keys + r), for a tile of kHeads heads: attend_keys() of each
+/// row's split c, into p. Requires c < n_splits(n_keys + kRows - 1), the
+/// last row's split count.
+///
+/// Row r's split c, if it has one (c < n_splits(n_keys + r)), is keys
+/// [c * kSplitKeys, split_end(c, n_splits(n_keys + r), n_keys + r)): the
+/// same keys whether the row is paired or not. A pair's rows have the same
+/// splits but for the edge key, n_keys: it ends the second row's last split,
+/// which the rows then go through together with the edge (attend_keys()),
+/// or, when n_keys is a multiple of kSplitKeys, is a split of its own that
+/// the second row goes through alone. Only rows of kSplitMinKeys - 1 and
+/// kSplitMinKeys keys split differently (one split against two); they go
+/// through their splits a row at a time. Each row's partial is the same
+/// bits either way.
+template <std::int64_t kRows, std::int64_t kHeads, class Keys>
+void attend_split(const float* q, std::int64_t q_stride, const Keys& keys, std::int64_t n_keys,
+                  std::int64_t c, std::int64_t head_dim, float scale, const Partial& p) {
+  const std::int64_t begin = c * kSplitKeys;
+  const std::int64_t splits_0 = n_splits(n_keys);
+  if constexpr (kRows == 1) {
+    attend_keys<1, kHeads>(q, q_stride, keys, begin, split_end(c, splits_0, n_keys), false,
+                           head_dim, scale, p);
+  } else {
+    const std::int64_t n_keys_1 = n_keys + 1;
+    const std::int64_t end_1 = split_end(c, n_splits(n_keys_1), n_keys_1);
+    if (c < splits_0) {
+      const std::int64_t end_0 = split_end(c, splits_0, n_keys);
+      if (end_1 == end_0 || end_1 == end_0 + 1) {
+        attend_keys<2, kHeads>(q, q_stride, keys, begin, end_0, end_1 > end_0, head_dim, scale,
+                               p);
+        return;
+      }
+      attend_keys<1, kHeads>(q, q_stride, keys, begin, end_0, false, head_dim, scale, p);
+    }
+    const Partial p_1{p.out + p.out_stride, p.out_stride, p.max + p.ms_stride,
+                      p.sum + p.ms_stride, p.ms_stride};
+    attend_keys<1, kHeads>(q + q_stride, q_stride, keys, begin, end_1, false, head_dim, scale,
+                           p_1);
   }
+}
+
+/// kRows adjacent query rows against one KV head, row r reading keys
+/// [0, n_keys + r), for a tile of kHeads consecutive query heads of that
+/// head's group: out is overwritten with their attention.
+///
+///   q, out  row r's head h at r * row_stride + h * head_dim floats past q
+///           (or out)
+///   keys    that KV head's keys and values (see attend_keys())
+///
+/// The rows' splits are computed one after another on this thread
+/// (attend_split()): split 0 straight into out, every later one into
+/// scratch and then folded into out by merge_split(), for each row that has
+/// that split. An unsplit row is split 0 alone, normalized. run_split()
+/// computes the same splits on several threads and folds them the same way.
+template <std::int64_t kRows, std::int64_t kHeads, class Keys>
+void attend(const float* q, float* out, std::int64_t row_stride, const Keys& keys,
+            std::int64_t n_keys, std::int64_t head_dim, float scale) {
+  constexpr std::int64_t kQ = kRows * kHeads;
+  float row_max[kQ];
+  float row_sum[kQ];
+  attend_split<kRows, kHeads>(q, row_stride, keys, n_keys, 0, head_dim, scale,
+                              Partial{out, row_stride, row_max, row_sum, kHeads});
+  const std::int64_t splits = n_splits(n_keys + kRows - 1);  // the last row's
+  if (splits > 1) {
+    std::vector<float>& buffer = split_scratch().part;
+    const auto part_floats = static_cast<std::size_t>(kQ * head_dim);
+    if (buffer.size() < part_floats) buffer.resize(part_floats);
+    float* const part = buffer.data();
+    for (std::int64_t c = 1; c < splits; ++c) {
+      float part_max[kQ];
+      float part_sum[kQ];
+      attend_split<kRows, kHeads>(q, row_stride, keys, n_keys, c, head_dim, scale,
+                                  Partial{part, kHeads * head_dim, part_max, part_sum, kHeads});
+      for (std::int64_t r = 0; r < kRows; ++r) {
+        if (c >= n_splits(n_keys + r)) continue;  // row r has no split c
+        for (std::int64_t h = 0; h < kHeads; ++h) {
+          const std::int64_t x = r * kHeads + h;
+          merge_split(row_max[x], row_sum[x], out + r * row_stride + h * head_dim, part_max[x],
+                      part_sum[x], part + x * head_dim, head_dim);
+        }
+      }
+    }
+  }
+  for (std::int64_t r = 0; r < kRows; ++r) {
+    for (std::int64_t h = 0; h < kHeads; ++h) {
+      normalize(out + r * row_stride + h * head_dim, row_sum[r * kHeads + h], head_dim);
+    }
+  }
+}
+
+/// Calls f.template operator()<tile>(h0) for each tile [h0, h0 + tile) of up
+/// to kMaxTile query heads, in order, that together cover [h_begin, h_end):
+/// the tiles of one GQA group. f is a lambda templated on the tile size,
+/// [&]<std::int64_t kHeads>(std::int64_t h0) { ... }.
+template <class F>
+void for_each_tile(std::int64_t h_begin, std::int64_t h_end, const F& f) {
+  static_assert(kMaxTile == 3, "instantiate every tile size");
+  for (std::int64_t h0 = h_begin; h0 < h_end;) {
+    const std::int64_t tile = std::min(kMaxTile, h_end - h0);
+    switch (tile) {
+      case 3: f.template operator()<3>(h0); break;
+      case 2: f.template operator()<2>(h0); break;
+      default: f.template operator()<1>(h0); break;
+    }
+    h0 += tile;
+  }
+}
+
+/// One unit of a call: `rows` adjacent query rows from row t0 (two, or one),
+/// and every query head of KV head g's group.
+struct Unit {
+  std::int64_t t0;
+  std::int64_t rows;
+  std::int64_t g;
+};
+
+/// Unit u of a call of n_tokens rows. Rows are taken in pairs from the
+/// last: (n_tokens - 2, n_tokens - 1), ..., and row 0 alone if n_tokens is
+/// odd (a decode step is that one row). Pairs are numbered from the last,
+/// so the units with the most keys are claimed first and the cheap ones
+/// even out the end. There are (n_tokens + 1) / 2 * n_kv_heads units.
+inline Unit unit_at(std::int64_t u, std::int64_t n_tokens, std::int64_t n_kv_heads) {
+  const std::int64_t t_hi = n_tokens - 1 - 2 * (u / n_kv_heads);
+  const std::int64_t t0 = std::max<std::int64_t>(0, t_hi - 1);
+  return Unit{t0, t_hi - t0 + 1, u % n_kv_heads};
+}
+
+/// run() for a call with fewer units than threads and at least one split
+/// row: the work items are the units' splits rather than the units, so a
+/// decode step's 3 units of 2048 keys become 24 items. Two passes over the
+/// pool:
+///
+///   1. Item c of a unit computes split c of its rows (attend_split()) for
+///      every query head of its group, into scratch. A unit whose rows are
+///      all shorter than kSplitMinKeys has one item, the whole unit, which
+///      writes its output directly, through attend().
+///   2. Each split unit's partials are folded, row by row, in split order
+///      (merge_split()) and normalized, as attend() folds them.
+///
+/// Arguments as run() has them; n_tokens > 0.
+template <class KeysFor>
+void run_split(const float* q, float* out, std::int64_t n_tokens, std::int64_t n_q_heads,
+               std::int64_t n_kv_heads, std::int64_t head_dim, std::int64_t start_pos,
+               float scale, const KeysFor& keys_for) {
+  const std::int64_t group = n_q_heads / n_kv_heads;
+  const std::int64_t row_stride = n_q_heads * head_dim;
+  const std::int64_t units = (n_tokens + 1) / 2 * n_kv_heads;
+
+  // The calling thread's scratch. The bodies below also run on other
+  // threads, so they reach it through these pointers, never through
+  // split_scratch(), which would hand each thread its own.
+  SplitScratch& scratch = split_scratch();
+  scratch.first.resize(static_cast<std::size_t>(units + 1));
+  std::int64_t* const first = scratch.first.data();  // unit u's items: [first[u], first[u + 1])
+  std::int64_t items = 0;
+  std::int64_t most_splits = 1;
+  std::int64_t total_macs = 0;
+  for (std::int64_t u = 0; u < units; ++u) {
+    const Unit unit = unit_at(u, n_tokens, n_kv_heads);
+    // Query row t sits at absolute position start_pos + t and may look at
+    // key positions 0 .. start_pos + t inclusive.
+    const std::int64_t n_keys = start_pos + unit.t0 + 1;
+    const std::int64_t splits = n_splits(n_keys + unit.rows - 1);  // the last row's
+    first[u] = items;
+    items += splits;
+    most_splits = std::max(most_splits, splits);
+    total_macs += 2 * group * head_dim * (unit.rows * n_keys + unit.rows - 1);
+  }
+  first[units] = items;
+
+  // Item i's partials, for row r < kMaxRows of its unit and head h of the
+  // group, x = r * group + h: the output at slot + x * head_dim, the max at
+  // slot_max(slot)[x], the sum at slot_sum(slot)[x]. A row without split c
+  // leaves its part of item c's slot unused, as an unsplit unit's item
+  // leaves the whole slot.
+  const std::int64_t slot_floats = kMaxRows * group * (head_dim + 2);
+  const auto partial_floats = static_cast<std::size_t>(items * slot_floats);
+  if (scratch.partials.size() < partial_floats) scratch.partials.resize(partial_floats);
+  float* const partials = scratch.partials.data();
+  const auto slot_max = [&](float* slot) { return slot + kMaxRows * group * head_dim; };
+  const auto slot_sum = [&](float* slot) { return slot + kMaxRows * group * (head_dim + 1); };
+
+  const auto compute = [&](std::int64_t begin, std::int64_t end) {
+    // The unit of item `begin`: the last u with first[u] <= begin.
+    std::int64_t u = std::upper_bound(first, first + units + 1, begin) - first - 1;
+    for (std::int64_t i = begin; i < end; ++i) {
+      while (first[u + 1] <= i) ++u;
+      const Unit unit = unit_at(u, n_tokens, n_kv_heads);
+      const std::int64_t n_keys = start_pos + unit.t0 + 1;
+      const std::int64_t splits = first[u + 1] - first[u];
+      const std::int64_t c = i - first[u];
+      const std::int64_t g = unit.g;
+      const auto keys = keys_for(g);
+      float* const slot = partials + i * slot_floats;
+      for_each_tile(g * group, (g + 1) * group, [&]<std::int64_t kHeads>(std::int64_t h0) {
+        const float* qt = q + unit.t0 * row_stride + h0 * head_dim;
+        if (splits == 1) {
+          float* ot = out + unit.t0 * row_stride + h0 * head_dim;
+          if (unit.rows == 2) {
+            attend<2, kHeads>(qt, ot, row_stride, keys, n_keys, head_dim, scale);
+          } else {
+            attend<1, kHeads>(qt, ot, row_stride, keys, n_keys, head_dim, scale);
+          }
+          return;
+        }
+        const std::int64_t h = h0 - g * group;  // the tile's first head within the group
+        const Partial p{slot + h * head_dim, group * head_dim, slot_max(slot) + h,
+                        slot_sum(slot) + h, group};
+        if (unit.rows == 2) {
+          attend_split<2, kHeads>(qt, row_stride, keys, n_keys, c, head_dim, scale, p);
+        } else {
+          attend_split<1, kHeads>(qt, row_stride, keys, n_keys, c, head_dim, scale, p);
+        }
+      });
+    }
+  };
+  const std::int64_t item_macs = std::max<std::int64_t>(1, total_macs / items);
+  kernel_parallel_for(items, (kMinChunkMacs + item_macs - 1) / item_macs, total_macs,
+                      std::ref(compute));
+
+  const auto fold = [&](std::int64_t begin, std::int64_t end) {
+    for (std::int64_t u = begin; u < end; ++u) {
+      if (first[u + 1] - first[u] == 1) continue;  // written in pass 1
+      const Unit unit = unit_at(u, n_tokens, n_kv_heads);
+      const std::int64_t n_keys = start_pos + unit.t0 + 1;
+      float* const slots = partials + first[u] * slot_floats;
+      for (std::int64_t r = 0; r < unit.rows; ++r) {
+        const std::int64_t splits = n_splits(n_keys + r);  // this row's
+        for (std::int64_t h = 0; h < group; ++h) {
+          const std::int64_t x = r * group + h;
+          float* const o = out + (unit.t0 + r) * row_stride + (unit.g * group + h) * head_dim;
+          std::copy_n(slots + x * head_dim, head_dim, o);
+          float row_max = slot_max(slots)[x];
+          float row_sum = slot_sum(slots)[x];
+          for (std::int64_t c = 1; c < splits; ++c) {
+            float* const slot = slots + c * slot_floats;
+            merge_split(row_max, row_sum, o, slot_max(slot)[x], slot_sum(slot)[x],
+                        slot + x * head_dim, head_dim);
+          }
+          normalize(o, row_sum, head_dim);
+        }
+      }
+    }
+  };
+  const std::int64_t fold_macs =
+      std::max<std::int64_t>(1, 2 * kMaxRows * group * head_dim * most_splits);
+  kernel_parallel_for(units, (kMinChunkMacs + fold_macs - 1) / fold_macs, fold_macs * units,
+                      std::ref(fold));
 }
 
 /// The whole call, once the caller has validated it: out = attention of q
@@ -522,48 +877,51 @@ template <class KeysFor>
 void run(const float* q, float* out, std::int64_t n_tokens, std::int64_t n_q_heads,
          std::int64_t n_kv_heads, std::int64_t head_dim, std::int64_t start_pos, float scale,
          const KeysFor& keys_for) {
-  static_assert(kMaxRows == 2, "the units below pair rows");
+  static_assert(kMaxRows == 2, "the units pair rows (unit_at())");
   const std::int64_t group = n_q_heads / n_kv_heads;
   const std::int64_t row_stride = n_q_heads * head_dim;
-  // Rows are taken in pairs from the last: (n_tokens - 1, n_tokens - 2), ...,
-  // and row 0 alone if n_tokens is odd (a decode step is that one row).
   const std::int64_t n_pairs = (n_tokens + 1) / 2;
+  const std::int64_t units = n_pairs * n_kv_heads;
+  if (units == 0) return;
 
-  // Unit u is one (row pair, KV head): every query head of that KV head's
-  // group, for those rows. Pairs are numbered from the last, so the units
-  // with the most keys are claimed first and the cheap ones even out the
-  // end.
+  // Fewer units than threads leaves threads idle, unless the long rows are
+  // spread over them split by split. Which path runs changes nothing in the
+  // result (see the top of this file), so it may depend on the thread count.
+  // The last row has the most keys.
+  if (units < num_threads() && n_splits(start_pos + n_tokens) > 1) {
+    run_split(q, out, n_tokens, n_q_heads, n_kv_heads, head_dim, start_pos, scale, keys_for);
+    return;
+  }
+
+  // Unit u is a row pair (or row 0 alone) and every query head of one KV
+  // head's group, as unit_at() numbers them.
   const auto body = [&](std::int64_t begin, std::int64_t end) {
     for (std::int64_t u = begin; u < end; ++u) {
-      const std::int64_t t_hi = n_tokens - 1 - 2 * (u / n_kv_heads);
-      const std::int64_t g = u % n_kv_heads;
-      const std::int64_t t0 = std::max<std::int64_t>(0, t_hi - 1);
+      const Unit unit = unit_at(u, n_tokens, n_kv_heads);
       // Query row t sits at absolute position start_pos + t and may look at
       // key positions 0 .. start_pos + t inclusive.
-      const std::int64_t n_keys = start_pos + t0 + 1;
+      const std::int64_t n_keys = start_pos + unit.t0 + 1;
 
       // Query heads g * group .. (g + 1) * group - 1 read KV head g.
+      const std::int64_t g = unit.g;
       const auto keys = keys_for(g);
-      const std::int64_t h_end = (g + 1) * group;
-      for (std::int64_t h0 = g * group; h0 < h_end;) {
-        const std::int64_t tile = std::min(kMaxTile, h_end - h0);
-        const float* qt = q + t0 * row_stride + h0 * head_dim;
-        float* ot = out + t0 * row_stride + h0 * head_dim;
-        if (t_hi > t0) {
-          attend_tile<2>(tile, qt, ot, row_stride, keys, n_keys, head_dim, scale);
+      for_each_tile(g * group, (g + 1) * group, [&]<std::int64_t kHeads>(std::int64_t h0) {
+        const float* qt = q + unit.t0 * row_stride + h0 * head_dim;
+        float* ot = out + unit.t0 * row_stride + h0 * head_dim;
+        if (unit.rows == 2) {
+          attend<2, kHeads>(qt, ot, row_stride, keys, n_keys, head_dim, scale);
         } else {
-          attend_tile<1>(tile, qt, ot, row_stride, keys, n_keys, head_dim, scale);
+          attend<1, kHeads>(qt, ot, row_stride, keys, n_keys, head_dim, scale);
         }
-        h0 += tile;
-      }
+      });
     }
   };
   // Multiply-adds per unit, for rows of average length: q·k and p·v.
   const std::int64_t rows = std::min(kMaxRows, n_tokens);
   const std::int64_t unit_macs = std::max<std::int64_t>(
       1, 2 * rows * group * head_dim * (start_pos + (n_tokens + 1) / 2));
-  kernel_parallel_for(n_pairs * n_kv_heads, (kMinChunkMacs + unit_macs - 1) / unit_macs,
-                      unit_macs * n_pairs * n_kv_heads, std::ref(body));
+  kernel_parallel_for(units, (kMinChunkMacs + unit_macs - 1) / unit_macs, unit_macs * units,
+                      std::ref(body));
 }
 
 }  // namespace minillm::attention_detail
