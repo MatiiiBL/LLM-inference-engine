@@ -172,7 +172,7 @@ int run(const minillm::cli::Options& opts) {
     if (draft_model) {
       source = &q8_0_draft.emplace(*draft_model, opts.sampling);
     } else {
-      source = &ngram_draft.emplace();
+      source = &ngram_draft.emplace(opts.ngram);
     }
     decoder.emplace(model, *source, opts.sampling, SpeculativeParams{opts.num_draft});
     std::fprintf(stderr, "minillm: speculative decoding: up to %lld draft tokens per step, ",
@@ -181,7 +181,8 @@ int run(const minillm::cli::Options& opts) {
       std::fprintf(stderr, "from a q8_0 copy of the model, %.1f MB\n",
                    static_cast<double>(draft_bytes) / 1e6);
     } else {
-      std::fprintf(stderr, "from n-gram prompt lookup\n");
+      std::fprintf(stderr, "from n-gram prompt lookup, n-grams of %lld tokens down to 1\n",
+                   static_cast<long long>(opts.ngram));
     }
   }
   if (opts.print_ids) print_ids("prompt ids", prompt_ids);

@@ -611,7 +611,7 @@ struct EndToEnd {
   RunResult multibyte;              ///< kMultiBytePrompt
   RunResult threaded;               ///< kOraclePrompts[2] again, at threaded_count()
   RunResult q8_0;                   ///< kQ8_0Prompt with --weights q8_0, --threads 1
-  RunResult draft_ngram;            ///< stop_at_eos's run with --draft ngram; not under TSan
+  RunResult draft_ngram;            ///< stop_at_eos's run with --draft ngram --ngram 2; not TSan
   RunResult draft_q8_0;             ///< oracle[0]'s run with --draft q8_0; not under TSan
 };
 
@@ -724,7 +724,7 @@ const EndToEnd& end_to_end() {
     // Speculative decoding: the same kernels, so nothing new for TSan.
     if (!kTsan) {
       std::vector<std::string> ngram = greedy_args(kOraclePrompts[1], n_tokens[1], false, 1);
-      ngram.insert(ngram.end(), {"--draft", "ngram"});
+      ngram.insert(ngram.end(), {"--draft", "ngram", "--ngram", "2"});
       add(r.draft_ngram, std::move(ngram));
       std::vector<std::string> draft = greedy_args(kOraclePrompts[0], n_tokens[0], true, 1);
       draft.insert(draft.end(), {"--draft", "q8_0", "--num-draft", "8"});
@@ -842,7 +842,7 @@ struct FlagSpec {
   std::string_view name;
   bool takes_value;
 };
-constexpr std::array<FlagSpec, 15> kFlags = {{
+constexpr std::array<FlagSpec, 16> kFlags = {{
     {"--model", true},
     {"--prompt", true},
     {"--max-tokens", true},
@@ -855,6 +855,7 @@ constexpr std::array<FlagSpec, 15> kFlags = {{
     {"--weights", true},
     {"--draft", true},
     {"--num-draft", true},
+    {"--ngram", true},
     {"--ignore-eos", false},
     {"--print-ids", false},
     {"--help", false},
@@ -880,6 +881,7 @@ TEST_CASE("parse_args: defaults are the documented ones") {
   CHECK_FALSE(o.weights.has_value());  // --weights auto
   CHECK(o.draft == cli::Draft::kNone);
   CHECK(o.num_draft == 4);
+  CHECK(o.ngram == 3);
   CHECK_FALSE(o.ignore_eos);
   CHECK_FALSE(o.print_ids);
   CHECK_FALSE(o.help);
@@ -899,6 +901,7 @@ TEST_CASE("parse_args: every flag round-trips, as two arguments or as --flag=val
     CHECK(o.weights == DType::Q8_0);
     CHECK(o.draft == cli::Draft::kNgram);
     CHECK(o.num_draft == 8);
+    CHECK(o.ngram == 2);
     CHECK(o.ignore_eos);
     CHECK(o.print_ids);
     CHECK_FALSE(o.help);
@@ -906,9 +909,9 @@ TEST_CASE("parse_args: every flag round-trips, as two arguments or as --flag=val
   check_all(parse({"--model", "/m", "--prompt", "東京 = Tokyo", "--max-tokens", "7",
                    "--temperature", "0.7", "--top-k", "40", "--top-p", "0.9",
                    "--repetition-penalty", "1.3", "--seed", "18446744073709551615", "--threads",
-                   "4", "--weights", "q8_0", "--draft", "ngram", "--num-draft", "8",
-                   "--ignore-eos", "--print-ids"}));
-  check_all(parse({"--print-ids", "--ignore-eos", "--num-draft=8", "--draft=ngram",
+                   "4", "--weights", "q8_0", "--draft", "ngram", "--num-draft", "8", "--ngram",
+                   "2", "--ignore-eos", "--print-ids"}));
+  check_all(parse({"--print-ids", "--ignore-eos", "--ngram=2", "--num-draft=8", "--draft=ngram",
                    "--weights=q8_0", "--threads=4", "--seed=18446744073709551615",
                    "--repetition-penalty=1.3", "--top-p=0.9", "--top-k=40", "--temperature=0.7",
                    "--max-tokens=7", "--prompt=東京 = Tokyo", "--model=/m"}));
@@ -934,6 +937,7 @@ TEST_CASE("parse_args: boundary values are accepted") {
               .num_draft == k);
   }
   CHECK(cli::kMaxNumDraft == 31);
+  CHECK(parse({"--model", "m", "--prompt", "p", "--draft", "ngram", "--ngram", "1"}).ngram == 1);
 }
 
 TEST_CASE("parse_args: a repeated flag keeps its last value") {
@@ -960,7 +964,7 @@ TEST_CASE("parse_args: --weights takes auto, f32, bf16 or q8_0") {
   CHECK(weights("q8_0") == DType::Q8_0);
 }
 
-TEST_CASE("parse_args: --draft takes none, q8_0 or ngram, and --num-draft needs one") {
+TEST_CASE("parse_args: --draft takes none, q8_0 or ngram; --num-draft and --ngram need one") {
   const auto draft = [](std::string_view value) {
     return parse({"--model", "m", "--prompt", "p", "--draft", value}).draft;
   };
@@ -975,6 +979,12 @@ TEST_CASE("parse_args: --draft takes none, q8_0 or ngram, and --num-draft needs 
                      "--prompt", "p"}) == "--num-draft needs --draft q8_0 or ngram");
   CHECK(parse({"--num-draft", "2", "--draft", "ngram", "--model", "m", "--prompt", "p"})
             .num_draft == 2);
+  // --ngram only means something to the n-gram drafter.
+  CHECK(parse_error({"--model", "m", "--prompt", "p", "--ngram", "2"}) ==
+        "--ngram needs --draft ngram");
+  CHECK(parse_error({"--model", "m", "--prompt", "p", "--draft", "q8_0", "--ngram", "2"}) ==
+        "--ngram needs --draft ngram");
+  CHECK(parse({"--ngram", "5", "--draft", "ngram", "--model", "m", "--prompt", "p"}).ngram == 5);
 }
 
 TEST_CASE("parse_args: an unknown flag is rejected by name") {
@@ -1064,6 +1074,10 @@ TEST_CASE("parse_args: malformed or out-of-range values name the flag and the va
       {"--num-draft", "-1", "an integer in [1, 31]"},
       {"--num-draft", "2.5", "an integer in [1, 31]"},
       {"--num-draft", "four", "an integer in [1, 31]"},
+      {"--ngram", "0", "an integer >= 1"},
+      {"--ngram", "-1", "an integer >= 1"},
+      {"--ngram", "1.5", "an integer >= 1"},
+      {"--ngram", "three", "an integer >= 1"},
   };
   for (const Bad& c : cases) {
     const std::string arg = std::string(c.flag) + "=" + std::string(c.value);
@@ -1117,7 +1131,7 @@ TEST_CASE("the usage text lists exactly the flags the parser accepts, with their
   const std::pair<std::string_view, std::string_view> defaults[] = {
       {"--max-tokens", "64"}, {"--temperature", "0"}, {"--top-k", "0"},  {"--top-p", "1"},
       {"--repetition-penalty", "1"}, {"--seed", "42"}, {"--threads", "0"},
-      {"--weights", "auto"}, {"--draft", "none"}, {"--num-draft", "4"},
+      {"--weights", "auto"}, {"--draft", "none"}, {"--num-draft", "4"}, {"--ngram", "3"},
   };
   for (const auto& [flag, value] : defaults) {
     const std::string line = line_containing(std::string(cli::kUsage), std::string(flag) + " ");
@@ -1159,6 +1173,7 @@ TEST_CASE("the usage text says what --draft does") {
   CHECK(contains(line_containing(usage, "--draft "), "none, q8_0 or ngram"));
   CHECK(contains(usage, "--draft turns on speculative decoding"));
   CHECK(contains(usage, "tokens (1 to 31)"));
+  CHECK(contains(usage, "--ngram n looks up the last n tokens first"));
   CHECK(cli::kMaxNumDraft == 31);
   // It must not promise more than SpeculativeDecoder does: greedy ids equal
   // plain decoding's only up to near-ties, and a seed's sampled ids differ.
@@ -1861,15 +1876,16 @@ TEST_CASE("end to end: --draft reproduces plain greedy decoding, and says how it
   const EndToEnd* e2e = e2e_or_skip();
   if (!e2e) return;
 
-  // Prompt lookup on code, stopping at eos 55 tokens in: the ids, the stop
-  // and the text of the plain run that stops there too.
+  // Prompt lookup on code (bigrams first, --ngram 2), stopping at eos 55
+  // tokens in: the ids, the stop and the text of the plain run that stops
+  // there too.
   const RunResult& ngram = e2e->draft_ngram;
   const std::vector<std::int32_t> plain = generated_ids(e2e->stop_at_eos);
   assert_equal(generated_ids(ngram), plain, "prompt 1 to eos with --draft ngram");
   CHECK(contains(ngram.err, "stopped at eos after " + std::to_string(plain.size()) + " tokens"));
   CHECK(ngram.out == e2e->stop_at_eos.out);
   CHECK(contains(ngram.err, "minillm: speculative decoding: up to 4 draft tokens per step, "
-                            "from n-gram prompt lookup\n"));
+                            "from n-gram prompt lookup, n-grams of 2 tokens down to 1\n"));
   const std::string ngram_stats = line_containing(ngram.err, "draft tokens accepted");
   CAPTURE(ngram_stats);
   CHECK(contains(ngram_stats, " 0 draft passes"));

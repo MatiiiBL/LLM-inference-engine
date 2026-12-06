@@ -53,6 +53,8 @@ struct Options {
   Draft draft = Draft::kNone;
   /// SpeculativeParams::num_draft; only read with a draft.
   std::int64_t num_draft = 4;
+  /// NgramDraft's max_ngram; only read with --draft ngram.
+  std::int64_t ngram = 3;
   bool ignore_eos = false;
   bool print_ids = false;
   bool help = false;
@@ -81,6 +83,7 @@ inline constexpr std::string_view kUsage =
     "  --weights <format>         auto, f32, bf16 or q8_0  (default auto)\n"
     "  --draft <source>           none, q8_0 or ngram      (default none)\n"
     "  --num-draft <n>            draft tokens per step    (default 4)\n"
+    "  --ngram <n>                longest n-gram looked up (default 3)\n"
     "  --ignore-eos               keep generating past the end-of-text token\n"
     "  --print-ids                print prompt and generated token ids to stderr\n"
     "  --help\n"
@@ -105,7 +108,8 @@ inline constexpr std::string_view kUsage =
     "of the model, and pays off only where its passes cost much less than the\n"
     "model's (f32 weights, few threads). --draft ngram copies what followed\n"
     "the context's last few tokens earlier in it: free, and good on text that\n"
-    "repeats itself, such as code.\n";
+    "repeats itself, such as code. --ngram n looks up the last n tokens first,\n"
+    "then n - 1, and so on down to one.\n";
 
 namespace detail {
 
@@ -160,6 +164,7 @@ inline Options parse_args(std::span<const std::string_view> args) {
   bool have_model = false;
   bool have_prompt = false;
   bool have_num_draft = false;
+  bool have_ngram = false;
 
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string_view arg = args[i];
@@ -251,6 +256,9 @@ inline Options parse_args(std::span<const std::string_view> args) {
           flag, value(), "an integer in [1, " + std::to_string(kMaxNumDraft) + "]",
           [](std::int64_t v) { return v >= 1 && v <= kMaxNumDraft; });
       have_num_draft = true;
+    } else if (flag == "--ngram") {
+      opts.ngram = detail::parse_number<std::int64_t>(flag, value(), "an integer >= 1", positive);
+      have_ngram = true;
     } else if (flag == "--ignore-eos") {
       no_value();
       opts.ignore_eos = true;
@@ -269,6 +277,7 @@ inline Options parse_args(std::span<const std::string_view> args) {
   if (have_num_draft && opts.draft == Draft::kNone) {
     throw UsageError("--num-draft needs --draft q8_0 or ngram");
   }
+  if (have_ngram && opts.draft != Draft::kNgram) throw UsageError("--ngram needs --draft ngram");
   return opts;
 }
 
