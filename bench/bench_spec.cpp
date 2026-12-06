@@ -603,7 +603,8 @@ int run(const Options& opt) {
       // decoder's seed is fixed at construction, and sampled rounds each need
       // their own. The drafter is reset before every run, so the draft model
       // prefills the prompt again in every run, as the target does, and
-      // draws from the round's seed.
+      // draws from the round's seed, which it mixes with splitmix64 so that
+      // its stream is independent of the decoder's.
       std::optional<DraftModel> q8_0_draft;
       if (draft_model) q8_0_draft.emplace(*draft_model, params);
       for (std::size_t i = 0; i < spec.size(); ++i) {

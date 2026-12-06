@@ -266,6 +266,16 @@ std::vector<float> restricted(std::vector<float> probs, const std::set<std::int3
   return probs;
 }
 
+/// SplitMix64's output for state `seed`: what DraftModel seeds its RNG with
+/// (speculative.h).
+constexpr std::uint64_t splitmix64(std::uint64_t seed) {
+  std::uint64_t z = seed + 0x9e3779b97f4a7c15ULL;
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+  return z ^ (z >> 31);
+}
+static_assert(splitmix64(0) == 0xe220a8397b1dcdafULL, "SplitMix64's first output for seed 0");
+
 SamplingParams sampling(float temperature, std::int64_t top_k = 0, float top_p = 1.0f,
                         float penalty = 1.0f, std::uint64_t seed = 42) {
   SamplingParams p;
@@ -914,9 +924,11 @@ TEST_CASE("DraftModel: each probs row is distribution() of the draft's logits, a
   CHECK(out.forward_passes == 3);
 
   // The same passes on another copy, and the same draws on a sampler seeded
-  // alike: equal to the bit.
+  // as the draft's RNG is, with splitmix64(seed): equal to the bit.
   Model reference(cfg, w, 32);
-  Sampler sampler(params);
+  SamplingParams draft_seeded = params;
+  draft_seeded.seed = splitmix64(params.seed);
+  Sampler sampler(draft_seeded);
   std::vector<std::int32_t> history = context;
   std::span<const float> logits = reference.forward(context, 0);
   std::vector<float> q(40);
@@ -1309,6 +1321,47 @@ TEST_CASE("sampling: the first draft is accepted at exactly 1 - TV(p, q)") {
   for (std::int64_t r = 0; r < kRuns; ++r) decoder.generate(repeat, 2, -1);
   REQUIRE(decoder.stats().tested_at[0] == kRuns);
   check_rate(decoder.stats().accepted_at[0], kRuns, p_repeat[2], "n-gram");
+}
+
+TEST_CASE("sampling: the draft and the decoder made from the same params, as minillm --draft does") {
+  // The CLI hands the DraftModel and the decoder the same SamplingParams,
+  // seed included. The rejection rule is exact only if the uniform that tests
+  // a draft is independent of the draw that made it: had both RNGs been
+  // seeded alike, the first draft's index and its test's u would come from
+  // the same mt19937_64 output. A fresh pair per run, seeded with the run's
+  // number, as one CLI invocation per seed would be.
+  const ModelConfig cfg = small_vocab_config();
+  const Weights w = spread_weights(cfg, 70);
+  const std::vector<std::int32_t> prompt{1, 5, 2};
+  const SamplingParams base = sampling(1.0f);
+  Model target(cfg, w, 16);
+  Model reference(cfg, w, 16);
+  Model draft_model(cfg, spread_weights(cfg, 71), 16);
+  const std::vector<double> exact = sequence_distribution(reference, base, prompt, kDepth);
+  std::vector<float> p(kSmallVocab);
+  std::vector<float> q(kSmallVocab);
+  Sampler(base).distribution(reference.forward(prompt, 0), prompt, p);
+  Sampler(base).distribution(draft_model.forward(prompt, 0), prompt, q);
+
+  std::vector<std::int64_t> counts(exact.size(), 0);
+  std::int64_t first_accepted = 0;
+  for (std::int64_t r = 0; r < kRuns; ++r) {
+    SamplingParams params = base;
+    params.seed = static_cast<std::uint64_t>(r);
+    DraftModel draft(draft_model, params);
+    SpeculativeDecoder decoder(target, draft, params, SpeculativeParams{4});
+    const SpeculativeGeneration gen = decoder.generate(prompt, kDepth, -1);
+    REQUIRE(static_cast<int>(gen.ids.size()) == kDepth);
+    ++counts[sequence_index(gen.ids, kSmallVocab)];
+    // The first step drafts two tokens. Only a rejection of the first leaves
+    // a second step, which tests a first draft again.
+    if (decoder.stats().tested_at[0] == 1) ++first_accepted;
+  }
+  check_fits(counts, exact, "shared params: 3-token sequences against plain sampling");
+  check_rate(first_accepted, kRuns, overlap(p, q), "shared params: the first draft's acceptance");
+  MESSAGE("shared params: " << describe(fit(counts, exact)) << "; first draft accepted "
+                            << first_accepted << " of " << kRuns << ", 1 - TV(p, q) = "
+                            << overlap(p, q));
 }
 
 // ===========================================================================

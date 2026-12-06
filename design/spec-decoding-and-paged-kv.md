@@ -96,6 +96,16 @@ autoregressive distribution (Leviathan et al. 2023, Theorem 1). Nothing about
 `DraftProposal::probs` must be the distribution the drafter drew from, and
 why a deterministic drafter reports one-hot (empty `probs`).
 
+The first line also assumes that the acceptance test's uniform `u` is
+independent of `d`. Two `mt19937_64` streams seeded alike break that: the
+first draft's index and the `u` that tests it would be the same output, and
+acceptance and the emitted distribution both drift (on the tiny test model,
+first-draft acceptance 0.53 against 1 - TV = 0.49, and a chi-square of
+15,509 against a critical value of 492). The CLI hands the draft and the
+decoder the same `SamplingParams`, so `DraftModel` seeds its RNG with
+`splitmix64(seed)` rather than the seed itself, and a test builds the pair
+from one set of params, as the CLI does.
+
 The `p` in that argument must be **exactly** the distribution plain sampling
 draws from, so `Sampler::distribution` reuses `sample()`'s stages (repetition
 penalty, temperature, top-k, top-p, softmax) line for line. Its

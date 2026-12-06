@@ -95,7 +95,8 @@ struct DraftProposal {
 
 /// A source of draft tokens. Proposals can come from anything — the
 /// rejection rule keeps the output exact — as long as each token really was
-/// drawn from the distribution reported with it.
+/// drawn from the distribution reported with it, with randomness independent
+/// of the decoder's RNG.
 class DraftSource {
  public:
   virtual ~DraftSource() = default;
@@ -136,9 +137,12 @@ class DraftModel : public DraftSource {
  public:
   /// `model` must outlive the DraftModel, and nothing else may run passes on
   /// it meanwhile: its KV cache is the draft's state. `sampling` is the
-  /// draft's, normally the target's own; its seed seeds the draft's RNG,
-  /// which is separate from the decoder's. Throws std::invalid_argument if
-  /// sampling is invalid.
+  /// draft's, normally the decoder's own, seed included: the draft's RNG is
+  /// seeded with splitmix64(sampling.seed), SplitMix64's output for that
+  /// state, so it never draws the stream of a Sampler seeded with
+  /// sampling.seed. Two streams seeded alike would test the first draft with
+  /// the very output that drew it. Throws std::invalid_argument if sampling
+  /// is invalid.
   DraftModel(Model& model, const SamplingParams& sampling);
   ~DraftModel() override;
 
@@ -279,7 +283,7 @@ struct SpeculativeGeneration {
 /// RNG use per step, for reproducibility: the decoder's own Sampler, seeded
 /// from `sampling.seed`, supplies one uniform per draft token tested, plus
 /// one sample_from() for the replacement or the bonus. The drafter has its
-/// own RNG.
+/// own RNG, which must not be seeded alike (DraftModel derives its seed).
 class SpeculativeDecoder {
  public:
   /// `target` and `draft` must outlive the decoder; generate() runs passes on
