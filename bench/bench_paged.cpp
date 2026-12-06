@@ -4,12 +4,14 @@
 //
 //   * Memory, by block accounting: no model runs, the cache's own counts
 //     (PagedKVCacheStats) after the same append / fork / commit calls a
-//     generation makes, at SmolLM2's geometry. For a batch of requests with a
-//     shared prompt, the KV bytes of a contiguous KVCache preallocated at
-//     max_seq_len per sequence, a contiguous cache of exactly each
-//     sequence's length, the paged cache without sharing, and the paged
-//     cache with fork() or prefix caching. Then internal fragmentation
-//     against block_size for sequences of mixed lengths.
+//     generation makes, at SmolLM2's geometry. For batches of requests with
+//     a shared prompt (all of one length, or each drawing its own prompt
+//     and generation lengths), the KV bytes of a contiguous KVCache
+//     preallocated at max_seq_len per sequence, a contiguous cache of
+//     exactly each sequence's length, and the paged cache without sharing
+//     and with fork() or prefix caching, at block sizes 8, 16 and 32. Then
+//     internal fragmentation against block_size for sequences of mixed
+//     lengths.
 //   * Time, on the model: greedy decode tokens/s through the paged cache
 //     against the model's own cache, and a prefill whose prompt begins with
 //     a prefix the cache holds against the same prefill from nothing. The
@@ -45,6 +47,7 @@
 #include <vector>
 
 #include "minillm/config.h"
+#include "minillm/kv_cache.h"
 #include "minillm/model.h"
 #include "minillm/ops.h"
 #include "minillm/paged_kv_cache.h"
@@ -91,6 +94,7 @@ struct Options {
   std::int64_t decode_tokens = 64;
   std::int64_t max_seq_len = 2048;  ///< the contiguous baseline's per-sequence reservation
   std::vector<std::int64_t> block_sizes = {16};
+  std::vector<std::int64_t> memory_block_sizes = {8, 16, 32};
   DType weights = DType::F32;
   bool memory_only = false;
 };
@@ -109,6 +113,9 @@ options:
   --prompt-tokens N      prompt length for the timings (default: 128)
   --decode-tokens N      greedy decode steps per run (default: 64)
   --block-sizes A,B,...  block sizes timed against the own cache (default: 16)
+  --memory-block-sizes A,B,...
+                         block sizes for the shared-prompt memory tables
+                         (default: 8,16,32)
   --max-seq-len N        the contiguous baseline's reservation per sequence
                          (default: 2048)
   --weights f32|bf16|q8_0  weight format for the timings (default: f32)
@@ -149,13 +156,15 @@ Options parse(int argc, char** argv) {
       opt.decode_tokens = parse_int(arg, value(), 1);
     } else if (arg == "--max-seq-len") {
       opt.max_seq_len = parse_int(arg, value(), 1);
-    } else if (arg == "--block-sizes") {
-      opt.block_sizes.clear();
+    } else if (arg == "--block-sizes" || arg == "--memory-block-sizes") {
+      std::vector<std::int64_t>& sizes =
+          arg == "--block-sizes" ? opt.block_sizes : opt.memory_block_sizes;
+      sizes.clear();
       std::string list = value();
       std::size_t at = 0;
       while (at <= list.size()) {
         const std::size_t comma = std::min(list.find(',', at), list.size());
-        opt.block_sizes.push_back(parse_int(arg, list.substr(at, comma - at).c_str(), 1));
+        sizes.push_back(parse_int(arg, list.substr(at, comma - at).c_str(), 1));
         at = comma + 1;
       }
     } else if (arg == "--weights") {
@@ -241,14 +250,41 @@ std::int32_t greedy(std::span<const float> logits) {
 // ---------------------------------------------------------------------------
 
 /// A batch of `batch` requests whose prompts share their first `shared`
-/// tokens, then `unique` tokens of their own; each generates `generate`.
+/// tokens, then have tokens of their own; each request draws how many from
+/// [unique_min, unique_max], and how many it generates from [generate_min,
+/// generate_max].
 struct Scenario {
   const char* name;
+  const char* key;  ///< names it in the BENCH lines
   std::int64_t batch;
   std::int64_t shared;
+  std::int64_t unique_min;
+  std::int64_t unique_max;
+  std::int64_t generate_min;
+  std::int64_t generate_max;
+};
+
+struct Request {
   std::int64_t unique;
   std::int64_t generate;
 };
+
+/// The scenario's requests, their lengths drawn from a fixed seed with
+/// mt19937_64's raw output, which the standard fixes (the distributions it
+/// leaves to the library, which would make the counts differ between libc++
+/// and libstdc++).
+std::vector<Request> requests(const Scenario& sc) {
+  std::mt19937_64 rng(2026);
+  const auto draw = [&rng](std::int64_t lo, std::int64_t hi) {
+    return lo + static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(hi - lo + 1));
+  };
+  std::vector<Request> out;
+  for (std::int64_t b = 0; b < sc.batch; ++b) {
+    const std::int64_t unique = draw(sc.unique_min, sc.unique_max);
+    out.push_back({unique, draw(sc.generate_min, sc.generate_max)});
+  }
+  return out;
+}
 
 enum class Scheme { kPaged, kFork, kPrefix };
 
@@ -258,15 +294,21 @@ enum class Scheme { kPaged, kFork, kPrefix };
 /// pool's pages stay untouched.
 PagedKVCacheStats account(const ModelConfig& cfg, const Scenario& sc, std::int64_t bs,
                           Scheme scheme) {
-  const std::int64_t per_seq = (sc.shared + sc.unique + sc.generate + bs - 1) / bs + 1;
-  PagedKVCache cache = PagedKVCache::for_model(cfg, bs, sc.batch * per_seq,
-                                               scheme == Scheme::kPrefix);
+  const std::vector<Request> reqs = requests(sc);
+  std::int64_t n_blocks = 0;
+  std::int64_t longest_generation = 0;
+  for (const Request& r : reqs) {
+    n_blocks += (sc.shared + r.unique + r.generate + bs - 1) / bs + 1;
+    longest_generation = std::max(longest_generation, r.generate);
+  }
+  PagedKVCache cache = PagedKVCache::for_model(cfg, bs, n_blocks, scheme == Scheme::kPrefix);
   const std::vector<std::int32_t> shared = synthetic_ids(sc.shared, cfg.vocab_size, 0);
   std::vector<SeqId> seqs;
   // The prompts, one request at a time, as they arrive.
   for (std::int64_t b = 0; b < sc.batch; ++b) {
     std::vector<std::int32_t> prompt = shared;
-    const std::vector<std::int32_t> own = synthetic_ids(sc.unique, cfg.vocab_size, b + 1);
+    const std::vector<std::int32_t> own =
+        synthetic_ids(reqs[static_cast<std::size_t>(b)].unique, cfg.vocab_size, b + 1);
     prompt.insert(prompt.end(), own.begin(), own.end());
     if (scheme == Scheme::kFork && b > 0) {
       seqs.push_back(cache.fork(seqs.front()));  // parallel sampling: the same prompt
@@ -278,9 +320,12 @@ PagedKVCacheStats account(const ModelConfig& cfg, const Scenario& sc, std::int64
     cache.commit(s);
     seqs.push_back(s);
   }
-  // Generation, round-robin, one token per sequence per step.
-  for (std::int64_t t = 0; t < sc.generate; ++t) {
-    for (const SeqId s : seqs) {
+  // Generation, round-robin, one token per sequence per step, each until it
+  // has generated its own count.
+  for (std::int64_t t = 0; t < longest_generation; ++t) {
+    for (std::size_t i = 0; i < seqs.size(); ++i) {
+      if (t >= reqs[i].generate) continue;
+      const SeqId s = seqs[i];
       const std::int32_t tok = static_cast<std::int32_t>((s * 31 + t) % cfg.vocab_size);
       cache.append(s, cache.length(s), std::span(&tok, 1));
       cache.commit(s);
@@ -294,6 +339,13 @@ void run_memory(const ModelConfig& cfg, const Options& opt, Report& report) {
                                                                  cfg.num_key_value_heads *
                                                                  cfg.head_dim) *
                                     sizeof(float);
+  // The contiguous rows count KVCache's bytes per position; hold that to a
+  // real one.
+  constexpr std::int64_t kProbe = 16;
+  if (KVCache::for_model(cfg, kProbe).bytes() != kProbe * bytes_per_pos) {
+    throw std::logic_error("KVCache stores more or less than 2 x layers x KV heads x head_dim "
+                           "floats per position; the contiguous rows would be wrong");
+  }
   std::printf("== KV memory: block accounting at the model's geometry (%lld layers x %lld KV heads "
               "x %lld, %.1f KiB per position), no model run ==\n\n",
               static_cast<long long>(cfg.num_hidden_layers),
@@ -301,46 +353,57 @@ void run_memory(const ModelConfig& cfg, const Options& opt, Report& report) {
               static_cast<long long>(cfg.head_dim), static_cast<double>(bytes_per_pos) / 1024.0);
 
   const Scenario scenarios[] = {
-      {"parallel sampling", 8, 256, 0, 128},
-      {"shared system prompt", 16, 512, 32, 64},
+      {"parallel sampling", "b8.p256.g128", 8, 256, 0, 0, 128, 128},
+      {"shared system prompt", "b16.p544.g64", 16, 512, 32, 32, 64, 64},
+      {"mixed lengths, shared system prompt", "mixed.b32.p300", 32, 300, 16, 128, 16, 512},
   };
-  const std::int64_t bs = 16;
   for (const Scenario& sc : scenarios) {
-    const std::int64_t len = sc.shared + sc.unique + sc.generate;
-    const std::string tag = ".b" + std::to_string(sc.batch) + ".p" +
-                            std::to_string(sc.shared + sc.unique) + ".g" +
-                            std::to_string(sc.generate) + ".bs" + std::to_string(bs);
-    std::printf("%s: %lld requests, %lld shared + %lld own prompt tokens, %lld generated each "
-                "(block_size %lld)\n",
+    const std::vector<Request> reqs = requests(sc);
+    std::int64_t total = 0;
+    std::int64_t longest = 0;
+    for (const Request& r : reqs) {
+      total += sc.shared + r.unique + r.generate;
+      longest = std::max(longest, sc.shared + r.unique + r.generate);
+    }
+    const auto range = [](std::int64_t lo, std::int64_t hi) {
+      return lo == hi ? std::to_string(lo) : std::to_string(lo) + " to " + std::to_string(hi);
+    };
+    std::printf("%s: %lld requests, %lld shared + %s own prompt tokens, %s generated each; %lld "
+                "positions in all\n",
                 sc.name, static_cast<long long>(sc.batch), static_cast<long long>(sc.shared),
-                static_cast<long long>(sc.unique), static_cast<long long>(sc.generate),
-                static_cast<long long>(bs));
+                range(sc.unique_min, sc.unique_max).c_str(),
+                range(sc.generate_min, sc.generate_max).c_str(), static_cast<long long>(total));
     std::printf("  %-38s %12s %10s %10s %8s\n", "scheme", "positions", "MiB", "vs exact", "frag");
-    const double exact = mib(static_cast<std::size_t>(sc.batch * len) * bytes_per_pos);
-    const auto row = [&](const std::string& label, const std::string& key, std::int64_t positions,
+    const double exact = mib(static_cast<std::size_t>(total) * bytes_per_pos);
+    const auto row = [&](const std::string& label, const std::string& name, std::int64_t positions,
                          double frag) {
       const double m = mib(static_cast<std::size_t>(positions) * bytes_per_pos);
       std::printf("  %-38s %12lld %10.1f %9.2fx %7.1f%%\n", label.c_str(),
                   static_cast<long long>(positions), m, m / exact, 100.0 * frag);
-      report.add("paged.memory." + key + tag, 1, m, "MiB", 1);
+      report.add("paged.memory." + name, 1, m, "MiB", 1);
     };
-    if (opt.max_seq_len >= len) {
-      row("contiguous, max_seq_len " + std::to_string(opt.max_seq_len) + " each", "contiguous_max",
-          sc.batch * opt.max_seq_len,
-          1.0 - static_cast<double>(len) / static_cast<double>(opt.max_seq_len));
+    if (opt.max_seq_len >= longest) {
+      row("contiguous, max_seq_len " + std::to_string(opt.max_seq_len) + " each",
+          "contiguous_max." + std::string(sc.key), sc.batch * opt.max_seq_len,
+          1.0 - static_cast<double>(total) / static_cast<double>(sc.batch * opt.max_seq_len));
     }
-    row("contiguous, exact length", "contiguous_exact", sc.batch * len, 0.0);
-    const auto paged_row = [&](const std::string& label, const std::string& key, Scheme scheme) {
-      const PagedKVCacheStats st = account(cfg, sc, bs, scheme);
-      row(label, key, st.slots_allocated, st.internal_fragmentation());
-      std::printf("  %-38s %12s sharing factor %.2f, %lld CoW copies, %lld prefix-hit tokens\n",
-                  "", "", st.sharing_factor(), static_cast<long long>(st.cow_copies),
-                  static_cast<long long>(st.prefix_hit_tokens));
-      report.add("paged.sharing_factor." + key + tag, 1, st.sharing_factor(), "x", 1);
-    };
-    paged_row("paged, no sharing", "paged", Scheme::kPaged);
-    if (sc.unique == 0) paged_row("paged, fork()", "fork", Scheme::kFork);
-    paged_row("paged, prefix caching", "prefix", Scheme::kPrefix);
+    row("contiguous, exact length", "contiguous_exact." + std::string(sc.key), total, 0.0);
+    for (const std::int64_t bs : opt.memory_block_sizes) {
+      const std::string tag = "." + std::string(sc.key) + ".bs" + std::to_string(bs);
+      const auto paged_row = [&](const std::string& label, const std::string& key,
+                                 Scheme scheme) {
+        const PagedKVCacheStats st = account(cfg, sc, bs, scheme);
+        row(label + ", block_size " + std::to_string(bs), key + tag, st.slots_allocated,
+            st.internal_fragmentation());
+        std::printf("  %-38s %12s sharing factor %.2f, %lld CoW copies, %lld prefix-hit tokens\n",
+                    "", "", st.sharing_factor(), static_cast<long long>(st.cow_copies),
+                    static_cast<long long>(st.prefix_hit_tokens));
+        report.add("paged.sharing_factor." + key + tag, 1, st.sharing_factor(), "x", 1);
+      };
+      paged_row("paged, no sharing", "paged", Scheme::kPaged);
+      if (sc.unique_max == 0) paged_row("paged, fork()", "fork", Scheme::kFork);
+      paged_row("paged, prefix caching", "prefix", Scheme::kPrefix);
+    }
     std::printf("\n");
   }
 
