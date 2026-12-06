@@ -23,7 +23,7 @@
 //   * paged_attention: bit for bit ops::attention on gather()'s copy (they
 //     share one kernel, attention_kernel.h), within tol::kAttention of
 //     ref::attention, and thread-invariant, for block sizes that do and do
-//     not divide the length.
+//     not divide the length, over shuffled block tables.
 //   * Model::forward / forward_all through the cache: the logits and hidden
 //     states of the same passes on the model's own cache, BIT FOR BIT, for
 //     block sizes 1, 7 and 16, prefill, decode, rewinds, two forks that
@@ -1324,6 +1324,25 @@ SeqId random_sequence(PagedKVCache& cache, std::int64_t len, std::uint64_t seed)
   return s;
 }
 
+/// Leaves every block of a fresh cache free but queued in a shuffled order
+/// rather than by ascending id, so that the block tables of sequences made
+/// next are not the identity: one single-block sequence per block, erased in
+/// a Fisher-Yates order drawn from mt19937_64's raw output (the same on every
+/// standard library).
+void scramble_free_list(PagedKVCache& cache, std::uint64_t seed) {
+  const std::vector<std::int32_t> one_block(static_cast<std::size_t>(cache.block_size()), 0);
+  std::vector<SeqId> seqs;
+  for (std::int64_t b = 0; b < cache.n_blocks(); ++b) {
+    seqs.push_back(cache.create());
+    cache.append(seqs.back(), 0, one_block);
+  }
+  std::mt19937_64 rng(seed);
+  for (std::size_t i = seqs.size(); i > 1; --i) {
+    std::swap(seqs[i - 1], seqs[static_cast<std::size_t>(rng() % i)]);
+  }
+  for (const SeqId s : seqs) cache.erase(s);
+}
+
 }  // namespace
 
 TEST_CASE("gather() copies a sequence into the view KVCache::k would give, and checks it") {
@@ -1372,7 +1391,16 @@ TEST_CASE("paged_attention is ops::attention on gather()'s copy, bit for bit; cl
         for (const std::int64_t n_tokens : {std::int64_t{1}, std::min<std::int64_t>(len, 7)}) {
           const std::int64_t start_pos = len - n_tokens;
           PagedKVCache cache(2, c.n_kv_heads, c.head_dim, bs, ceil_div(len, bs) + 1);
+          // A fresh cache would hand out blocks 0, 1, 2, ...: a kernel that
+          // ignored the block table would pass.
+          scramble_free_list(cache, ++seed);
           const SeqId s = random_sequence(cache, len, ++seed);
+          const std::span<const BlockId> table = cache.block_table(s);
+          bool identity = true;
+          for (std::size_t i = 0; i < table.size(); ++i) {
+            identity = identity && table[i] == static_cast<BlockId>(i);
+          }
+          if (table.size() > 1) CHECK_FALSE(identity);
           const Tensor q = random_tensor(Shape{n_tokens, c.n_q_heads, c.head_dim}, ++seed);
           const float scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
           const std::string label = "q heads " + std::to_string(c.n_q_heads) + ", kv heads " +
