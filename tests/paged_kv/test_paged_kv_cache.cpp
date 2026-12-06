@@ -957,6 +957,61 @@ TEST_CASE("prefix caching: released blocks are revived until evicted, oldest fir
   CHECK(cache.length(cache.create_with_prefix(p)) == 0);
 }
 
+TEST_CASE("prefix caching: a repeated block-aligned prompt caches copies, which serve in turn") {
+  // A hit on an 8-token prompt stops at 7 positions, so the last token's
+  // pass copies the cached second block and rewrites its last slot, and
+  // commit() caches the copy under the same key as the original. Kept on
+  // purpose, as vLLM keeps blocks of equal hash: a lookup takes the oldest,
+  // the copies cost no pool capacity (cached blocks are free blocks), and
+  // each one serves once the blocks before it are evicted.
+  const std::int64_t bs = 4;
+  PagedKVCache cache(1, 1, 2, bs, 6, true);
+  const std::vector<std::int32_t> prompt = {1, 2, 3, 4, 5, 6, 7, 8};
+  const SeqId a = cache.create_with_prefix(prompt);
+  cache.append(a, 0, prompt);
+  write_fake(cache, a, 0);
+  cache.commit(a);
+  const BlockId first = cache.block_table(a)[0];
+  std::vector<BlockId> second = {cache.block_table(a)[1]};
+  cache.erase(a);
+
+  for (int repeat = 0; repeat < 3; ++repeat) {
+    const SeqId s = cache.create_with_prefix(prompt);
+    REQUIRE(cache.length(s) == 7);
+    CHECK(cache.block_table(s)[1] == second.front());  // the original, the oldest
+    cache.append(s, 7, std::span(prompt).subspan(7));
+    write_fake(cache, s, 7);
+    cache.commit(s);
+    second.push_back(cache.block_table(s)[1]);
+    cache.erase(s);
+  }
+  CHECK(cache.stats().cow_copies == 3);
+  CHECK(cache.stats().cached_blocks == 5);  // the first block, the second and 3 copies
+
+  // Fill blocks until the original second block is evicted: the next hit
+  // takes the oldest copy left, and reads the prompt's keys and values.
+  const SeqId filler = cache.create();
+  std::vector<std::int32_t> held;
+  while (std::find(cache.block_table(filler).begin(), cache.block_table(filler).end(),
+                   second.front()) == cache.block_table(filler).end()) {
+    const std::vector<std::int32_t> block(static_cast<std::size_t>(bs), 9);
+    cache.append(filler, cache.length(filler), block);
+    write_fake(cache, filler, cache.length(filler) - bs);
+  }
+  const auto in_filler = [&](BlockId b) {
+    return std::find(cache.block_table(filler).begin(), cache.block_table(filler).end(), b) !=
+           cache.block_table(filler).end();
+  };
+  REQUIRE_FALSE(in_filler(first));
+  const auto left = std::find_if_not(second.begin() + 1, second.end(), in_filler);
+  REQUIRE(left != second.end());
+  const SeqId hit = cache.create_with_prefix(prompt);
+  CHECK(cache.length(hit) == 7);
+  CHECK(cache.block_table(hit)[0] == first);
+  CHECK(cache.block_table(hit)[1] == *left);
+  CHECK(contents_error(cache, hit).empty());
+}
+
 TEST_CASE("prefix caching: with every block's hash colliding, only the exact chain matches") {
   const HashOverride collide(colliding_hash);
   const std::int64_t bs = 2;

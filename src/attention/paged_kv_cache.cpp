@@ -525,6 +525,17 @@ void PagedKVCache::commit(SeqId seq) {
     // A block already cached is this sequence's block i by construction: it
     // was cached by this sequence or one it shares the block with, or
     // matched by create_with_prefix, all with the same tokens and parent.
+    //
+    // A block not yet cached is entered even if another block already
+    // holds the same tokens under the same parent: the copy a capped hit
+    // makes of a block-aligned prompt's last block, or two requests that
+    // computed the same prompt at once. As vLLM keeps blocks of equal hash,
+    // the duplicate stays: find_cached() returns the oldest, the duplicate
+    // costs no pool capacity (a cached block is a free block), and it
+    // serves, with any children cached under it, once the older one is
+    // evicted. Its bits may differ from the original's in the last place
+    // (a pass over other rows), so neither may stand in as the other's
+    // parent.
     if (!e.cached) {
       const std::span<const std::int32_t> chunk(s.tokens.data() + i * bs, bs);
       e.cached = true;

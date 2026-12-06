@@ -291,6 +291,15 @@ failure and never a silent corruption of another sequence.
   cached block records (parent id, parent's generation), and evicting a block
   bumps its generation, so children registered under an old generation never
   match.
+* Duplicates are kept. A capped hit on a block-aligned prompt copies the
+  last matched block before its final slot is recomputed, and `commit`
+  caches the copy under the same key, parent and tokens as the original
+  (as do two requests that compute one prompt at once). Like vLLM's blocks
+  of equal hash, the copy costs no capacity (cached blocks are free
+  blocks), a lookup takes the oldest, and the copy serves once that is
+  evicted. It is not merged with the original: its last slot came from
+  another pass, so the bits may differ, and children computed over one
+  must not hang off the other.
 * This is the most involved part. Paged forward, fork and CoW come first,
   prefix caching second. If it does not land, the API still stands
   (`prefix_caching = false`) and the gap is reported.
