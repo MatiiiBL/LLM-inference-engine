@@ -21,10 +21,21 @@
 // weights distribution() writes out are the very floats sample() walks, and
 // their sum is the same double: one draws from exactly what the other
 // reports.
+//
+// Without top-k and top-p, which is how sampling usually runs, every id is a
+// candidate: keep() then makes no id list, divides by the temperature and
+// takes the exp in one pass, and distribution() normalizes the weights where
+// they are. A draw walks from the block its running sum ends in
+// (detail::Walk) rather than from id 0. None of it changes a value or the
+// order of a sum, so no draw changes: tests/sampling compares every path
+// with a verbatim copy of the code before it (tests/common/legacy_sampler.h).
+// sampler_detail.h has the fused calls the speculative decoder makes.
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <locale>
 #include <numeric>
@@ -34,6 +45,7 @@
 #include <vector>
 
 #include "minillm/sampler.h"
+#include "sampler_detail.h"
 
 namespace minillm {
 namespace {
@@ -147,28 +159,24 @@ double uniform01(std::mt19937_64& rng) {
   return static_cast<double>(rng() >> 11) * 0x1.0p-53;
 }
 
-/// What stages 1-4 leave for stage 5: either an id that sample() returns
-/// without a draw (`only` >= 0), or the candidates the draw walks, in walk
-/// order, with their weights in the scratch logits and the weights' sum,
-/// taken in that order.
-struct Kept {
-  std::int32_t only = -1;
-  std::vector<std::int32_t> ids;
-  double total = 0.0;
-};
-
-/// Stages 1-4 of sampler.h on `logits`, which they use as scratch: sample()
-/// and distribution() both run exactly this, so the weights one draws from
-/// are the weights the other writes out. `fn` names the caller in messages.
-Kept keep(const SamplingParams& params, std::span<float> logits,
-          std::span<const std::int32_t> history, const char* fn) {
+/// The checks every entry point that runs the stages makes first. `fn`
+/// names the caller in the messages.
+void check_logits(std::span<const float> logits, const char* fn) {
   if (logits.empty()) throw std::invalid_argument(std::string(fn) + ": logits is empty");
   if (logits.size() > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
     throw std::invalid_argument(std::string(fn) + ": " + std::to_string(logits.size()) +
                                 " logits do not fit int32 token ids");
   }
+}
 
-  Kept kept;
+/// Stages 1-4 of sampler.h on `logits`, which they use as scratch: sample()
+/// and distribution() both run exactly this, so the weights one draws from
+/// are the weights the other writes out. `fn` names the caller in messages.
+detail::Kept keep(const SamplingParams& params, std::span<float> logits,
+                  std::span<const std::int32_t> history, const char* fn) {
+  check_logits(logits, fn);
+
+  detail::Kept kept;
   // 1. Repetition penalty — before the greedy short-circuit, so it applies there too.
   if (params.repetition_penalty != 1.0f) {
     apply_repetition_penalty(logits, history, params.repetition_penalty, fn);
@@ -202,10 +210,10 @@ Kept keep(const SamplingParams& params, std::span<float> logits,
   // round a logit just below the max to -0, a tie with the max's 0 that the
   // lowest id would win, so top_k = 1 does not divide at all.
   const float temperature = params.top_k == 1 ? 1.0f : params.temperature;
-  for (float& v : logits) {
+  const auto scaled = [max_logit, temperature](float v) {
     v = (v - max_logit) / temperature;
-    if (std::isnan(v)) v = kNegInf;
-  }
+    return std::isnan(v) ? kNegInf : v;
+  };
 
   float* const x = logits.data();
   const std::size_t n = logits.size();
@@ -213,21 +221,41 @@ Kept keep(const SamplingParams& params, std::span<float> logits,
                             ? static_cast<std::size_t>(params.top_k)
                             : n;
   const bool top_p = params.top_p < 1.0f;
-
-  // Every token still in play, in index order unless top-k sorts them.
   std::vector<std::int32_t>& ids = kept.ids;
-  ids.resize(n);
-  std::iota(ids.begin(), ids.end(), 0);
+
+  if (k == n) {
+    // No top-k: every id is a candidate, in id order, and needs no list. The
+    // temperature and the softmax's exp below run in one pass, the weights
+    // summed in id order as they come: each weight is the float the two
+    // passes made, and the sum is theirs, addition for addition.
+    kept.walk = detail::Walk(n);
+    const double total = kept.walk.sum([&](std::size_t i) {
+      x[i] = std::exp(scaled(x[i]));
+      return x[i];
+    });
+    if (!top_p) {
+      kept.all = true;
+      kept.total = total;
+      return kept;
+    }
+    // 4. Top-p, as below, on the ids in index order.
+    ids.resize(n);
+    std::iota(ids.begin(), ids.end(), 0);
+    kept.total = keep_nucleus(ids, x, static_cast<double>(params.top_p) * total, false);
+    return kept;
+  }
+
+  for (float& v : logits) v = scaled(v);
 
   // 3. Top-k: a selection, not a sort of the whole vocabulary. Sorting the k
   // survivors gives an order that does not depend on how nth_element arranged
   // them, so the sums and the walk below are the same on every platform.
-  if (k < n) {
-    const Descending order{x};
-    std::nth_element(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(k), ids.end(), order);
-    ids.resize(k);
-    std::sort(ids.begin(), ids.end(), order);
-  }
+  ids.resize(n);
+  std::iota(ids.begin(), ids.end(), 0);
+  const Descending order{x};
+  std::nth_element(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(k), ids.end(), order);
+  ids.resize(k);
+  std::sort(ids.begin(), ids.end(), order);
 
   // Unnormalized softmax weights, written over the logits (they are scratch).
   // The largest logit is now 0, and always among the candidates.
@@ -240,9 +268,14 @@ Kept keep(const SamplingParams& params, std::span<float> logits,
   // 4. Top-p: the shortest descending prefix holding top_p of the mass. A
   // weight is exp(logit - max), monotonic in the logit, so ordering by weight
   // agrees with ordering by logit except between logits exp rounds together.
-  if (top_p) total = keep_nucleus(ids, x, static_cast<double>(params.top_p) * total, k < n);
+  if (top_p) total = keep_nucleus(ids, x, static_cast<double>(params.top_p) * total, true);
   kept.total = total;
   return kept;
+}
+
+/// distribution()'s probability for a kept id of weight `weight`.
+float normalized(float weight, double total) {
+  return static_cast<float>(static_cast<double>(weight) / total);
 }
 
 }  // namespace
@@ -273,13 +306,18 @@ Sampler::Sampler(const SamplingParams& params) : params_(params), rng_(params.se
 }
 
 std::int32_t Sampler::sample(std::span<float> logits, std::span<const std::int32_t> history) {
-  const Kept kept = keep(params_, logits, history, "Sampler::sample");
+  const detail::Kept kept = keep(params_, logits, history, "Sampler::sample");
   if (kept.only >= 0) return kept.only;
 
   // 5. One multinomial draw: the first token whose cumulative weight exceeds
   // u * total, so a zero-weight token can never be picked.
   const float* const x = logits.data();
   const double target = uniform01(rng_) * kept.total;
+  if (kept.all) {
+    // Every id, in id order: the walk keep() summed, from its block.
+    const std::size_t i = kept.walk.find(target, [x](std::size_t j) { return x[j]; });
+    return static_cast<std::int32_t>(std::min(i, logits.size() - 1));  // the last: as below
+  }
   double cumulative = 0.0;
   for (const std::int32_t id : kept.ids) {
     cumulative += x[id];
@@ -294,35 +332,8 @@ std::int32_t Sampler::sample(std::span<float> logits, std::span<const std::int32
 
 void Sampler::distribution(std::span<const float> logits, std::span<const std::int32_t> history,
                            std::span<float> probs) const {
-  if (logits.empty()) throw std::invalid_argument("Sampler::distribution: logits is empty");
-  if (probs.size() != logits.size()) {
-    throw std::invalid_argument("Sampler::distribution: probs has " +
-                                std::to_string(probs.size()) + " entries for " +
-                                std::to_string(logits.size()) + " logits");
-  }
-
-  // probs is the stages' scratch, as the logits are sample()'s. Copying a
-  // span onto itself would be undefined, and is not needed.
-  if (probs.data() != logits.data()) std::copy(logits.begin(), logits.end(), probs.begin());
-  const Kept kept = keep(params_, probs, history, "Sampler::distribution");
-  if (kept.only >= 0) {
-    std::fill(probs.begin(), probs.end(), 0.0f);
-    probs[static_cast<std::size_t>(kept.only)] = 1.0f;
-    return;
-  }
-
-  // Stage 5's softmax: each kept weight over their sum. The weights sit in
-  // probs among the scratch values of the ids that were dropped, so they are
-  // set aside before everything else is cleared.
-  std::vector<float> weights(kept.ids.size());
-  for (std::size_t j = 0; j < kept.ids.size(); ++j) {
-    weights[j] = probs[static_cast<std::size_t>(kept.ids[j])];
-  }
-  std::fill(probs.begin(), probs.end(), 0.0f);
-  for (std::size_t j = 0; j < kept.ids.size(); ++j) {
-    probs[static_cast<std::size_t>(kept.ids[j])] =
-        static_cast<float>(static_cast<double>(weights[j]) / kept.total);
-  }
+  // probs is the stages' scratch, as the logits are sample()'s.
+  detail::RowDistribution(*this, logits, history, probs).write();
 }
 
 std::int32_t Sampler::sample_from(std::span<const float> weights) {
@@ -333,35 +344,186 @@ std::int32_t Sampler::sample_from(std::span<const float> weights) {
   }
   // Everything is checked before the RNG moves, so a rejected call leaves the
   // sequence of draws as it was.
-  double total = 0.0;
-  for (std::size_t i = 0; i < weights.size(); ++i) {
+  detail::Walk walk(weights.size());
+  const double total = walk.sum([&](std::size_t i) {
     // Negated comparison so that NaN is rejected too.
     if (!(weights[i] >= 0.0f) || std::isinf(weights[i])) {
       throw std::invalid_argument("Sampler::sample_from: weight " + std::to_string(i) + " is " +
                                   format_float(weights[i]) +
                                   ", but weights must be finite and >= 0");
     }
-    total += weights[i];
-  }
+    return weights[i];
+  });
   if (!(total > 0.0)) throw std::invalid_argument("Sampler::sample_from: the weights sum to 0");
-
-  // The walk sums in the same order as the check above, so it ends at exactly
-  // total, and target < total: some positive weight takes the draw. Adding a
-  // zero leaves the sum as it was, so a zero-weight id never does.
-  const double target = uniform01(rng_) * total;
-  double cumulative = 0.0;
-  std::size_t last = 0;
-  for (std::size_t i = 0; i < weights.size(); ++i) {
-    if (weights[i] == 0.0f) continue;
-    cumulative += weights[i];
-    last = i;
-    if (target < cumulative) return static_cast<std::int32_t>(i);
-  }
-  return static_cast<std::int32_t>(last);  // unreachable, as in sample()
+  return detail::draw(*this, weights, total, walk);
 }
 
 double Sampler::uniform() { return uniform01(rng_); }
 
 void Sampler::reset() { rng_.seed(params_.seed); }
+
+// ---------------------------------------------------------------------------
+// sampler_detail.h: the calls the speculative decoder fuses
+// ---------------------------------------------------------------------------
+
+namespace detail {
+
+std::int32_t sample_row(Sampler& sampler, std::span<const float> logits,
+                        std::span<const std::int32_t> history, std::vector<float>& scratch) {
+  const SamplingParams& params = sampler.params();
+  if (params.temperature <= 0.0f && params.repetition_penalty == 1.0f) {
+    // keep() on these params: its checks, no penalty, then the argmax of the
+    // logits as they came. The history is not read.
+    check_logits(logits, "Sampler::sample");
+    return argmax(logits);
+  }
+  scratch.assign(logits.begin(), logits.end());
+  return sampler.sample(scratch, history);
+}
+
+std::int32_t draw(Sampler& sampler, std::span<const float> weights, double total,
+                  const Walk& walk) {
+  // The walk sums in the same order as `total` was taken, so it ends at
+  // exactly total, and target < total: some positive weight takes the draw.
+  // Adding a zero leaves the sum as it was, so a zero-weight id never does.
+  const double target = sampler.uniform() * total;
+  const std::size_t i = walk.find(target, [&](std::size_t j) { return weights[j]; });
+  if (i < weights.size()) return static_cast<std::int32_t>(i);
+  // Unreachable, as in sample(): the last id with weight.
+  for (std::size_t j = weights.size(); j-- > 0;) {
+    if (weights[j] != 0.0f) return static_cast<std::int32_t>(j);
+  }
+  return 0;
+}
+
+RowDistribution::RowDistribution(const Sampler& sampler, std::span<const float> logits,
+                                 std::span<const std::int32_t> history, std::span<float> scratch)
+    : row_(scratch) {
+  if (logits.empty()) throw std::invalid_argument("Sampler::distribution: logits is empty");
+  if (scratch.size() != logits.size()) {
+    throw std::invalid_argument("Sampler::distribution: probs has " +
+                                std::to_string(scratch.size()) + " entries for " +
+                                std::to_string(logits.size()) + " logits");
+  }
+  // Copying a span onto itself would be undefined, and is not needed.
+  if (scratch.data() != logits.data()) std::copy(logits.begin(), logits.end(), scratch.begin());
+  kept_ = keep(sampler.params(), scratch, history, "Sampler::distribution");
+}
+
+float RowDistribution::prob(std::int32_t id) const {
+  if (kept_.only >= 0) return id == kept_.only ? 1.0f : 0.0f;
+  if (!kept_.all && std::find(kept_.ids.begin(), kept_.ids.end(), id) == kept_.ids.end()) {
+    return 0.0f;
+  }
+  const float v = row_[static_cast<std::size_t>(id)];
+  return normalized_ ? v : normalized(v, kept_.total);
+}
+
+void RowDistribution::sort_ids() {
+  if (ascending_) return;
+  std::vector<std::int32_t>& ids = kept_.ids;
+  const std::size_t n = row_.size();
+  if (ids.size() <= n / 128) {
+    std::sort(ids.begin(), ids.end());
+  } else {
+    // A bitmap of the vocabulary, O(n / 64 + m) for m ids (distinct by
+    // construction), where sorting a large nucleus would be O(m log m).
+    std::vector<std::uint64_t> bits((n + 63) / 64, 0);
+    for (const std::int32_t id : ids) {
+      const auto at = static_cast<std::size_t>(id);
+      bits[at / 64] |= std::uint64_t{1} << (at % 64);
+    }
+    std::size_t j = 0;
+    for (std::size_t w = 0; w < bits.size(); ++w) {
+      for (std::uint64_t b = bits[w]; b != 0; b &= b - 1) {
+        const auto bit = static_cast<std::size_t>(std::countr_zero(b));
+        ids[j++] = static_cast<std::int32_t>(w * 64 + bit);
+      }
+    }
+  }
+  ascending_ = true;
+}
+
+std::int32_t RowDistribution::sample_from(Sampler& sampler, std::int32_t skip) {
+  // A one-hot row sums to 1, and its id takes the draw whatever the RNG
+  // output, which is still consumed.
+  if (kept_.only >= 0) {
+    if (kept_.only == skip) return -1;
+    sampler.uniform();
+    return kept_.only;
+  }
+
+  // Sampler::sample_from sums the written-out row in id order and walks it
+  // the same way. Every dropped id is 0 there, which adds nothing to a sum
+  // and is never drawn, so the kept ids alone, in id order, give the same
+  // total, the same running sums and the same id. A kept id's probability is
+  // computed on the first pass and stored over its weight.
+  float* const p = row_.data();
+  const bool fresh = !normalized_;
+  normalized_ = true;
+  const auto finish = [&](std::size_t n, auto id_at) -> std::int32_t {
+    const auto term = [&](std::size_t j) {
+      const std::int32_t id = id_at(j);
+      return id == skip ? 0.0f : p[static_cast<std::size_t>(id)];
+    };
+    Walk walk(n);
+    const double total = walk.sum([&](std::size_t j) {
+      if (fresh) {
+        const auto at = static_cast<std::size_t>(id_at(j));
+        p[at] = normalized(p[at], kept_.total);
+      }
+      return term(j);
+    });
+    if (!(total > 0.0)) return -1;
+    const double target = sampler.uniform() * total;
+    const std::size_t found = walk.find(target, term);
+    if (found < n) return id_at(found);
+    for (std::size_t j = n; j-- > 0;) {  // unreachable, as in Sampler::sample_from
+      if (term(j) != 0.0f) return id_at(j);
+    }
+    return id_at(0);
+  };
+  if (kept_.all) {
+    return finish(row_.size(), [](std::size_t j) { return static_cast<std::int32_t>(j); });
+  }
+  sort_ids();
+  const std::vector<std::int32_t>& ids = kept_.ids;
+  return finish(ids.size(), [&ids](std::size_t j) { return ids[j]; });
+}
+
+void RowDistribution::write() {
+  float* const p = row_.data();
+  const std::size_t n = row_.size();
+  if (kept_.only >= 0) {
+    std::fill(p, p + n, 0.0f);
+    p[static_cast<std::size_t>(kept_.only)] = 1.0f;
+    return;
+  }
+  // Stage 5's softmax: each kept weight over their sum, in place.
+  if (!normalized_) {
+    if (kept_.all) {
+      for (std::size_t i = 0; i < n; ++i) p[i] = normalized(p[i], kept_.total);
+    } else {
+      for (const std::int32_t id : kept_.ids) {
+        const auto at = static_cast<std::size_t>(id);
+        p[at] = normalized(p[at], kept_.total);
+      }
+    }
+    normalized_ = true;
+  }
+  if (kept_.all) return;
+  // The dropped ids still hold the stages' scratch values: zero the gaps
+  // between the kept ones.
+  sort_ids();
+  std::size_t from = 0;
+  for (const std::int32_t id : kept_.ids) {
+    const auto at = static_cast<std::size_t>(id);
+    std::fill(p + from, p + at, 0.0f);
+    from = at + 1;
+  }
+  std::fill(p + from, p + n, 0.0f);
+}
+
+}  // namespace detail
 
 }  // namespace minillm
