@@ -59,7 +59,13 @@ nice -n 19 ./build/benchrel/bench/minillm_bench_spec --threads 2 --tokens 64 --r
 nice -n 19 ./build/benchrel/bench/minillm_bench_spec --threads 2 --tokens 64 --rounds 5 --k 1,2,3,4,6,8 --prompts json --temperature 0.8   # run spec-f32-t0.8-json    78 s
 nice -n 19 ./build/benchrel/bench/minillm_bench_spec --threads 2 --tokens 64 --rounds 3 --k 1,2,3,4,6,8 --prompts prose,code --target bf16 # run spec-bf16-greedy      50 s
 nice -n 19 ./build/benchrel/bench/minillm_bench_paged --threads 2 --rounds 7 --block-sizes 16,8,32                                       # run paged-f32             33 s
+nice -n 19 ./build/fix/bench/minillm_bench_paged --memory-only                                                                    # run paged-memory          0.1 s
 ```
+
+`paged-memory` is the block accounting alone (Release build in `build/fix`),
+rerun after a review added the scenario with a prompt off block boundaries.
+Its counts are exact, and every figure `paged-f32` also printed came out the
+same.
 
 and the JSONL from their outputs:
 
@@ -290,6 +296,31 @@ The counts do not depend on that.)
 | paged, no sharing | 32 | 135.0 | 1.00x | 1.00 |
 | paged, fork() | 32 | 56.2 | 0.42x | 2.40 |
 | paged, prefix caching | 32 | 66.1 | 0.49x | 2.04 |
+
+**Parallel sampling, prompt off block boundaries** (run `paged-memory`): the
+same with a 250-token prompt, which ends inside a block at every block size:
+
+| scheme | block size | KV MiB | vs exact | sharing factor |
+| --- | ---: | ---: | ---: | ---: |
+| contiguous KVCache, 2048 positions per sequence | - | 720.0 | 5.42x | - |
+| contiguous, exact length | - | 132.9 | 1.00x | - |
+| paged, no sharing | 8 | 135.0 | 1.02x | 1.00 |
+| paged, fork() | 8 | 58.7 | 0.44x | 2.35 |
+| paged, prefix caching | 8 | 58.7 | 0.44x | 2.35 |
+| paged, no sharing | 16 | 135.0 | 1.02x | 1.00 |
+| paged, fork() | 16 | 61.2 | 0.46x | 2.25 |
+| paged, prefix caching | 16 | 61.2 | 0.46x | 2.25 |
+| paged, no sharing | 32 | 135.0 | 1.02x | 1.00 |
+| paged, fork() | 32 | 66.1 | 0.50x | 2.08 |
+| paged, prefix caching | 32 | 66.1 | 0.50x | 2.08 |
+
+With the prompt on a block boundary, fork() costs 56.2 MiB at every block
+size: the samples share whole blocks and nothing is copied. Off the
+boundary, the first write of every sample but the last copies the shared,
+partly filled block (7 copies), and that block is larger the larger the
+block size: 58.7, 61.2 and 66.1 MiB at 8, 16 and 32. Prefix caching ends at
+the same figures without copying: its hits stop at the last full block, and
+each request computes its own partial one.
 
 **Shared system prompt**, 16 requests, 512 shared + 32 own prompt tokens, 64
 generated each:

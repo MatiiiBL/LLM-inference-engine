@@ -355,8 +355,13 @@ void run_memory(const ModelConfig& cfg, const Options& opt, Report& report) {
               static_cast<long long>(cfg.num_key_value_heads),
               static_cast<long long>(cfg.head_dim), static_cast<double>(bytes_per_pos) / 1024.0);
 
+  // Parallel sampling twice: a prompt that ends on a block boundary at every
+  // block size, so the forks share whole blocks only, and one that does not,
+  // so the first write of every fork but the last copies the shared,
+  // partly filled block (more of it, the larger the block).
   const Scenario scenarios[] = {
       {"parallel sampling", "b8.p256.g128", 8, 256, 0, 0, 128, 128},
+      {"parallel sampling, prompt off block boundaries", "b8.p250.g128", 8, 250, 0, 0, 128, 128},
       {"shared system prompt", "b16.p544.g64", 16, 512, 32, 32, 64, 64},
       {"mixed lengths, shared system prompt", "mixed.b32.p300", 32, 300, 16, 128, 16, 512},
   };
