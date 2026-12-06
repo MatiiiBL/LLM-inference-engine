@@ -22,10 +22,22 @@
 #include <type_traits>
 #include <vector>
 
+#include "minillm/model.h"
 #include "minillm/sampler.h"
 #include "minillm/tensor.h"
 
 namespace minillm::cli {
+
+/// Where --draft takes speculative decoding's draft tokens from, if anywhere.
+enum class Draft {
+  kNone,   ///< plain decoding, one target pass per token
+  kQ8_0,   ///< DraftModel over a Q8_0 copy of the model
+  kNgram,  ///< NgramDraft: prompt lookup
+};
+
+/// --num-draft's range: one verification pass scores the drafts and one more
+/// position.
+inline constexpr std::int64_t kMaxNumDraft = Model::kMaxForwardAllTokens - 1;
 
 /// Everything the command line controls. The defaults are the documented ones;
 /// SamplingParams' own defaults (greedy, seed 42) already match them.
@@ -38,6 +50,9 @@ struct Options {
   /// F32, BF16 (convert_weights_bf16 at load) or Q8_0 (quantize_weights_q8_0);
   /// unset is --weights auto: BF16 where that is lossless, F32 otherwise.
   std::optional<DType> weights;
+  Draft draft = Draft::kNone;
+  /// SpeculativeParams::num_draft; only read with a draft.
+  std::int64_t num_draft = 4;
   bool ignore_eos = false;
   bool print_ids = false;
   bool help = false;
@@ -64,6 +79,8 @@ inline constexpr std::string_view kUsage =
     "  --seed <n>                                          (default 42)\n"
     "  --threads <n>              threads to use, 0 = auto (default 0)\n"
     "  --weights <format>         auto, f32, bf16 or q8_0  (default auto)\n"
+    "  --draft <source>           none, q8_0 or ngram      (default none)\n"
+    "  --num-draft <n>            draft tokens per step    (default 4)\n"
     "  --ignore-eos               keep generating past the end-of-text token\n"
     "  --print-ids                print prompt and generated token ids to stderr\n"
     "  --help\n"
@@ -79,7 +96,16 @@ inline constexpr std::string_view kUsage =
     "for a bf16 checkpoint, and in f32 otherwise, so no weight ever changes.\n"
     "--weights bf16 insists on bf16, and fails where it would round a value.\n"
     "--weights q8_0 rounds the projections and the embedding to 8 bits at load\n"
-    "(143 MB instead of 538 MB for SmolLM2-135M); arithmetic stays f32.\n";
+    "(143 MB instead of 538 MB for SmolLM2-135M); arithmetic stays f32.\n"
+    "--draft turns on speculative decoding: a drafter proposes --num-draft\n"
+    "tokens (1 to 31), and one pass of the model checks them all and keeps\n"
+    "those it would have chosen itself. Greedy output is plain decoding's, but\n"
+    "for near-ties in the logits; sampled output has the same distribution,\n"
+    "though not the same ids for a seed. --draft q8_0 drafts with a q8_0 copy\n"
+    "of the model, and pays off only where its passes cost much less than the\n"
+    "model's (f32 weights, few threads). --draft ngram copies what followed\n"
+    "the context's last few tokens earlier in it: free, and good on text that\n"
+    "repeats itself, such as code.\n";
 
 namespace detail {
 
@@ -133,6 +159,7 @@ inline Options parse_args(std::span<const std::string_view> args) {
   Options opts;
   bool have_model = false;
   bool have_prompt = false;
+  bool have_num_draft = false;
 
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string_view arg = args[i];
@@ -208,6 +235,22 @@ inline Options parse_args(std::span<const std::string_view> args) {
         throw UsageError("--weights must be auto, f32, bf16 or q8_0, got '" + std::string(v) +
                          "'");
       }
+    } else if (flag == "--draft") {
+      const std::string_view v = value();
+      if (v == "none") {
+        opts.draft = Draft::kNone;
+      } else if (v == "q8_0") {
+        opts.draft = Draft::kQ8_0;
+      } else if (v == "ngram") {
+        opts.draft = Draft::kNgram;
+      } else {
+        throw UsageError("--draft must be none, q8_0 or ngram, got '" + std::string(v) + "'");
+      }
+    } else if (flag == "--num-draft") {
+      opts.num_draft = detail::parse_number<std::int64_t>(
+          flag, value(), "an integer in [1, " + std::to_string(kMaxNumDraft) + "]",
+          [](std::int64_t v) { return v >= 1 && v <= kMaxNumDraft; });
+      have_num_draft = true;
     } else if (flag == "--ignore-eos") {
       no_value();
       opts.ignore_eos = true;
@@ -223,6 +266,9 @@ inline Options parse_args(std::span<const std::string_view> args) {
   if (opts.model_dir.empty()) throw UsageError("--model must not be empty");
   if (!have_prompt) throw UsageError("missing required --prompt <text>");
   if (opts.prompt.empty()) throw UsageError("--prompt must not be empty");
+  if (have_num_draft && opts.draft == Draft::kNone) {
+    throw UsageError("--num-draft needs --draft q8_0 or ngram");
+  }
   return opts;
 }
 

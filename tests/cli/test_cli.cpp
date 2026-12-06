@@ -16,6 +16,8 @@
 //      TSan) is held to the same oracle, and one with --weights q8_0 to
 //      oracle/data/model_q8_0/. A tiny fabricated checkpoint stored in f32
 //      shows that auto falls back to f32 where bf16 cannot hold a weight.
+//      Two speculative runs (not under TSan), --draft ngram and --draft
+//      q8_0, are held to the same oracle as plain decoding.
 //
 // This target links the tokenizer and the sampler but not the model (see
 // tests/CMakeLists.txt), so the forward pass is only ever reached through the
@@ -609,6 +611,8 @@ struct EndToEnd {
   RunResult multibyte;              ///< kMultiBytePrompt
   RunResult threaded;               ///< kOraclePrompts[2] again, at threaded_count()
   RunResult q8_0;                   ///< kQ8_0Prompt with --weights q8_0, --threads 1
+  RunResult draft_ngram;            ///< stop_at_eos's run with --draft ngram; not under TSan
+  RunResult draft_q8_0;             ///< oracle[0]'s run with --draft q8_0; not under TSan
 };
 
 /// The prompt of the --weights q8_0 run. Prompt 2 is the one whose Q8_0
@@ -717,6 +721,15 @@ const EndToEnd& end_to_end() {
     std::vector<std::string> q8_0 = greedy_args(kOraclePrompts[kQ8_0Prompt], q8_0_tokens, true, 1);
     q8_0.insert(q8_0.end(), {"--weights", "q8_0"});
     add(r.q8_0, std::move(q8_0));
+    // Speculative decoding: the same kernels, so nothing new for TSan.
+    if (!kTsan) {
+      std::vector<std::string> ngram = greedy_args(kOraclePrompts[1], n_tokens[1], false, 1);
+      ngram.insert(ngram.end(), {"--draft", "ngram"});
+      add(r.draft_ngram, std::move(ngram));
+      std::vector<std::string> draft = greedy_args(kOraclePrompts[0], n_tokens[0], true, 1);
+      draft.insert(draft.end(), {"--draft", "q8_0", "--num-draft", "8"});
+      add(r.draft_q8_0, std::move(draft));
+    }
     std::vector<RunResult> results = run_all(batch, kRunsAtOnce);
     for (std::size_t i = 0; i < results.size(); ++i) *into[i] = std::move(results[i]);
     r.threaded = run_cli(greedy_args(kOraclePrompts[2], n_tokens[2], true, threaded_count()));
@@ -724,7 +737,8 @@ const EndToEnd& end_to_end() {
     // Until every module the binary uses is implemented, it stops at the
     // first stub it reaches and says so.
     for (const RunResult* run : {&r.oracle[0], &r.oracle[1], &r.oracle[2], &r.stop_at_eos,
-                                 &r.f32, &r.multibyte, &r.threaded, &r.q8_0}) {
+                                 &r.f32, &r.multibyte, &r.threaded, &r.q8_0, &r.draft_ngram,
+                                 &r.draft_q8_0}) {
       if (run->exit_code != 0 && contains(run->err, "not implemented")) {
         r.skip_reason =
             "the engine is incomplete — " + line_containing(run->err, "not implemented");
@@ -828,7 +842,7 @@ struct FlagSpec {
   std::string_view name;
   bool takes_value;
 };
-constexpr std::array<FlagSpec, 13> kFlags = {{
+constexpr std::array<FlagSpec, 15> kFlags = {{
     {"--model", true},
     {"--prompt", true},
     {"--max-tokens", true},
@@ -839,6 +853,8 @@ constexpr std::array<FlagSpec, 13> kFlags = {{
     {"--seed", true},
     {"--threads", true},
     {"--weights", true},
+    {"--draft", true},
+    {"--num-draft", true},
     {"--ignore-eos", false},
     {"--print-ids", false},
     {"--help", false},
@@ -862,6 +878,8 @@ TEST_CASE("parse_args: defaults are the documented ones") {
   CHECK(o.sampling.seed == 42u);
   CHECK(o.threads == 0);
   CHECK_FALSE(o.weights.has_value());  // --weights auto
+  CHECK(o.draft == cli::Draft::kNone);
+  CHECK(o.num_draft == 4);
   CHECK_FALSE(o.ignore_eos);
   CHECK_FALSE(o.print_ids);
   CHECK_FALSE(o.help);
@@ -879,6 +897,8 @@ TEST_CASE("parse_args: every flag round-trips, as two arguments or as --flag=val
     CHECK(o.sampling.seed == 18446744073709551615ull);
     CHECK(o.threads == 4);
     CHECK(o.weights == DType::Q8_0);
+    CHECK(o.draft == cli::Draft::kNgram);
+    CHECK(o.num_draft == 8);
     CHECK(o.ignore_eos);
     CHECK(o.print_ids);
     CHECK_FALSE(o.help);
@@ -886,9 +906,10 @@ TEST_CASE("parse_args: every flag round-trips, as two arguments or as --flag=val
   check_all(parse({"--model", "/m", "--prompt", "東京 = Tokyo", "--max-tokens", "7",
                    "--temperature", "0.7", "--top-k", "40", "--top-p", "0.9",
                    "--repetition-penalty", "1.3", "--seed", "18446744073709551615", "--threads",
-                   "4", "--weights", "q8_0", "--ignore-eos", "--print-ids"}));
-  check_all(parse({"--print-ids", "--ignore-eos", "--weights=q8_0", "--threads=4",
-                   "--seed=18446744073709551615",
+                   "4", "--weights", "q8_0", "--draft", "ngram", "--num-draft", "8",
+                   "--ignore-eos", "--print-ids"}));
+  check_all(parse({"--print-ids", "--ignore-eos", "--num-draft=8", "--draft=ngram",
+                   "--weights=q8_0", "--threads=4", "--seed=18446744073709551615",
                    "--repetition-penalty=1.3", "--top-p=0.9", "--top-k=40", "--temperature=0.7",
                    "--max-tokens=7", "--prompt=東京 = Tokyo", "--model=/m"}));
 }
@@ -907,6 +928,12 @@ TEST_CASE("parse_args: boundary values are accepted") {
         1.5f);
   CHECK(parse({"--model", "m", "--prompt", "p", "--temperature", ".5"}).sampling.temperature ==
         0.5f);
+  for (const std::int64_t k : {std::int64_t{1}, cli::kMaxNumDraft}) {
+    CHECK(parse({"--model", "m", "--prompt", "p", "--draft", "q8_0", "--num-draft",
+                 std::to_string(k)})
+              .num_draft == k);
+  }
+  CHECK(cli::kMaxNumDraft == 31);
 }
 
 TEST_CASE("parse_args: a repeated flag keeps its last value") {
@@ -919,6 +946,8 @@ TEST_CASE("parse_args: a repeated flag keeps its last value") {
         DType::F32);
   CHECK_FALSE(
       parse({"--model", "m", "--prompt", "p", "--weights", "bf16", "--weights", "auto"}).weights);
+  CHECK(parse({"--model", "m", "--prompt", "p", "--draft", "ngram", "--draft", "q8_0"}).draft ==
+        cli::Draft::kQ8_0);
 }
 
 TEST_CASE("parse_args: --weights takes auto, f32, bf16 or q8_0") {
@@ -929,6 +958,23 @@ TEST_CASE("parse_args: --weights takes auto, f32, bf16 or q8_0") {
   CHECK(weights("f32") == DType::F32);
   CHECK(weights("bf16") == DType::BF16);
   CHECK(weights("q8_0") == DType::Q8_0);
+}
+
+TEST_CASE("parse_args: --draft takes none, q8_0 or ngram, and --num-draft needs one") {
+  const auto draft = [](std::string_view value) {
+    return parse({"--model", "m", "--prompt", "p", "--draft", value}).draft;
+  };
+  CHECK(draft("none") == cli::Draft::kNone);
+  CHECK(draft("q8_0") == cli::Draft::kQ8_0);
+  CHECK(draft("ngram") == cli::Draft::kNgram);
+  // --num-draft alone would silently do nothing, so it is an error, in
+  // either order and whatever --draft said last.
+  CHECK(parse_error({"--model", "m", "--prompt", "p", "--num-draft", "2"}) ==
+        "--num-draft needs --draft q8_0 or ngram");
+  CHECK(parse_error({"--num-draft", "2", "--draft", "ngram", "--draft", "none", "--model", "m",
+                     "--prompt", "p"}) == "--num-draft needs --draft q8_0 or ngram");
+  CHECK(parse({"--num-draft", "2", "--draft", "ngram", "--model", "m", "--prompt", "p"})
+            .num_draft == 2);
 }
 
 TEST_CASE("parse_args: an unknown flag is rejected by name") {
@@ -1009,6 +1055,15 @@ TEST_CASE("parse_args: malformed or out-of-range values name the flag and the va
       {"--weights", "Auto", "auto, f32, bf16 or q8_0"},
       {"--weights", "f16", "auto, f32, bf16 or q8_0"},
       {"--weights", "", "auto, f32, bf16 or q8_0"},
+      {"--draft", "Q8_0", "none, q8_0 or ngram"},
+      {"--draft", "q8", "none, q8_0 or ngram"},
+      {"--draft", "n-gram", "none, q8_0 or ngram"},
+      {"--draft", "", "none, q8_0 or ngram"},
+      {"--num-draft", "0", "an integer in [1, 31]"},
+      {"--num-draft", "32", "an integer in [1, 31]"},
+      {"--num-draft", "-1", "an integer in [1, 31]"},
+      {"--num-draft", "2.5", "an integer in [1, 31]"},
+      {"--num-draft", "four", "an integer in [1, 31]"},
   };
   for (const Bad& c : cases) {
     const std::string arg = std::string(c.flag) + "=" + std::string(c.value);
@@ -1062,7 +1117,7 @@ TEST_CASE("the usage text lists exactly the flags the parser accepts, with their
   const std::pair<std::string_view, std::string_view> defaults[] = {
       {"--max-tokens", "64"}, {"--temperature", "0"}, {"--top-k", "0"},  {"--top-p", "1"},
       {"--repetition-penalty", "1"}, {"--seed", "42"}, {"--threads", "0"},
-      {"--weights", "auto"},
+      {"--weights", "auto"}, {"--draft", "none"}, {"--num-draft", "4"},
   };
   for (const auto& [flag, value] : defaults) {
     const std::string line = line_containing(std::string(cli::kUsage), std::string(flag) + " ");
@@ -1097,6 +1152,19 @@ TEST_CASE("the usage text says what --weights does") {
     CAPTURE(line);
     CHECK(line.size() < 80);
   }
+}
+
+TEST_CASE("the usage text says what --draft does") {
+  const std::string usage(cli::kUsage);
+  CHECK(contains(line_containing(usage, "--draft "), "none, q8_0 or ngram"));
+  CHECK(contains(usage, "--draft turns on speculative decoding"));
+  CHECK(contains(usage, "tokens (1 to 31)"));
+  CHECK(cli::kMaxNumDraft == 31);
+  // It must not promise more than SpeculativeDecoder does: greedy ids equal
+  // plain decoding's only up to near-ties, and a seed's sampled ids differ.
+  CHECK(contains(usage, "Greedy output is plain decoding's, but\nfor near-ties in the logits"));
+  CHECK(contains(usage, "not the same ids for a seed"));
+  CHECK_FALSE(contains(usage, "identical"));
 }
 
 // ===========================================================================
@@ -1543,6 +1611,8 @@ TEST_CASE("minillm rejects a bad command line with a message and exit status 2")
       {{"--prompt", "p", "--model"}, "--model needs a value"},
       {{"--model", "m", "--prompt", "p", "--max-tokens", "lots"},
        "--max-tokens must be an integer >= 0, got 'lots'"},
+      {{"--model", "m", "--prompt", "p", "--num-draft", "2"},
+       "--num-draft needs --draft q8_0 or ngram"},
   };
   for (const Case& c : cases) {
     CAPTURE(c.message);
@@ -1765,6 +1835,8 @@ TEST_CASE("end to end: streamed stdout is byte for byte a one-call decode of the
   if (!kTsan) {
     runs.push_back({"prompt 1 to eos", &e2e->stop_at_eos});
     runs.push_back({"prompt 2 with --weights f32", &e2e->f32});
+    runs.push_back({"prompt 1 to eos with --draft ngram", &e2e->draft_ngram});
+    runs.push_back({"prompt 0 with --draft q8_0", &e2e->draft_q8_0});
   }
   for (const Named& n : runs) {
     CAPTURE(n.name);
@@ -1781,4 +1853,40 @@ TEST_CASE("end to end: streamed stdout is byte for byte a one-call decode of the
   CHECK(std::any_of(ids.begin(), ids.end(),
                     [&](std::int32_t id) { return !is_valid_utf8(tok->decode_token(id)); }));
   CHECK(is_valid_utf8(e2e->multibyte.out));
+}
+
+// Not under TSan (see the batch in end_to_end()).
+TEST_CASE("end to end: --draft reproduces plain greedy decoding, and says how it went" *
+          doctest::skip(kTsan)) {
+  const EndToEnd* e2e = e2e_or_skip();
+  if (!e2e) return;
+
+  // Prompt lookup on code, stopping at eos 55 tokens in: the ids, the stop
+  // and the text of the plain run that stops there too.
+  const RunResult& ngram = e2e->draft_ngram;
+  const std::vector<std::int32_t> plain = generated_ids(e2e->stop_at_eos);
+  assert_equal(generated_ids(ngram), plain, "prompt 1 to eos with --draft ngram");
+  CHECK(contains(ngram.err, "stopped at eos after " + std::to_string(plain.size()) + " tokens"));
+  CHECK(ngram.out == e2e->stop_at_eos.out);
+  CHECK(contains(ngram.err, "minillm: speculative decoding: up to 4 draft tokens per step, "
+                            "from n-gram prompt lookup\n"));
+  const std::string ngram_stats = line_containing(ngram.err, "draft tokens accepted");
+  CAPTURE(ngram_stats);
+  CHECK(contains(ngram_stats, " 0 draft passes"));
+
+  // A Q8_0 copy drafting 8 at a time for the (bf16) model, held to the f32
+  // oracle like the plain run.
+  const RunResult& q8_0 = e2e->draft_q8_0;
+  assert_equal(generated_ids(q8_0), expected_greedy_ids(0),
+               "prompt 0 greedy ids with --draft q8_0");
+  CHECK(q8_0.out == e2e->oracle[0].out);
+  CHECK(contains(q8_0.err, "minillm: speculative decoding: up to 8 draft tokens per step, "
+                           "from a q8_0 copy of the model, 143.0 MB\n"));
+  // The banner still describes the model itself.
+  CHECK(contains(line_containing(q8_0.err, "minillm: loaded "),
+                 "; bf16 weights (auto: exact in bf16), 269.1 MB; 1 thread(s)"));
+  const std::string q8_0_stats = line_containing(q8_0.err, "draft tokens accepted");
+  CAPTURE(q8_0_stats);
+  CHECK(contains(q8_0_stats, "tokens per verification pass"));
+  CHECK_FALSE(contains(q8_0_stats, " 0 draft passes"));
 }

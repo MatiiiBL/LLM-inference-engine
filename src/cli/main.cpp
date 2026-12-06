@@ -10,7 +10,9 @@
 //
 // The pieces live in private headers next to this file so the test can reach
 // them: args.h (flags, usage, the model-directory check), utf8_stream.h and
-// generate.h (the prefill/decode loop).
+// generate.h (the prefill/decode loop). With --draft, SpeculativeDecoder
+// (minillm/speculative.h) replaces generate.h's loop, with the same stopping
+// rules and the same streaming.
 
 #include <chrono>
 #include <cstddef>
@@ -33,6 +35,7 @@
 #include "minillm/model.h"
 #include "minillm/runtime.h"
 #include "minillm/sampler.h"
+#include "minillm/speculative.h"
 #include "minillm/tokenizer.h"
 #include "utf8_stream.h"
 
@@ -125,6 +128,17 @@ int run(const minillm::cli::Options& opts) {
       opts.ignore_eos ? -1 : (cfg.eos_token_id >= 0 ? cfg.eos_token_id : tokenizer.eos_id());
 
   Weights weights = load_checkpoint(opts.model_dir);
+  // --draft q8_0's model: a copy of the tensor handles, quantized before the
+  // model's own weights are converted, so the two never both hold a
+  // converted copy of the F32 storage they share.
+  std::optional<Model> draft_model;
+  std::size_t draft_bytes = 0;
+  if (opts.draft == cli::Draft::kQ8_0) {
+    Weights draft_weights = weights;
+    quantize_weights_q8_0(draft_weights, cfg);
+    draft_bytes = draft_weights.bytes();
+    draft_model.emplace(cfg, std::move(draft_weights), n_prompt + opts.max_tokens);
+  }
   // Each tensor's F32 storage is freed as soon as its BF16 or Q8_0 copy
   // replaces it, so the weights never take more than the F32 checkpoint plus
   // one converted tensor.
@@ -149,6 +163,27 @@ int run(const minillm::cli::Options& opts) {
                static_cast<long long>(mc.hidden_size), static_cast<long long>(mc.vocab_size),
                seconds_between(t_load, Clock::now()), dtype_name(format), why.c_str(),
                static_cast<double>(weight_bytes) / 1e6, thread_count.c_str());
+  // The drafter, if any, and the decoder over it.
+  std::optional<DraftModel> q8_0_draft;
+  std::optional<NgramDraft> ngram_draft;
+  std::optional<SpeculativeDecoder> decoder;
+  if (opts.draft != cli::Draft::kNone) {
+    DraftSource* source = nullptr;
+    if (draft_model) {
+      source = &q8_0_draft.emplace(*draft_model, opts.sampling);
+    } else {
+      source = &ngram_draft.emplace();
+    }
+    decoder.emplace(model, *source, opts.sampling, SpeculativeParams{opts.num_draft});
+    std::fprintf(stderr, "minillm: speculative decoding: up to %lld draft tokens per step, ",
+                 static_cast<long long>(opts.num_draft));
+    if (draft_model) {
+      std::fprintf(stderr, "from a q8_0 copy of the model, %.1f MB\n",
+                   static_cast<double>(draft_bytes) / 1e6);
+    } else {
+      std::fprintf(stderr, "from n-gram prompt lookup\n");
+    }
+  }
   if (opts.print_ids) print_ids("prompt ids", prompt_ids);
 
   Sampler sampler(opts.sampling);
@@ -156,16 +191,23 @@ int run(const minillm::cli::Options& opts) {
   const Clock::time_point t_start = Clock::now();
   Clock::time_point t_first = t_start;
   bool first = true;
+  const auto on_token = [&](std::int32_t id) {
+    if (first) {
+      t_first = Clock::now();
+      first = false;
+    }
+    write_stdout(stream.push(tokenizer.decode_token(id)));
+  };
 
-  const cli::Generation gen = cli::generate(
-      model, sampler, prompt_ids, opts.max_tokens, eos_id,
-      opts.sampling.repetition_penalty != 1.0f, [&](std::int32_t id) {
-        if (first) {
-          t_first = Clock::now();
-          first = false;
-        }
-        write_stdout(stream.push(tokenizer.decode_token(id)));
-      });
+  cli::Generation gen;
+  if (decoder) {
+    SpeculativeGeneration spec = decoder->generate(prompt_ids, opts.max_tokens, eos_id, on_token);
+    gen.ids = std::move(spec.ids);
+    gen.stop = spec.stopped_at_eos ? cli::StopReason::kEos : cli::StopReason::kMaxTokens;
+  } else {
+    gen = cli::generate(model, sampler, prompt_ids, opts.max_tokens, eos_id,
+                        opts.sampling.repetition_penalty != 1.0f, on_token);
+  }
   write_stdout(stream.finish() + "\n");
   const Clock::time_point t_end = Clock::now();
 
@@ -181,6 +223,15 @@ int run(const minillm::cli::Options& opts) {
                  static_cast<double>(n_gen - 1) / seconds_between(t_first, t_end));
   }
   std::fprintf(stderr, "\n");
+  if (decoder) {
+    const SpeculativeStats& st = decoder->stats();
+    std::fprintf(stderr,
+                 "minillm: speculative decoding: %lld of %lld draft tokens accepted (%.1f%%), "
+                 "%.2f tokens per verification pass, %lld target passes, %lld draft passes\n",
+                 static_cast<long long>(st.accepted), static_cast<long long>(st.proposed),
+                 100.0 * st.acceptance_rate(), st.tokens_per_step(),
+                 static_cast<long long>(st.target_passes), static_cast<long long>(st.draft_passes));
+  }
   if (opts.print_ids) print_ids("generated ids", gen.ids);
   return 0;
 }
