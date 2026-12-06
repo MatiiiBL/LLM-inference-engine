@@ -1,50 +1,486 @@
 // Speculative decoding — the rejection rule, the drafters and the decoder.
 //
-// Owned by the speculative-decoding workflow. What this suite has to prove
-// (design/spec-decoding-and-paged-kv.md §4.1):
+// What this suite proves (design/spec-decoding-and-paged-kv.md §4.1):
 //
-//   * Sampler::distribution is exactly what sample() draws from: one-hot at
-//     sample()'s id wherever sample() takes no draw (greedy, NaN, +-inf),
-//     and empirical frequencies of sample() within a fixed-seed chi-square
-//     bound of it otherwise, for every stage combination.
+//   * Sampler::distribution is what sample() draws from: sample()'s
+//     frequencies pass a chi-square test against it for every stage
+//     combination. (The exact parts — one-hot rows, the support, the
+//     probabilities against a double-precision reference, the draws pinned
+//     to mt19937_64 — are in tests/sampling.)
 //   * verify_draft_token returns a token distributed as p for any q: the
-//     exact marginal min(p, q) + (1 - sum min(p, q)) * residual equals p, and
-//     fixed-seed draws pass a chi-square test against p.
+//     marginal min(p, q) + (1 - sum min(p, q)) * residual equals p, with the
+//     residual the function itself writes, and fixed-seed draws pass a
+//     chi-square test against p and accept at the rate 1 - TV(p, q), for q
+//     close to, far from and disjoint from p, and for one-hot q.
 //   * NgramDraft proposes the documented continuation, longest n and most
 //     recent occurrence first.
 //   * DraftModel keeps its cache in step with rewinds, and reports the
 //     distributions it drew from.
 //   * Greedy: the decoder's ids equal plain greedy decoding's, id for id, for
-//     every drafter and k (tiny model; SmolLM2 against the oracle's greedy
-//     ids, with a Q8_0 draft and with NgramDraft).
-//   * Sampling: the decoder's ids are distributed as plain sampling's — the
-//     tiny model's exact sequence distribution, enumerated, against
-//     fixed-seed speculative runs (chi-square), with a draft model that
-//     disagrees with the target.
-//   * Stopping, stats and the cache: eos and max_tokens as plain
-//     generation, the target's cache rewound after every step.
+//     every drafter and k, including a drafter that is always right and one
+//     that is always wrong: on the tiny model, and on SmolLM2 against plain
+//     greedy and the oracle's greedy ids, with a Q8_0 draft and NgramDraft.
+//   * Sampling: on a tiny model with an 8-token vocabulary, the exact
+//     distribution of 3-token continuations, enumerated, against tens of
+//     thousands of fixed-seed speculative runs (chi-square), with draft
+//     models that disagree with the target, n-gram drafts and every filter;
+//     and the first draft's acceptance rate against 1 - TV(p, q).
+//   * Stopping (eos inside an accepted run, max_tokens), the stats, the
+//     target's cache between steps, and every argument and drafter-contract
+//     check.
 //
-// Until then, the cases below hold the header commit's contract: what is
-// implemented already, and stubs that say they are not.
+// Every statistical check is Pearson's chi-square (or a binomial bound) at a
+// false-failure probability of 1e-6 for a correct implementation, with fixed
+// seeds: each check is deterministic, and passes or fails the same way on
+// every run on a given platform. The 1e-6 is what a different libm's last
+// ulp of exp, which can move single draws, would have to beat. Each check
+// also shows it has power: the same counts fail against the wrong
+// distribution (q instead of p).
+//
+// The SmolLM2 cases run on two kernel threads. The decoder's ids cannot
+// depend on the thread count (every threaded op is bitwise thread-invariant,
+// tests/common/thread_invariant.h), and two keep the suite light on a shared
+// machine. Release and debug builds run the whole matrix: three oracle
+// prompts, k in {1, 2, 4, 8}, 32 tokens, 9 s in release. ASan runs that
+// about 5 times slower (46 s, 21 s for the slowest case) and TSan slower
+// still, so under either they run one prompt per drafter, k in {1, 4} and 16
+// tokens (see kSanitized): what a sanitizer can find in the decoder (its
+// buffers, the cache rewinds) every step exercises, and test_model already
+// runs the model's kernels under both.
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <limits>
+#include <numeric>
+#include <set>
+#include <span>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
+#include "common/allclose.h"
+#include "common/oracle.h"
 #include "common/random.h"
 #include "common/tiny_model.h"
+#include "common/tolerances.h"
+#include "minillm/loader.h"
 #include "minillm/model.h"
+#include "minillm/runtime.h"
 #include "minillm/sampler.h"
 #include "minillm/speculative.h"
 
+// Sanitizers: GCC defines the macros, Clang has the feature tests.
+#if defined(__SANITIZE_THREAD__)
+#define MINILLM_TEST_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define MINILLM_TEST_TSAN 1
+#endif
+#endif
+#ifndef MINILLM_TEST_TSAN
+#define MINILLM_TEST_TSAN 0
+#endif
+#if defined(__SANITIZE_ADDRESS__)
+#define MINILLM_TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MINILLM_TEST_ASAN 1
+#endif
+#endif
+#ifndef MINILLM_TEST_ASAN
+#define MINILLM_TEST_ASAN 0
+#endif
+
 using namespace minillm;
 using namespace minillm::test;
+namespace fs = std::filesystem;
+
+namespace {
+
+/// Under a sanitizer the SmolLM2 cases run a smaller matrix; see the file
+/// comment.
+constexpr bool kSanitized = MINILLM_TEST_TSAN || MINILLM_TEST_ASAN;
+
+template <class E, class F>
+std::string thrown(F&& f) {
+  try {
+    f();
+  } catch (const E& e) {
+    return e.what();
+  } catch (const std::exception& e) {
+    FAIL_CHECK("threw the wrong exception type: " << e.what());
+    return {};
+  }
+  FAIL_CHECK("returned without throwing");
+  return {};
+}
+
+bool contains(const std::string& haystack, const std::string& needle) {
+  return haystack.find(needle) != std::string::npos;
+}
+
+// ---------------------------------------------------------------------------
+// Chi-square goodness of fit
+// ---------------------------------------------------------------------------
+
+/// z with P(N(0, 1) > z) = 1e-6.
+constexpr double kZ = 4.753424;
+
+/// The chi-square value with df degrees of freedom that a correct
+/// implementation exceeds with probability 1e-6 (Wilson-Hilferty). It
+/// overestimates for df < 3 (27.5 against the exact 23.9 at df = 1), which
+/// errs towards fewer false failures, never more.
+double chi_square_critical(std::int64_t df) {
+  const double d = static_cast<double>(df);
+  const double a = 2.0 / (9.0 * d);
+  return d * std::pow(1.0 - a + kZ * std::sqrt(a), 3.0);
+}
+
+struct Fit {
+  double statistic = 0.0;
+  std::int64_t df = 0;
+  double critical = std::numeric_limits<double>::infinity();
+  std::int64_t draws = 0;
+  std::int64_t impossible = 0;  ///< draws of an outcome of probability 0
+  double tv = 0.0;              ///< total variation, empirical against expected
+
+  bool ok() const { return impossible == 0 && statistic < critical; }
+};
+
+/// Pearson's chi-square of `counts` (draws per outcome) against `probs`
+/// (normalized here, in double). Outcomes expected fewer than 5 times are
+/// pooled into one cell so that the chi-square approximation holds;
+/// outcomes of probability 0 are left out, and any draw of one is counted in
+/// `impossible`.
+Fit fit(std::span<const std::int64_t> counts, std::span<const double> probs) {
+  REQUIRE(counts.size() == probs.size());
+  Fit f;
+  f.draws = std::accumulate(counts.begin(), counts.end(), std::int64_t{0});
+  const double total_p = std::accumulate(probs.begin(), probs.end(), 0.0);
+  REQUIRE(total_p > 0.0);
+  const auto n = static_cast<double>(f.draws);
+
+  std::vector<std::pair<double, double>> cells;  // (expected, observed)
+  double pooled_expected = 0.0;
+  double pooled_observed = 0.0;
+  for (std::size_t i = 0; i < counts.size(); ++i) {
+    const double p = probs[i] / total_p;
+    const auto observed = static_cast<double>(counts[i]);
+    f.tv += 0.5 * std::abs(observed / n - p);
+    if (p == 0.0) {
+      f.impossible += counts[i];
+      continue;
+    }
+    if (n * p < 5.0) {
+      pooled_expected += n * p;
+      pooled_observed += observed;
+    } else {
+      cells.emplace_back(n * p, observed);
+    }
+  }
+  if (pooled_expected >= 5.0 || (cells.empty() && pooled_expected > 0.0)) {
+    cells.emplace_back(pooled_expected, pooled_observed);
+  } else if (pooled_expected > 0.0) {
+    // Too little to stand alone: folded into the smallest cell.
+    auto smallest = std::min_element(cells.begin(), cells.end());
+    smallest->first += pooled_expected;
+    smallest->second += pooled_observed;
+  }
+  for (const auto& [expected, observed] : cells) {
+    f.statistic += (observed - expected) * (observed - expected) / expected;
+  }
+  f.df = static_cast<std::int64_t>(cells.size()) - 1;
+  if (f.df > 0) f.critical = chi_square_critical(f.df);
+  return f;
+}
+
+std::string describe(const Fit& f) {
+  return "chi2 " + std::to_string(f.statistic) + " (df " + std::to_string(f.df) +
+         ", critical " + std::to_string(f.critical) + "), TV " + std::to_string(f.tv) + ", " +
+         std::to_string(f.impossible) + " impossible draws of " + std::to_string(f.draws);
+}
+
+/// The counts fit `probs`.
+void check_fits(std::span<const std::int64_t> counts, std::span<const double> probs,
+                const std::string& label) {
+  const Fit f = fit(counts, probs);
+  CHECK_MESSAGE(f.ok(), label << ": " << describe(f));
+}
+
+/// The counts do not fit `probs`: the check above has the power to tell.
+void check_rejects(std::span<const std::int64_t> counts, std::span<const double> probs,
+                   const std::string& label) {
+  const Fit f = fit(counts, probs);
+  CHECK_MESSAGE(!f.ok(), label << " should not fit: " << describe(f));
+}
+
+/// `successes` of `trials` is within kZ standard deviations of rate p (both
+/// tails, so at most 2e-6 false failures); exact when p is 0 or 1.
+void check_rate(std::int64_t successes, std::int64_t trials, double p, const std::string& label) {
+  const double n = static_cast<double>(trials);
+  const double mean = n * p;
+  const double sd = std::sqrt(n * p * (1.0 - p));
+  CHECK_MESSAGE(std::abs(static_cast<double>(successes) - mean) <= kZ * sd + 1e-9,
+                label << ": " << successes << " of " << trials << ", expected " << mean
+                      << " +- " << kZ * sd);
+}
+
+std::vector<double> as_double(std::span<const float> v) { return {v.begin(), v.end()}; }
+
+/// sum min(p, q) = 1 - TV(p, q): the probability that a draft d ~ q is accepted.
+double overlap(std::span<const float> p, std::span<const float> q) {
+  double s = 0.0;
+  for (std::size_t i = 0; i < p.size(); ++i) {
+    s += std::min(static_cast<double>(p[i]), static_cast<double>(q[i]));
+  }
+  return s;
+}
+
+/// A random distribution over `n` ids: softmax of N(0, scale^2) logits.
+std::vector<float> random_distribution(std::int64_t n, std::uint64_t seed, float scale = 1.0f) {
+  const Tensor t = random_tensor({n}, seed);
+  std::vector<float> probs(static_cast<std::size_t>(n));
+  double total = 0.0;
+  for (std::int64_t i = 0; i < n; ++i) total += std::exp(scale * t.f32()[i]);
+  for (std::int64_t i = 0; i < n; ++i) {
+    probs[static_cast<std::size_t>(i)] =
+        static_cast<float>(std::exp(scale * t.f32()[i]) / total);
+  }
+  return probs;
+}
+
+/// `probs` with every id outside `keep` zeroed, renormalized.
+std::vector<float> restricted(std::vector<float> probs, const std::set<std::int32_t>& keep) {
+  double total = 0.0;
+  for (std::size_t i = 0; i < probs.size(); ++i) {
+    if (keep.count(static_cast<std::int32_t>(i)) == 0) probs[i] = 0.0f;
+    total += probs[i];
+  }
+  for (float& v : probs) v = static_cast<float>(v / total);
+  return probs;
+}
+
+SamplingParams sampling(float temperature, std::int64_t top_k = 0, float top_p = 1.0f,
+                        float penalty = 1.0f, std::uint64_t seed = 42) {
+  SamplingParams p;
+  p.temperature = temperature;
+  p.top_k = top_k;
+  p.top_p = top_p;
+  p.repetition_penalty = penalty;
+  p.seed = seed;
+  return p;
+}
+
+/// See spread_weights().
+constexpr float kEmbedScale = 0.25f;
+
+/// random_weights with the embedding, and so the tied LM head, scaled down.
+/// At full scale a random tiny model's logits are dominated by the input
+/// token's dot product with its own embedding, which puts nearly all the mass
+/// on repeating the last token: 3-token continuations would have a
+/// perplexity of 1 to 3, and a chi-square over them almost nothing to test.
+/// At 1/4 scale their perplexity is 41 to 258 of 512 in the sampling cases
+/// below, and greedy continuations change token every few steps instead of
+/// settling into one repeated token.
+Weights spread_weights(const ModelConfig& cfg, std::uint64_t seed) {
+  Weights w = random_weights(cfg, seed);
+  Tensor embedding = w.get("model.embed_tokens.weight");  // shares the storage
+  for (std::int64_t i = 0; i < embedding.numel(); ++i) embedding.f32()[i] *= kEmbedScale;
+  return w;
+}
+
+// ---------------------------------------------------------------------------
+// Drafters made for the tests
+// ---------------------------------------------------------------------------
+
+/// Knows the answer: `script` is the prompt plus the target's greedy
+/// continuation. Always right proposes what the script says follows the
+/// context, so every draft is accepted; always wrong proposes the id after
+/// it, so the first draft of every step is rejected.
+class ScriptedDraft : public DraftSource {
+ public:
+  enum class Mode { kRight, kWrong };
+
+  ScriptedDraft(std::vector<std::int32_t> script, std::int64_t vocab, Mode mode)
+      : script_(std::move(script)), vocab_(vocab), mode_(mode) {}
+
+  std::int64_t vocab_size() const override { return vocab_; }
+
+  void propose(std::span<const std::int32_t> context, std::int64_t max_tokens,
+               DraftProposal& out) override {
+    REQUIRE(context.size() <= script_.size());
+    CHECK(std::equal(context.begin(), context.end(), script_.begin()));
+    out.tokens.clear();
+    out.probs.clear();
+    out.forward_passes = 0;
+    for (std::size_t pos = context.size();
+         pos < script_.size() && static_cast<std::int64_t>(out.tokens.size()) < max_tokens; ++pos) {
+      const std::int32_t right = script_[pos];
+      out.tokens.push_back(mode_ == Mode::kRight
+                               ? right
+                               : static_cast<std::int32_t>((right + 1) % vocab_));
+    }
+  }
+
+  void reset() override {}
+
+ private:
+  std::vector<std::int32_t> script_;
+  std::int64_t vocab_;
+  Mode mode_;
+};
+
+/// Wraps a drafter and checks, at every proposal, the decoder's state
+/// between steps: the target's cache holds every context token but the
+/// last. Counts the proposals, the max_tokens asked for, and violations.
+class CacheChecker : public DraftSource {
+ public:
+  CacheChecker(DraftSource& inner, const Model& target) : inner_(inner), target_(target) {}
+
+  std::int64_t vocab_size() const override { return inner_.vocab_size(); }
+
+  void propose(std::span<const std::int32_t> context, std::int64_t max_tokens,
+               DraftProposal& out) override {
+    ++calls;
+    asked.push_back(max_tokens);
+    if (target_.kv_cache().seq_len() != static_cast<std::int64_t>(context.size()) - 1) {
+      ++violations;
+    }
+    inner_.propose(context, max_tokens, out);
+  }
+
+  void reset() override { inner_.reset(); }
+
+  std::int64_t calls = 0;
+  std::int64_t violations = 0;
+  std::vector<std::int64_t> asked;
+
+ private:
+  DraftSource& inner_;
+  const Model& target_;
+};
+
+/// A drafter that breaks DraftSource's contract as told.
+class BrokenDraft : public DraftSource {
+ public:
+  BrokenDraft(std::int64_t vocab, std::function<void(DraftProposal&)> make)
+      : vocab_(vocab), make_(std::move(make)) {}
+
+  std::int64_t vocab_size() const override { return vocab_; }
+  void propose(std::span<const std::int32_t>, std::int64_t, DraftProposal& out) override {
+    out = DraftProposal{};
+    make_(out);
+  }
+  void reset() override {}
+
+ private:
+  std::int64_t vocab_;
+  std::function<void(DraftProposal&)> make_;
+};
+
+// ---------------------------------------------------------------------------
+// Plain decoding, the reference
+// ---------------------------------------------------------------------------
+
+/// Plain greedy decoding as src/cli/generate.h runs it: a prefill of the whole
+/// prompt, then one token per forward(), each id sample()'s argmax.
+std::vector<std::int32_t> plain_greedy(Model& model, std::span<const std::int32_t> prompt,
+                                       std::int64_t n_tokens) {
+  Sampler greedy(SamplingParams{});
+  model.reset();
+  std::span<const float> logits = model.forward(prompt, 0);
+  std::vector<std::int32_t> ids;
+  std::vector<float> scratch;
+  for (std::int64_t i = 0; i < n_tokens; ++i) {
+    scratch.assign(logits.begin(), logits.end());
+    const std::int32_t next = greedy.sample(scratch, {});
+    ids.push_back(next);
+    if (i + 1 < n_tokens) logits = model.forward(std::span(&next, 1), model.kv_cache().seq_len());
+  }
+  return ids;
+}
+
+/// The exact joint distribution of the first `depth` ids plain sampling
+/// draws after `prompt`, as [vocab^depth] with x_1 most significant: each
+/// factor is Sampler::distribution of a one-shot pass over the prompt and
+/// the ids before it, with that history, as plain generation sees them.
+std::vector<double> sequence_distribution(Model& model, const SamplingParams& params,
+                                          std::span<const std::int32_t> prompt, int depth) {
+  const std::int64_t vocab = model.config().vocab_size;
+  const Sampler sampler(params);
+  std::vector<double> joint(static_cast<std::size_t>(std::pow(vocab, depth)), 0.0);
+  std::vector<float> probs(static_cast<std::size_t>(vocab));
+  std::vector<std::int32_t> context(prompt.begin(), prompt.end());
+
+  const std::function<void(int, std::size_t, double)> walk = [&](int level, std::size_t index,
+                                                                 double mass) {
+    if (level == depth) {
+      joint[index] = mass;
+      return;
+    }
+    model.reset();
+    sampler.distribution(model.forward(context, 0), context, probs);
+    const std::vector<float> here = probs;
+    for (std::int64_t x = 0; x < vocab; ++x) {
+      const double px = here[static_cast<std::size_t>(x)];
+      if (px == 0.0) continue;
+      context.push_back(static_cast<std::int32_t>(x));
+      walk(level + 1, index * static_cast<std::size_t>(vocab) + static_cast<std::size_t>(x),
+           mass * px);
+      context.pop_back();
+    }
+  };
+  walk(0, 0, 1.0);
+  return joint;
+}
+
+std::size_t sequence_index(std::span<const std::int32_t> ids, std::int64_t vocab) {
+  std::size_t index = 0;
+  for (const std::int32_t id : ids) {
+    index = index * static_cast<std::size_t>(vocab) + static_cast<std::size_t>(id);
+  }
+  return index;
+}
+
+/// The counters agree with each other and with what was generated.
+void check_stats_consistent(const SpeculativeStats& st, std::int64_t prefills,
+                            std::int64_t generated) {
+  CHECK(st.generated == generated);
+  CHECK(st.target_passes == st.steps + prefills);
+  CHECK(st.accepted <= st.proposed);
+  std::int64_t steps = 0;
+  std::int64_t accepted = 0;
+  for (std::size_t j = 0; j < st.accepted_per_step.size(); ++j) {
+    steps += st.accepted_per_step[j];
+    accepted += static_cast<std::int64_t>(j) * st.accepted_per_step[j];
+  }
+  CHECK(steps == st.steps);
+  CHECK(accepted == st.accepted);
+  CHECK(std::accumulate(st.accepted_at.begin(), st.accepted_at.end(), std::int64_t{0}) ==
+        st.accepted);
+  for (std::size_t i = 0; i < st.tested_at.size(); ++i) {
+    CHECK(st.accepted_at[i] <= st.tested_at[i]);
+    // Depth i + 1 is tested only after depth i was accepted.
+    if (i + 1 < st.tested_at.size()) CHECK(st.tested_at[i + 1] <= st.accepted_at[i]);
+  }
+}
+
+}  // namespace
+
+// ===========================================================================
+// Params and construction
+// ===========================================================================
 
 TEST_CASE("SpeculativeParams: 1 <= num_draft <= kMaxForwardAllTokens - 1") {
   SpeculativeParams p;
   CHECK_NOTHROW(p.validate());
+  CHECK(p.to_string() == "num_draft=4");
   p.num_draft = 0;
   CHECK_THROWS_AS(p.validate(), std::invalid_argument);
   p.num_draft = Model::kMaxForwardAllTokens - 1;
@@ -59,9 +495,11 @@ TEST_CASE("NgramDraft needs 1 <= min_ngram <= max_ngram, and fits any vocabulary
   CHECK_THROWS_AS(NgramDraft(2, 0), std::invalid_argument);
   CHECK_THROWS_AS(NgramDraft(1, 2), std::invalid_argument);
   CHECK(NgramDraft().vocab_size() == 0);
+  CHECK(NgramDraft().max_ngram() == 3);
+  CHECK(NgramDraft().min_ngram() == 1);
 }
 
-TEST_CASE("SpeculativeDecoder rejects a drafter with another vocabulary") {
+TEST_CASE("SpeculativeDecoder rejects a drafter with another vocabulary, and bad params") {
   const ModelConfig cfg = tiny_config();
   Model target(cfg, random_weights(cfg, 1), 16);
   ModelConfig other = cfg;
@@ -70,28 +508,1014 @@ TEST_CASE("SpeculativeDecoder rejects a drafter with another vocabulary") {
   Model right(cfg, random_weights(cfg, 3), 16);
 
   DraftModel wrong_draft(wrong, SamplingParams{});
-  CHECK_THROWS_AS(SpeculativeDecoder(target, wrong_draft, SamplingParams{}),
-                  std::invalid_argument);
+  CHECK(contains(thrown<std::invalid_argument>(
+                     [&] { SpeculativeDecoder(target, wrong_draft, SamplingParams{}); }),
+                 "41"));
   DraftModel right_draft(right, SamplingParams{});
   CHECK_NOTHROW(SpeculativeDecoder(target, right_draft, SamplingParams{}));
   NgramDraft ngram;
+  CHECK_THROWS_AS(SpeculativeDecoder(target, ngram, SamplingParams{}, SpeculativeParams{0}),
+                  std::invalid_argument);
+  CHECK_THROWS_AS(SpeculativeDecoder(target, ngram, sampling(1.0f, -1)), std::invalid_argument);
+  CHECK_THROWS_AS(DraftModel(right, sampling(1.0f, 0, 0.0f)), std::invalid_argument);
+
   const SpeculativeDecoder decoder(target, ngram, SamplingParams{}, SpeculativeParams{6});
   CHECK(decoder.stats().accepted_per_step.size() == 7);
   CHECK(decoder.stats().tested_at.size() == 6);
+  CHECK(decoder.stats().accepted_at.size() == 6);
   CHECK(decoder.stats().acceptance_rate() == 0.0);
   CHECK(decoder.stats().tokens_per_step() == 0.0);
+  CHECK(decoder.params().num_draft == 6);
+  CHECK(decoder.sampling().temperature == 0.0f);
 }
 
-TEST_CASE("header commit: the speculative stubs say they are not implemented") {
+// ===========================================================================
+// The rejection rule
+// ===========================================================================
+
+namespace {
+
+struct RuleCase {
+  const char* name;
+  std::vector<float> p;
+  std::vector<float> q;  ///< empty: one-hot at `fixed`
+  std::int32_t fixed = -1;
+};
+
+std::vector<RuleCase> rule_cases() {
+  constexpr std::int64_t kV = 10;
+  std::vector<RuleCase> cases;
+  const std::vector<float> p = random_distribution(kV, 1, 1.5f);
+  // Close: p times a near-flat distribution, i.e. a little noise on p's logits.
+  std::vector<float> close = p;
+  {
+    const std::vector<float> noise = random_distribution(kV, 2, 0.3f);
+    double total = 0.0;
+    for (std::size_t i = 0; i < close.size(); ++i) total += close[i] * noise[i];
+    for (std::size_t i = 0; i < close.size(); ++i) {
+      close[i] = static_cast<float>(close[i] * noise[i] / total);
+    }
+  }
+  cases.push_back({"q close to p", p, close});
+  cases.push_back({"q far from p", p, random_distribution(kV, 3, 2.0f)});
+  // p as top-k / top-p leave it, with q's mass partly outside its support.
+  const std::vector<float> top = restricted(p, {0, 2, 3, 7});
+  cases.push_back({"q with support outside p's", top, random_distribution(kV, 4, 1.0f)});
+  cases.push_back({"q disjoint from p", top, restricted(random_distribution(kV, 5), {1, 5, 8})});
+  cases.push_back({"q equal to p", p, p});
+  // One-hot drafts: a likely token, an unlikely one, and one p rules out.
+  std::int32_t likely = 0;
+  for (std::int32_t i = 1; i < kV; ++i) {
+    if (p[static_cast<std::size_t>(i)] > p[static_cast<std::size_t>(likely)]) likely = i;
+  }
+  cases.push_back({"one-hot q at p's mode", p, {}, likely});
+  const auto unlikely = static_cast<std::int32_t>((likely + 1) % kV);
+  cases.push_back({"one-hot q at an unlikely token", p, {}, unlikely});
+  cases.push_back({"one-hot q outside p's support", top, {}, 1});
+  return cases;
+}
+
+std::vector<float> one_hot(std::size_t n, std::int32_t at) {
+  std::vector<float> v(n, 0.0f);
+  v[static_cast<std::size_t>(at)] = 1.0f;
+  return v;
+}
+
+}  // namespace
+
+TEST_CASE("verify_draft_token: the marginal min(p, q) + P(reject) * residual is p") {
+  // Arithmetic, no sampling: with the residual the function itself writes on
+  // a rejection, P(emit x) = q(x) min(1, p(x) / q(x)) + P(reject) r(x),
+  // which must be p(x) up to float rounding (tol::kReduction).
+  for (const RuleCase& c : rule_cases()) {
+    CAPTURE(c.name);
+    const std::size_t n = c.p.size();
+    const std::vector<float> q = c.q.empty() ? one_hot(n, c.fixed) : c.q;
+
+    // A draft d with p(d) >= q(d) is always accepted. Without any other,
+    // as for q = p, nothing is ever rejected.
+    std::vector<std::int32_t> rejectable;
+    for (std::int32_t d = 0; d < static_cast<std::int32_t>(n); ++d) {
+      const auto at = static_cast<std::size_t>(d);
+      if (q[at] > 0.0f && c.p[at] < q[at]) rejectable.push_back(d);
+    }
+    std::vector<float> residual(n, -1.0f);
+    Sampler sampler(sampling(1.0f));
+    if (rejectable.empty()) {
+      for (std::int32_t d = 0; d < static_cast<std::int32_t>(n); ++d) {
+        if (q[static_cast<std::size_t>(d)] > 0.0f) {
+          CHECK(verify_draft_token(c.p, c.q, d, sampler, residual).accepted);
+        }
+      }
+      continue;
+    }
+    // Make the function reject once, to read the residual it draws from.
+    bool rejected = false;
+    for (int attempt = 0; attempt < 1000 && !rejected; ++attempt) {
+      for (const std::int32_t d : rejectable) {
+        rejected = rejected || !verify_draft_token(c.p, c.q, d, sampler, residual).accepted;
+      }
+    }
+    REQUIRE(rejected);
+    const double accept = overlap(c.p, q);
+    double residual_mass = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+      CHECK(residual[i] == std::max(c.p[i] - q[i], 0.0f));
+      residual_mass += residual[i];
+    }
+    std::vector<float> marginal(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      marginal[i] = static_cast<float>(std::min(c.p[i], q[i]) +
+                                       (1.0 - accept) * residual[i] / residual_mass);
+    }
+    assert_allclose(marginal, c.p, tol::kReduction, std::string(c.name) + ": the marginal");
+  }
+}
+
+TEST_CASE("verify_draft_token: fixed-seed draws are distributed as p, accepted at 1 - TV(p, q)") {
+  constexpr std::int64_t kDraws = 200000;
+  for (const RuleCase& c : rule_cases()) {
+    const std::string label = c.name;
+    const std::size_t n = c.p.size();
+    const std::vector<float> q = c.q.empty() ? one_hot(n, c.fixed) : c.q;
+    Sampler draft(sampling(1.0f, 0, 1.0f, 1.0f, 7));     // draws d ~ q
+    Sampler decoder(sampling(1.0f, 0, 1.0f, 1.0f, 11));  // the rule's RNG
+    std::vector<float> residual(n);
+    std::vector<std::int64_t> emitted(n, 0);
+    std::vector<std::int64_t> drafts(n, 0);
+    std::int64_t accepted = 0;
+    std::int64_t wrong_token = 0;
+    for (std::int64_t i = 0; i < kDraws; ++i) {
+      const std::int32_t d = c.q.empty() ? c.fixed : draft.sample_from(c.q);
+      ++drafts[static_cast<std::size_t>(d)];
+      const TokenVerdict v = verify_draft_token(c.p, c.q, d, decoder, residual);
+      if (v.accepted) {
+        ++accepted;
+        if (v.token != d) ++wrong_token;
+      }
+      ++emitted[static_cast<std::size_t>(v.token)];
+    }
+    CHECK_MESSAGE(wrong_token == 0, label << ": an accepted verdict must carry the draft token");
+    check_fits(emitted, as_double(c.p), label + ": emitted tokens against p");
+    check_rate(accepted, kDraws, overlap(c.p, q), label + ": acceptance against 1 - TV(p, q)");
+    // Power: the drafts are distributed as q, so unless q is p they do not
+    // fit p — a rule that accepted everything would fail above.
+    if (overlap(c.p, q) < 0.99) check_rejects(drafts, as_double(c.p), label + ": the drafts");
+  }
+}
+
+TEST_CASE("verify_draft_token: with no residual mass the replacement is drawn from p") {
+  // Two distributions cannot have p <= q everywhere and p(d) < q(d) except
+  // through rounding; an unnormalized p reproduces that case on a large
+  // scale. d = 1 is accepted half the time; on rejection max(p - q, 0) is 0
+  // everywhere, and the replacement comes from p: 0 twice as often as 1.
+  const std::vector<float> p{0.5f, 0.25f};
+  const std::vector<float> q{0.5f, 0.5f};
+  Sampler decoder(sampling(1.0f, 0, 1.0f, 1.0f, 3));
+  std::vector<float> residual(2);
+  std::vector<std::int64_t> replacements(2, 0);
+  std::int64_t accepted = 0;
+  constexpr std::int64_t kTrials = 40000;
+  for (std::int64_t i = 0; i < kTrials; ++i) {
+    const TokenVerdict v = verify_draft_token(p, q, 1, decoder, residual);
+    if (v.accepted) {
+      ++accepted;
+    } else {
+      ++replacements[static_cast<std::size_t>(v.token)];
+    }
+  }
+  check_rate(accepted, kTrials, 0.5, "acceptance of d = 1");
+  check_fits(replacements, std::vector<double>{2.0 / 3.0, 1.0 / 3.0}, "replacements against p");
+}
+
+TEST_CASE("verify_draft_token checks its arguments before drawing") {
+  const std::vector<float> p{0.25f, 0.75f};
+  const std::vector<float> q{0.5f, 0.5f};
+  const std::vector<float> empty;
+  const std::vector<float> zero_at_1{1.0f, 0.0f};
+  const std::vector<float> nan_at_1{0.5f, std::numeric_limits<float>::quiet_NaN()};
+  std::vector<float> residual(2);
+  std::vector<float> short_residual(1);
+  Sampler sampler(sampling(1.0f, 0, 1.0f, 1.0f, 5));
+  const auto rejects = [&](std::span<const float> pp, std::span<const float> qq, std::int32_t d,
+                           std::span<float> r, const char* what) {
+    CHECK(contains(thrown<std::invalid_argument>(
+                       [&] { verify_draft_token(pp, qq, d, sampler, r); }),
+                   what));
+  };
+  rejects(empty, empty, 0, residual, "p is empty");
+  rejects(p, std::vector<float>{1.0f}, 0, residual, "q has 1 entries");
+  rejects(p, q, 0, short_residual, "residual has 1 entries");
+  rejects(p, q, 2, residual, "outside [0, 2)");
+  rejects(p, q, -1, residual, "outside [0, 2)");
+  rejects(p, zero_at_1, 1, residual, "q(1)");
+  rejects(p, nan_at_1, 1, residual, "q(1)");
+  // Nothing drew: the next uniform is the engine's first output.
+  Sampler fresh(sampling(1.0f, 0, 1.0f, 1.0f, 5));
+  CHECK(sampler.uniform() == fresh.uniform());
+  // p(d) >= q(d) always passes; one-hot q accepts d at rate p(d).
+  for (int i = 0; i < 100; ++i) CHECK(verify_draft_token(p, q, 1, sampler, residual).accepted);
+}
+
+// ===========================================================================
+// Sampler::distribution against sample()'s draws
+// ===========================================================================
+
+TEST_CASE("sample() draws from distribution(), for every stage combination") {
+  // 144 fits of 10000 draws each over a 24-token row, with and without
+  // ties: temperature x top-k x top-p x repetition penalty.
+  constexpr std::int64_t kDraws = 10000;
+  constexpr std::int64_t kV = 24;
+  const std::vector<std::int32_t> history{0, 3, 5, 3, 11};
+  const Tensor t = random_tensor({kV}, 90);
+  std::vector<float> row(t.f32(), t.f32() + kV);
+  for (float& v : row) v *= 2.0f;
+  std::vector<float> tied = row;
+  for (float& v : tied) v = std::round(v);
+
+  std::uint64_t seed = 100;
+  for (const std::vector<float>& logits : {row, tied}) {
+    for (const float temperature : {0.6f, 1.0f, 1.7f}) {
+      for (const std::int64_t top_k : {0, 1, 4, 9}) {
+        for (const float top_p : {1.0f, 0.95f, 0.6f}) {
+          for (const float penalty : {1.0f, 1.4f}) {
+            const SamplingParams params = sampling(temperature, top_k, top_p, penalty, ++seed);
+            Sampler sampler(params);
+            std::vector<float> probs(static_cast<std::size_t>(kV));
+            sampler.distribution(logits, history, probs);
+            std::vector<std::int64_t> counts(static_cast<std::size_t>(kV), 0);
+            std::vector<float> scratch;
+            for (std::int64_t i = 0; i < kDraws; ++i) {
+              scratch = logits;
+              ++counts[static_cast<std::size_t>(sampler.sample(scratch, history))];
+            }
+            check_fits(counts, as_double(probs), params.to_string());
+          }
+        }
+      }
+    }
+  }
+
+  // Power: the draws at one temperature do not fit the distribution at
+  // another, nor the unfiltered one after top-p.
+  const auto counts_for = [&](const SamplingParams& params) {
+    Sampler sampler(params);
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(kV), 0);
+    for (std::int64_t i = 0; i < kDraws; ++i) {
+      std::vector<float> scratch = row;
+      ++counts[static_cast<std::size_t>(sampler.sample(scratch, {}))];
+    }
+    return counts;
+  };
+  const auto probs_for = [&](const SamplingParams& params) {
+    std::vector<float> probs(static_cast<std::size_t>(kV));
+    Sampler(params).distribution(row, {}, probs);
+    return as_double(probs);
+  };
+  check_rejects(counts_for(sampling(1.0f)), probs_for(sampling(1.2f)), "T = 1 against T = 1.2");
+  check_rejects(counts_for(sampling(1.0f)), probs_for(sampling(1.0f, 0, 0.9f)),
+                "unfiltered against top-p 0.9");
+}
+
+// ===========================================================================
+// NgramDraft
+// ===========================================================================
+
+TEST_CASE("NgramDraft proposes what followed the most recent match of the longest suffix") {
+  const auto propose = [](NgramDraft& ngram, std::vector<std::int32_t> context, std::int64_t k) {
+    DraftProposal out;
+    out.tokens = {99, 98};  // overwritten
+    out.probs = {0.5f};
+    out.forward_passes = 7;
+    ngram.propose(context, k, out);
+    CHECK(out.probs.empty());
+    CHECK(out.forward_passes == 0);
+    return out.tokens;
+  };
+  using Ids = std::vector<std::int32_t>;
+  NgramDraft ngram(3, 1);
+
+  // The 3-gram [1 2 3] occurs at 1; the 2-gram [2 3] more recently, at 6.
+  // Longest first: what followed [1 2 3].
+  CHECK(propose(ngram, {5, 1, 2, 3, 8, 9, 2, 3, 7, 1, 2, 3}, 4) == Ids{8, 9, 2, 3});
+  // [4 7] at 0 and at 3: the most recent wins, and the proposal stops at
+  // the end of the context.
+  NgramDraft bigram(2, 1);
+  CHECK(propose(bigram, {4, 7, 1, 4, 7, 2, 4, 7}, 2) == Ids{2, 4});
+  CHECK(propose(bigram, {4, 7, 1, 4, 7, 2, 4, 7}, 5) == Ids{2, 4, 7});
+  // No 3- or 2-gram match: the 1-gram [3] at 2.
+  CHECK(propose(ngram, {1, 2, 3, 9, 3}, 1) == Ids{9});
+  CHECK(propose(ngram, {1, 2, 3, 9, 3}, 8) == Ids{9, 3});
+  // An occurrence may overlap the suffix: a run of one token continues.
+  CHECK(propose(ngram, {5, 5, 5}, 4) == Ids{5});
+  CHECK(propose(ngram, {6, 5, 5, 5, 5}, 4) == Ids{5});
+  // Nothing to propose: no match, a context of one token, or matches only
+  // shorter than min_ngram.
+  CHECK(propose(ngram, {1, 2, 3}, 4).empty());
+  CHECK(propose(ngram, {7}, 4).empty());
+  NgramDraft at_least_two(3, 2);
+  CHECK(propose(at_least_two, {5, 1, 6, 1}, 4).empty());
+  CHECK(propose(at_least_two, {5, 1, 6, 5, 1}, 4) == Ids{6, 5, 1});
+  // max_ngram longer than the context: n stays below the context's size.
+  NgramDraft long_ngram(10, 1);
+  CHECK(propose(long_ngram, {2, 2}, 3) == Ids{2});
+
+  // reset() forgets nothing that matters: proposals depend on the context.
+  ngram.reset();
+  CHECK(propose(ngram, {5, 1, 2, 3, 8, 9, 2, 3, 7, 1, 2, 3}, 4) == Ids{8, 9, 2, 3});
+
+  DraftProposal out;
+  CHECK_THROWS_AS(ngram.propose({}, 4, out), std::invalid_argument);
+  const Ids one{1};
+  CHECK_THROWS_AS(ngram.propose(one, 0, out), std::invalid_argument);
+}
+
+// ===========================================================================
+// DraftModel
+// ===========================================================================
+
+namespace {
+
+/// Records the number of tokens of every pass a model runs.
+struct PassRecorder {
+  std::vector<std::int64_t> sizes;
+  Model::HiddenStateHook hook() {
+    return [this](std::int64_t index, const Tensor& hidden) {
+      if (index == 0) sizes.push_back(hidden.shape()[0]);
+    };
+  }
+};
+
+}  // namespace
+
+TEST_CASE("DraftModel: greedy proposals are the draft's greedy tokens, across rewinds") {
+  ModelConfig cfg = tiny_config();
+  cfg.max_position_embeddings = 64;
+  const Weights w = spread_weights(cfg, 50);
+  Model model(cfg, w, 64);
+  Model reference(cfg, w, 64);
+  PassRecorder passes;
+  model.set_hidden_state_hook(passes.hook());
+  DraftModel draft(model, SamplingParams{});
+  CHECK(draft.vocab_size() == 40);
+
+  const std::vector<std::int32_t> prompt = random_ids(6, 40, 51);
+  DraftProposal out;
+  const auto check_proposal = [&](const std::vector<std::int32_t>& context, std::int64_t k,
+                                  std::vector<std::int64_t> fed, const std::string& label) {
+    CAPTURE(label);
+    passes.sizes.clear();
+    draft.propose(context, k, out);
+    CHECK(out.tokens == plain_greedy(reference, context, k));
+    CHECK(out.probs.empty());
+    CHECK(out.forward_passes == k);
+    // The first pass feeds only what the cache does not already hold; then
+    // one token per draft but the last.
+    fed.resize(static_cast<std::size_t>(k), 1);
+    CHECK(passes.sizes == fed);
+    CHECK(model.kv_cache().seq_len() == static_cast<std::int64_t>(context.size()) + k - 1);
+  };
+
+  check_proposal(prompt, 4, {6}, "the first call prefills the prompt");
+  const std::vector<std::int32_t> d = out.tokens;
+  // Two drafts accepted, the third replaced by another id.
+  std::vector<std::int32_t> step2 = prompt;
+  step2.insert(step2.end(), d.begin(), d.begin() + 2);
+  step2.push_back((d[2] + 1) % 40);
+  check_proposal(step2, 4, {1}, "a rejection at depth 3");
+  // Every draft accepted, plus a bonus: d_4 was never fed, so two tokens.
+  std::vector<std::int32_t> step3 = step2;
+  step3.insert(step3.end(), out.tokens.begin(), out.tokens.end());
+  step3.push_back(17);
+  check_proposal(step3, 3, {2}, "every draft accepted");
+  // A rewind into the prompt, and an unrelated context.
+  check_proposal(std::vector<std::int32_t>(prompt.begin(), prompt.begin() + 3), 5, {1},
+                 "a rewind into the prompt");
+  check_proposal(random_ids(9, 40, 52), 2, {9}, "an unrelated context");
+  // The same context again: only its last token is fed.
+  check_proposal(random_ids(9, 40, 52), 2, {1}, "the same context again");
+  // reset() forgets the cache.
+  draft.reset();
+  CHECK(model.kv_cache().seq_len() == 0);
+  check_proposal(prompt, 4, {6}, "after reset()");
+}
+
+TEST_CASE("DraftModel: each probs row is distribution() of the draft's logits, and d_i its draw") {
   const ModelConfig cfg = tiny_config();
-  Model target(cfg, random_weights(cfg), 16);
+  const Weights w = spread_weights(cfg, 53);
+  const SamplingParams params = sampling(1.2f, 10, 0.95f, 1.2f, 54);
+  Model model(cfg, w, 32);
+  DraftModel draft(model, params);
+  const std::vector<std::int32_t> context = random_ids(5, 40, 55);
+  DraftProposal out;
+  draft.propose(context, 3, out);
+  REQUIRE(out.tokens.size() == 3);
+  REQUIRE(out.probs.size() == 3 * 40);
+  CHECK(out.forward_passes == 3);
+
+  // The same passes on another copy, and the same draws on a sampler seeded
+  // alike: equal to the bit.
+  Model reference(cfg, w, 32);
+  Sampler sampler(params);
+  std::vector<std::int32_t> history = context;
+  std::span<const float> logits = reference.forward(context, 0);
+  std::vector<float> q(40);
+  for (std::size_t i = 0; i < 3; ++i) {
+    sampler.distribution(logits, history, q);
+    CHECK(std::equal(q.begin(), q.end(), out.probs.begin() + static_cast<std::ptrdiff_t>(i * 40)));
+    const std::int32_t d = sampler.sample_from(q);
+    CHECK(out.tokens[i] == d);
+    history.push_back(d);
+    if (i < 2) logits = reference.forward(std::span(&d, 1), static_cast<std::int64_t>(4 + i + 1));
+  }
+
+  // reset() re-seeds: the same proposal again.
+  draft.reset();
+  DraftProposal again;
+  draft.propose(context, 3, again);
+  CHECK(again.tokens == out.tokens);
+  CHECK(again.probs == out.probs);
+}
+
+TEST_CASE("DraftModel: proposes fewer at the end of its cache, and checks the context") {
+  const ModelConfig cfg = tiny_config();
+  Model model(cfg, random_weights(cfg, 56), 8);
+  DraftModel draft(model, SamplingParams{});
+  DraftProposal out;
+  // d_1 .. d_{k-1} must fit after the context; d_k is never fed.
+  draft.propose(random_ids(6, 40, 1), 5, out);
+  CHECK(out.tokens.size() == 3);
+  draft.propose(random_ids(8, 40, 2), 5, out);
+  CHECK(out.tokens.size() == 1);
+  CHECK(contains(thrown<std::invalid_argument>(
+                     [&] { draft.propose(random_ids(9, 40, 3), 5, out); }),
+                 "does not fit"));
+  std::vector<std::int32_t> bad = random_ids(4, 40, 4);
+  bad[2] = 40;
+  CHECK(contains(thrown<std::invalid_argument>([&] { draft.propose(bad, 2, out); }),
+                 "context id 40 at index 2"));
+  bad[2] = -1;
+  CHECK_THROWS_AS(draft.propose(bad, 2, out), std::invalid_argument);
+  CHECK_THROWS_AS(draft.propose({}, 2, out), std::invalid_argument);
+  CHECK_THROWS_AS(draft.propose(random_ids(4, 40, 5), 0, out), std::invalid_argument);
+}
+
+// ===========================================================================
+// The decoder on the tiny model
+// ===========================================================================
+
+TEST_CASE("greedy on the tiny model: the decoder's ids are plain greedy's, every drafter and k") {
+  ModelConfig cfg = tiny_config();
+  cfg.max_position_embeddings = 64;
+  const Weights w = spread_weights(cfg, 60);
+  Model target(cfg, w, 64);
+  Model reference(cfg, w, 64);
+  Model same(cfg, w, 64);                         // agrees with the target
+  Model other(cfg, spread_weights(cfg, 61), 64);  // mostly does not
+  constexpr std::int64_t kTokens = 40;
+
+  std::vector<std::vector<std::int32_t>> prompts = {random_ids(5, 40, 62), random_ids(9, 40, 63),
+                                                    random_ids(1, 40, 64)};
+  prompts.push_back({1, 2, 3, 4, 1, 2, 3, 4, 1, 2});  // something for NgramDraft to copy
+
+  for (const std::vector<std::int32_t>& prompt : prompts) {
+    const std::vector<std::int32_t> expected = plain_greedy(reference, prompt, kTokens);
+    std::vector<std::int32_t> script = prompt;
+    script.insert(script.end(), expected.begin(), expected.end());
+    const std::int64_t prefills = prompt.size() > 1 ? 1 : 0;
+
+    for (const std::int64_t k : {1, 2, 3, 4, 8, 31}) {
+      DraftModel agreeing(same, SamplingParams{});
+      DraftModel disagreeing(other, SamplingParams{});
+      NgramDraft ngram;
+      ScriptedDraft right(script, 40, ScriptedDraft::Mode::kRight);
+      ScriptedDraft wrong(script, 40, ScriptedDraft::Mode::kWrong);
+      const std::pair<const char*, DraftSource*> drafters[] = {
+          {"draft model, same weights", &agreeing},
+          {"draft model, other weights", &disagreeing},
+          {"n-gram", &ngram},
+          {"always right", &right},
+          {"always wrong", &wrong}};
+      for (const auto& [name, drafter] : drafters) {
+        const std::string label = std::string(name) + ", k = " + std::to_string(k) +
+                                  ", prompt of " + std::to_string(prompt.size());
+        CAPTURE(label);
+        CacheChecker checker(*drafter, target);
+        SpeculativeDecoder decoder(target, checker, SamplingParams{}, SpeculativeParams{k});
+        std::vector<std::int32_t> streamed;
+        const SpeculativeGeneration gen =
+            decoder.generate(prompt, kTokens, -1, [&](std::int32_t id) { streamed.push_back(id); });
+        assert_equal(gen.ids, expected, label);
+        CHECK(streamed == gen.ids);
+        CHECK_FALSE(gen.stopped_at_eos);
+        CHECK(checker.violations == 0);
+
+        // Never more drafts than k, nor than the step can use.
+        const SpeculativeStats& st = decoder.stats();
+        for (const std::int64_t asked : checker.asked) {
+          CHECK(asked >= 1);
+          CHECK(asked <= k);
+        }
+        check_stats_consistent(st, prefills, kTokens);
+        if (drafter == &right) {
+          // Every draft accepted, every step k + 1 tokens until the last.
+          CHECK(st.accepted == st.proposed);
+          CHECK(st.steps == (kTokens + k) / (k + 1));
+        }
+        if (drafter == &wrong) {
+          // Every first draft rejected: one token per step, as plain decoding.
+          CHECK(st.accepted == 0);
+          CHECK(st.steps == kTokens);
+          CHECK(st.tested_at[0] == kTokens - 1);
+          CHECK(st.tokens_per_step() == 1.0);
+        }
+        if (drafter == &agreeing) CHECK(st.acceptance_rate() > 0.99);
+        if (drafter == &ngram) CHECK(st.draft_passes == 0);
+      }
+    }
+  }
+}
+
+TEST_CASE("the decoder stops at eos inside an accepted run, and after exactly max_tokens") {
+  ModelConfig cfg = tiny_config();
+  cfg.max_position_embeddings = 64;
+  const Weights w = spread_weights(cfg, 65);
+  Model target(cfg, w, 64);
+  Model reference(cfg, w, 64);
+  Model same(cfg, w, 64);
+  const std::vector<std::int32_t> prompt = random_ids(4, 40, 66);
+  const std::vector<std::int32_t> expected = plain_greedy(reference, prompt, 30);
+  std::vector<std::int32_t> script = prompt;
+  script.insert(script.end(), expected.begin(), expected.end());
+
+  // eos is the 7th greedy id: generation ends just before its first
+  // occurrence, which an always-right drafter delivers mid-run.
+  const std::int32_t eos = expected[6];
+  const auto first = static_cast<std::size_t>(
+      std::find(expected.begin(), expected.end(), eos) - expected.begin());
+  const std::vector<std::int32_t> before_eos(expected.begin(),
+                                             expected.begin() + static_cast<std::ptrdiff_t>(first));
+  REQUIRE(first > 0);  // so that something comes before it
+  for (const std::int64_t k : {1, 3, 8}) {
+    ScriptedDraft right(script, 40, ScriptedDraft::Mode::kRight);
+    DraftModel agreeing(same, SamplingParams{});
+    for (DraftSource* drafter : {static_cast<DraftSource*>(&right),
+                                 static_cast<DraftSource*>(&agreeing)}) {
+      SpeculativeDecoder decoder(target, *drafter, SamplingParams{}, SpeculativeParams{k});
+      std::vector<std::int32_t> streamed;
+      const SpeculativeGeneration gen =
+          decoder.generate(prompt, 30, eos, [&](std::int32_t id) { streamed.push_back(id); });
+      CHECK(gen.stopped_at_eos);
+      CHECK(gen.ids == before_eos);
+      CHECK(streamed == before_eos);
+      CHECK(decoder.stats().generated == static_cast<std::int64_t>(first));
+    }
+  }
+
+  // max_tokens: exactly that many, whatever k.
+  for (const std::int64_t max_tokens : {1, 2, 3, 7}) {
+    ScriptedDraft right(script, 40, ScriptedDraft::Mode::kRight);
+    CacheChecker checker(right, target);
+    SpeculativeDecoder decoder(target, checker, SamplingParams{}, SpeculativeParams{8});
+    const SpeculativeGeneration gen = decoder.generate(prompt, max_tokens, -1);
+    CHECK(gen.ids == std::vector<std::int32_t>(expected.begin(), expected.begin() + max_tokens));
+    CHECK_FALSE(gen.stopped_at_eos);
+    // One step: max_tokens - 1 drafts and the bonus; no draft at all for 1.
+    CHECK(decoder.stats().steps == 1);
+    CHECK(checker.calls == (max_tokens > 1 ? 1 : 0));
+    if (max_tokens > 1) CHECK(checker.asked == std::vector<std::int64_t>{max_tokens - 1});
+  }
+
+  // max_tokens = 0: nothing, and no pass.
   NgramDraft ngram;
   SpeculativeDecoder decoder(target, ngram, SamplingParams{});
-  const std::vector<std::int32_t> prompt = random_ids(4, 40, 1);
-  CHECK_THROWS_AS(decoder.generate(prompt, 4, -1), std::logic_error);
-  DraftProposal out;
-  CHECK_THROWS_AS(ngram.propose(prompt, 4, out), std::logic_error);
-  Sampler sampler(SamplingParams{});
-  std::vector<float> probs(40);
-  CHECK_THROWS_AS(sampler.distribution(probs, {}, probs), std::logic_error);
+  CHECK(decoder.generate(prompt, 0, -1).ids.empty());
+  CHECK(decoder.stats().target_passes == 0);
+
+  // Calls continue the stats, and give the same greedy ids; reset() clears.
+  const SpeculativeGeneration a = decoder.generate(prompt, 12, -1);
+  const SpeculativeGeneration b = decoder.generate(prompt, 12, -1);
+  CHECK(a.ids == b.ids);
+  CHECK(decoder.stats().generated == 24);
+  decoder.reset();
+  CHECK(decoder.stats().generated == 0);
+  CHECK(decoder.stats().steps == 0);
+  CHECK(decoder.stats().accepted_per_step == std::vector<std::int64_t>(5, 0));
+}
+
+TEST_CASE("generate checks its arguments before any pass, and the drafter's contract") {
+  const ModelConfig cfg = tiny_config();
+  const Weights w = random_weights(cfg, 67);
+  Model target(cfg, w, 16);
+  NgramDraft ngram;
+  SpeculativeDecoder decoder(target, ngram, SamplingParams{});
+  target.forward(random_ids(3, 40, 68), 0);  // so that a rewind would show
+
+  const std::vector<std::int32_t> ok = random_ids(4, 40, 69);
+  std::vector<std::int32_t> out_of_range = ok;
+  out_of_range[1] = 40;
+  CHECK(contains(thrown<std::invalid_argument>([&] { decoder.generate({}, 4, -1); }),
+                 "prompt is empty"));
+  CHECK(contains(thrown<std::invalid_argument>([&] { decoder.generate(out_of_range, 4, -1); }),
+                 "prompt id 40 at index 1"));
+  out_of_range[1] = -3;
+  CHECK_THROWS_AS(decoder.generate(out_of_range, 4, -1), std::invalid_argument);
+  CHECK(contains(thrown<std::invalid_argument>([&] { decoder.generate(ok, -1, -1); }),
+                 "max_tokens must be >= 0"));
+  CHECK(contains(thrown<std::invalid_argument>([&] { decoder.generate(ok, 13, -1); }),
+                 "exceeds the target's KV cache of 16"));
+  CHECK_THROWS_AS(decoder.generate(random_ids(17, 40, 70), 0, -1), std::invalid_argument);
+  CHECK(target.kv_cache().seq_len() == 3);
+  CHECK(decoder.stats().target_passes == 0);
+  // Exactly full is fine.
+  CHECK(decoder.generate(ok, 12, -1).ids.size() == 12);
+
+  // Drafters that break the contract, under sampling so that q is read.
+  const auto broken = [&](std::function<void(DraftProposal&)> make) {
+    BrokenDraft draft(40, std::move(make));
+    SpeculativeDecoder bad(target, draft, sampling(1.0f), SpeculativeParams{2});
+    return thrown<std::invalid_argument>([&] { bad.generate(ok, 6, -1); });
+  };
+  CHECK(contains(broken([](DraftProposal& out) { out.tokens = {1, 2, 3}; }),
+                 "more than the 2 asked for"));
+  CHECK(contains(broken([](DraftProposal& out) { out.tokens = {40}; }), "outside the target's"));
+  CHECK(contains(broken([](DraftProposal& out) { out.tokens = {-1}; }), "outside the target's"));
+  CHECK(contains(broken([](DraftProposal& out) {
+                   out.tokens = {1, 2};
+                   out.probs.assign(40, 0.025f);
+                 }),
+                 "probs has 40 entries"));
+  CHECK(contains(broken([](DraftProposal& out) {
+                   out.tokens = {1};
+                   out.probs.assign(40, 0.0f);
+                   out.probs[2] = 1.0f;  // d = 1 was impossible under q
+                 }),
+                 "q(1)"));
+}
+
+// ===========================================================================
+// Sampling on a tiny model: the decoder's sequences against the exact ones
+// ===========================================================================
+
+namespace {
+
+/// An 8-token vocabulary, so that every 3-token continuation can be
+/// enumerated (512) and drawn often enough for a chi-square test.
+ModelConfig small_vocab_config() {
+  ModelConfig cfg = tiny_config();
+  cfg.vocab_size = 8;
+  return cfg;
+}
+
+constexpr std::int64_t kSmallVocab = 8;
+/// Continuations of kDepth ids, kRuns of them per check.
+constexpr int kDepth = 3;
+constexpr std::int64_t kRuns = 20000;
+
+/// `runs` generations of `depth` ids, counted per sequence.
+std::vector<std::int64_t> sequence_counts(SpeculativeDecoder& decoder,
+                                          std::span<const std::int32_t> prompt, int depth,
+                                          std::int64_t runs) {
+  std::vector<std::int64_t> counts(static_cast<std::size_t>(std::pow(kSmallVocab, depth)), 0);
+  for (std::int64_t r = 0; r < runs; ++r) {
+    const SpeculativeGeneration gen = decoder.generate(prompt, depth, -1);
+    REQUIRE(static_cast<int>(gen.ids.size()) == depth);
+    ++counts[sequence_index(gen.ids, kSmallVocab)];
+  }
+  return counts;
+}
+
+/// One configuration of the end-to-end sampling test: speculative runs with
+/// `drafter` against the exact distribution of plain sampling with `params`.
+/// If `draft_model` is given, the counts must also fail against the draft's
+/// own sequence distribution under `draft_params`: the test has power.
+void check_sequences(const char* name, const SamplingParams& params, DraftSource& drafter,
+                     std::int64_t num_draft, std::span<const std::int32_t> prompt,
+                     Model* draft_model = nullptr, const SamplingParams& draft_params = {}) {
+  const ModelConfig cfg = small_vocab_config();
+  const Weights w = spread_weights(cfg, 70);
+  Model target(cfg, w, 16);
+  Model reference(cfg, w, 16);
+  const std::vector<double> exact = sequence_distribution(reference, params, prompt, kDepth);
+
+  SpeculativeDecoder decoder(target, drafter, params, SpeculativeParams{num_draft});
+  const std::vector<std::int64_t> counts = sequence_counts(decoder, prompt, kDepth, kRuns);
+  check_fits(counts, exact, std::string(name) + ": 3-token sequences against plain sampling");
+  const SpeculativeStats& st = decoder.stats();
+  check_stats_consistent(st, prompt.size() > 1 ? kRuns : 0, kRuns * kDepth);
+  double entropy = 0.0;
+  for (const double v : exact) {
+    if (v > 0.0) entropy -= v * std::log(v);
+  }
+  MESSAGE(std::string(name) << ": " << describe(fit(counts, exact)) << "; perplexity "
+                            << std::exp(entropy) << "; acceptance " << st.acceptance_rate()
+                            << " (" << st.accepted << " of " << st.proposed << "), "
+                            << st.tokens_per_step() << " tokens per step");
+  if (draft_model != nullptr) {
+    const std::vector<double> drafts =
+        sequence_distribution(*draft_model, draft_params, prompt, kDepth);
+    check_rejects(counts, drafts, std::string(name) + ": against the draft's own sequences");
+  }
+}
+
+}  // namespace
+
+TEST_CASE("sampling: a draft model with other weights, at temperature 1") {
+  const ModelConfig cfg = small_vocab_config();
+  Model draft_model(cfg, spread_weights(cfg, 71), 16);
+  Model draft_reference(cfg, spread_weights(cfg, 71), 16);
+  const SamplingParams draft_params = sampling(1.0f, 0, 1.0f, 1.0f, 5);
+  DraftModel draft(draft_model, draft_params);
+  check_sequences("T = 1, other weights, k = 2", sampling(1.0f, 0, 1.0f, 1.0f, 6), draft, 2,
+                  std::vector<std::int32_t>{1, 5, 2}, &draft_reference, draft_params);
+}
+
+TEST_CASE("sampling: top-k and top-p, with an unfiltered draft proposing outside them") {
+  const ModelConfig cfg = small_vocab_config();
+  Model draft_model(cfg, spread_weights(cfg, 72), 16);
+  DraftModel draft(draft_model, sampling(1.3f, 0, 1.0f, 1.0f, 7));
+  check_sequences("T = 0.8, top-k 5, top-p 0.9, k = 2", sampling(0.8f, 5, 0.9f, 1.0f, 8), draft,
+                  2, std::vector<std::int32_t>{3, 0, 6});
+}
+
+TEST_CASE("sampling: one-hot drafts, from n-grams and from a greedy draft model") {
+  // The repetition penalty makes row i's history matter.
+  NgramDraft ngram(2, 1);
+  check_sequences("T = 1, penalty 1.3, n-gram, k = 2", sampling(1.0f, 0, 1.0f, 1.3f, 9), ngram, 2,
+                  std::vector<std::int32_t>{3, 1, 3, 1, 3});
+  const ModelConfig cfg = small_vocab_config();
+  Model draft_model(cfg, spread_weights(cfg, 73), 16);
+  DraftModel greedy_draft(draft_model, SamplingParams{});
+  check_sequences("T = 1.2, top-p 0.8, greedy draft model, k = 1",
+                  sampling(1.2f, 0, 0.8f, 1.0f, 10), greedy_draft, 1,
+                  std::vector<std::int32_t>{7, 4});
+}
+
+TEST_CASE("sampling: a one-token prompt, and a draft that agrees with the target") {
+  const ModelConfig cfg = small_vocab_config();
+  Model same(cfg, spread_weights(cfg, 70), 16);
+  DraftModel draft(same, sampling(0.7f, 0, 1.0f, 1.0f, 11));
+  check_sequences("T = 0.7, the target's own weights, k = 2", sampling(0.7f, 0, 1.0f, 1.0f, 12),
+                  draft, 2, std::vector<std::int32_t>{2});
+}
+
+TEST_CASE("sampling: the first draft is accepted at exactly 1 - TV(p, q)") {
+  // With max_tokens = 2, the first step asks for exactly one draft, and only
+  // a fully accepted step can end the run: tested_at[0] counts first drafts
+  // only, and accepted_at[0] those accepted. p and q are both known exactly.
+  const ModelConfig cfg = small_vocab_config();
+  const Weights w = spread_weights(cfg, 70);
+  const std::vector<std::int32_t> prompt{1, 5, 2};
+  const SamplingParams params = sampling(1.0f, 0, 1.0f, 1.0f, 13);
+  Model reference(cfg, w, 16);
+  std::vector<float> p(kSmallVocab);
+  Sampler(params).distribution(reference.forward(prompt, 0), prompt, p);
+
+  const auto run = [&](DraftSource& drafter, double expected, const std::string& label) {
+    Model target(cfg, w, 16);
+    SpeculativeDecoder decoder(target, drafter, params, SpeculativeParams{4});
+    const std::vector<std::int64_t> counts = sequence_counts(decoder, prompt, 2, kRuns);
+    REQUIRE(decoder.stats().tested_at[0] == kRuns);
+    check_rate(decoder.stats().accepted_at[0], kRuns, expected, label);
+    check_fits(counts, sequence_distribution(reference, params, prompt, 2),
+               label + ": 2-token sequences");
+  };
+
+  // A sampling draft model: 1 - TV(p, q).
+  const Weights dw = spread_weights(cfg, 74);
+  const SamplingParams draft_params = sampling(1.0f, 0, 1.0f, 1.0f, 14);
+  Model draft_reference(cfg, dw, 16);
+  std::vector<float> q(kSmallVocab);
+  Sampler(draft_params).distribution(draft_reference.forward(prompt, 0), prompt, q);
+  Model draft_model(cfg, dw, 16);
+  DraftModel draft(draft_model, draft_params);
+  MESSAGE("draft model: 1 - TV(p, q) = " << overlap(p, q));
+  run(draft, overlap(p, q), "draft model");
+
+  // A greedy draft model: its argmax d, accepted at p(d).
+  Model greedy_model(cfg, dw, 16);
+  DraftModel greedy_draft(greedy_model, SamplingParams{});
+  const auto d = static_cast<std::size_t>(std::max_element(q.begin(), q.end()) - q.begin());
+  run(greedy_draft, p[d], "greedy draft model");
+
+  // n-gram: [1 5 2 5] proposes 2, what followed the earlier 5; accepted at
+  // p(2), with p after that prompt.
+  NgramDraft ngram;
+  const std::vector<std::int32_t> repeat{1, 5, 2, 5};
+  std::vector<float> p_repeat(kSmallVocab);
+  Sampler(params).distribution(reference.forward(repeat, 0), repeat, p_repeat);
+  Model target(cfg, w, 16);
+  SpeculativeDecoder decoder(target, ngram, params, SpeculativeParams{4});
+  for (std::int64_t r = 0; r < kRuns; ++r) decoder.generate(repeat, 2, -1);
+  REQUIRE(decoder.stats().tested_at[0] == kRuns);
+  check_rate(decoder.stats().accepted_at[0], kRuns, p_repeat[2], "n-gram");
+}
+
+// ===========================================================================
+// SmolLM2-135M: greedy speculative decoding against plain greedy and torch
+// ===========================================================================
+
+namespace {
+
+const char* const kModel = "SmolLM2-135M";
+/// New tokens per generation: half the oracle's 64, enough for every k to
+/// run several steps, rejections included; 16 under a sanitizer.
+constexpr std::int64_t kSpecTokens = kSanitized ? 16 : 32;
+/// Room for the longest prompt (15 tokens) twice, plus the generation.
+constexpr std::int64_t kSmolMaxSeq = 64;
+
+/// Records a skip, naming the files, if the checkpoint is not there.
+bool skip_without_checkpoint() {
+  std::string missing;
+  for (const char* name : {"config.json", "model.safetensors"}) {
+    const fs::path file = models_dir() / kModel / name;
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec)) {
+      if (!missing.empty()) missing += ", ";
+      missing += file.string();
+    }
+  }
+  if (missing.empty()) return false;
+  const std::string reason =
+      "missing model file: " + missing + " — run `python oracle/generate.py` to download it";
+  note_skip(reason);
+  MESSAGE("SKIP: " << reason);
+  return true;
+}
+
+const ModelConfig& smollm2_config() {
+  static const ModelConfig cfg = ModelConfig::from_json_file(models_dir() / kModel / "config.json");
+  return cfg;
+}
+
+/// Loaded once per process and shared by handle.
+const Weights& smollm2_weights() {
+  static const Weights weights = load_checkpoint(models_dir() / kModel);
+  return weights;
+}
+
+/// The Q8_0 copy the draft model runs on, quantized once per process.
+const Weights& smollm2_q8_0_weights() {
+  static const Weights weights = [] {
+    Weights w = smollm2_weights();
+    quantize_weights_q8_0(w, smollm2_config());
+    return w;
+  }();
+  return weights;
+}
+
+std::string prompt_file(int p, const std::string& what) {
+  return "model/p" + std::to_string(p) + "_" + what + ".npy";
+}
+
+/// The oracle prompts to run, or under a sanitizer just `sanitized`.
+std::vector<int> prompts_to_check(int sanitized) {
+  if (kSanitized) return {sanitized};
+  return {0, 1, 2};
+}
+
+std::vector<std::int64_t> ks_to_check() {
+  if (kSanitized) return {1, 4};
+  return {1, 2, 4, 8};
+}
+
+/// Plain greedy ids for `prompt`, computed once per process: both drafters'
+/// cases compare against them.
+const std::vector<std::int32_t>& plain_greedy_ids(Model& plain,
+                                                  const std::vector<std::int32_t>& prompt) {
+  static std::vector<std::pair<std::vector<std::int32_t>, std::vector<std::int32_t>>> cache;
+  for (const auto& [key, ids] : cache) {
+    if (key == prompt) return ids;
+  }
+  cache.emplace_back(prompt, plain_greedy(plain, prompt, kSpecTokens));
+  return cache.back().second;
+}
+
+/// Two kernel threads for the duration of a case; see the file comment.
+class TwoThreads {
+ public:
+  TwoThreads() { set_num_threads(2); }
+  ~TwoThreads() { set_num_threads(0); }
+  TwoThreads(const TwoThreads&) = delete;
+  TwoThreads& operator=(const TwoThreads&) = delete;
+};
+
+/// Where `got` first leaves `expected`, the target's two best logits there
+/// and their margin, from plain one-token passes: a margin near 1e-4 is a
+/// forward_all reassociation tie (design §2.3), anything larger a bug.
+std::string divergence(Model& model, std::span<const std::int32_t> prompt,
+                       std::span<const std::int32_t> expected,
+                       std::span<const std::int32_t> got) {
+  std::size_t at = 0;
+  while (at < expected.size() && at < got.size() && expected[at] == got[at]) ++at;
+  if (at == expected.size() && at == got.size()) return "no divergence";
+  std::vector<std::int32_t> context(prompt.begin(), prompt.end());
+  context.insert(context.end(), expected.begin(),
+                 expected.begin() + static_cast<std::ptrdiff_t>(at));
+  model.reset();
+  const std::span<const float> logits = model.forward(context, 0);
+  std::vector<float> sorted(logits.begin(), logits.end());
+  std::partial_sort(sorted.begin(), sorted.begin() + 2, sorted.end(), std::greater<>());
+  return "first divergence at generated token " + std::to_string(at) + ": expected " +
+         (at < expected.size() ? std::to_string(expected[at]) : "the end") + ", got " +
+         (at < got.size() ? std::to_string(got[at]) : "the end") + "; top-2 logits " +
+         std::to_string(sorted[0]) + " and " + std::to_string(sorted[1]) + ", margin " +
+         std::to_string(sorted[0] - sorted[1]);
+}
+
+/// Greedy speculative generation with `drafter` against plain greedy
+/// decoding and, when given, the oracle's greedy ids, for every k.
+void check_greedy(Model& target, Model& plain, DraftSource& drafter, const char* drafter_name,
+                  const std::vector<std::int32_t>& prompt, std::span<const std::int32_t> oracle,
+                  const std::string& prompt_name) {
+  const std::vector<std::int32_t>& expected = plain_greedy_ids(plain, prompt);
+  if (!oracle.empty()) assert_equal(expected, oracle, prompt_name + ": plain greedy vs torch");
+  for (const std::int64_t k : ks_to_check()) {
+    const std::string label =
+        prompt_name + ", " + drafter_name + ", k = " + std::to_string(k);
+    SpeculativeDecoder decoder(target, drafter, SamplingParams{}, SpeculativeParams{k});
+    const SpeculativeGeneration gen = decoder.generate(prompt, kSpecTokens, -1);
+    if (gen.ids != expected) MESSAGE(label << ": " << divergence(plain, prompt, expected, gen.ids));
+    assert_equal(gen.ids, expected, label + ": speculative vs plain greedy");
+    if (!oracle.empty()) assert_equal(gen.ids, oracle, label + ": speculative vs torch");
+    const SpeculativeStats& st = decoder.stats();
+    check_stats_consistent(st, 1, kSpecTokens);
+    MESSAGE(label << ": acceptance " << st.acceptance_rate() << ", " << st.tokens_per_step()
+                  << " tokens per target pass (" << st.steps << " steps, " << st.draft_passes
+                  << " draft passes)");
+  }
+}
+
+}  // namespace
+
+TEST_CASE("SmolLM2: greedy with a Q8_0 draft equals plain greedy and torch, k in {1, 2, 4, 8}") {
+  if (skip_without_checkpoint()) return;
+  const TwoThreads threads;
+  Model target(smollm2_config(), smollm2_weights(), kSmolMaxSeq);
+  Model plain(smollm2_config(), smollm2_weights(), kSmolMaxSeq);
+  Model q8_0(smollm2_config(), smollm2_q8_0_weights(), kSmolMaxSeq);
+  // p2: the prompt on which the Q8_0 draft is sometimes rejected.
+  for (const int p : prompts_to_check(2)) {
+    MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(p, "input_ids"), prompt_file(p, "greedy_ids")});
+    const std::vector<std::int32_t> prompt =
+        oracle_npy(prompt_file(p, "input_ids")).as_i32_narrowing();
+    std::vector<std::int32_t> oracle =
+        oracle_npy(prompt_file(p, "greedy_ids")).as_i32_narrowing();
+    oracle.resize(static_cast<std::size_t>(kSpecTokens));
+    DraftModel draft(q8_0, SamplingParams{});
+    check_greedy(target, plain, draft, "Q8_0 draft", prompt, oracle, "p" + std::to_string(p));
+  }
+}
+
+TEST_CASE("SmolLM2: greedy with n-gram drafts equals plain greedy and torch, k in {1, 2, 4, 8}") {
+  if (skip_without_checkpoint()) return;
+  const TwoThreads threads;
+  Model target(smollm2_config(), smollm2_weights(), kSmolMaxSeq);
+  Model plain(smollm2_config(), smollm2_weights(), kSmolMaxSeq);
+  // p0: the prompt with the most n-gram hits.
+  for (const int p : prompts_to_check(0)) {
+    MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(p, "input_ids"), prompt_file(p, "greedy_ids")});
+    const std::vector<std::int32_t> prompt =
+        oracle_npy(prompt_file(p, "input_ids")).as_i32_narrowing();
+    std::vector<std::int32_t> oracle =
+        oracle_npy(prompt_file(p, "greedy_ids")).as_i32_narrowing();
+    oracle.resize(static_cast<std::size_t>(kSpecTokens));
+    NgramDraft ngram;
+    check_greedy(target, plain, ngram, "n-gram", prompt, oracle, "p" + std::to_string(p));
+    // A prompt that repeats itself, so that the n-gram drafter has
+    // something to copy; against plain greedy only. p0's is the one it
+    // copies most from.
+    if (p != 0 || kSanitized) continue;
+    std::vector<std::int32_t> twice = prompt;
+    twice.insert(twice.end(), prompt.begin(), prompt.end());
+    check_greedy(target, plain, ngram, "n-gram", twice, {}, "p" + std::to_string(p) + " twice");
+  }
+}
+
+TEST_CASE("SmolLM2: always-right and always-wrong drafters leave the greedy ids unchanged") {
+  if (skip_without_checkpoint()) return;
+  MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(2, "input_ids"), prompt_file(2, "greedy_ids")});
+  const TwoThreads threads;
+  Model target(smollm2_config(), smollm2_weights(), kSmolMaxSeq);
+  const std::vector<std::int32_t> prompt =
+      oracle_npy(prompt_file(2, "input_ids")).as_i32_narrowing();
+  std::vector<std::int32_t> oracle = oracle_npy(prompt_file(2, "greedy_ids")).as_i32_narrowing();
+  oracle.resize(static_cast<std::size_t>(kSpecTokens));
+  std::vector<std::int32_t> script = prompt;
+  script.insert(script.end(), oracle.begin(), oracle.end());
+  const std::int64_t vocab = smollm2_config().vocab_size;
+
+  for (const std::int64_t k : {kSanitized ? std::int64_t{4} : std::int64_t{8}}) {
+    ScriptedDraft right(script, vocab, ScriptedDraft::Mode::kRight);
+    SpeculativeDecoder fast(target, right, SamplingParams{}, SpeculativeParams{k});
+    assert_equal(fast.generate(prompt, kSpecTokens, -1).ids, oracle, "always right");
+    CHECK(fast.stats().accepted == fast.stats().proposed);
+    CHECK(fast.stats().steps == (kSpecTokens + k) / (k + 1));
+
+    ScriptedDraft wrong(script, vocab, ScriptedDraft::Mode::kWrong);
+    SpeculativeDecoder slow(target, wrong, SamplingParams{}, SpeculativeParams{k});
+    assert_equal(slow.generate(prompt, kSpecTokens, -1).ids, oracle, "always wrong");
+    CHECK(slow.stats().accepted == 0);
+    CHECK(slow.stats().steps == kSpecTokens);
+  }
 }
