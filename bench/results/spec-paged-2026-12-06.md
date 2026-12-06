@@ -59,6 +59,7 @@ nice -n 19 ./build/benchrel/bench/minillm_bench_spec --threads 2 --tokens 64 --r
 nice -n 19 ./build/benchrel/bench/minillm_bench_spec --threads 2 --tokens 64 --rounds 5 --k 1,2,3,4,6,8 --prompts json --temperature 0.8   # run spec-f32-t0.8-json    78 s
 nice -n 19 ./build/benchrel/bench/minillm_bench_spec --threads 2 --tokens 64 --rounds 3 --k 1,2,3,4,6,8 --prompts prose,code --target bf16 # run spec-bf16-greedy      50 s
 nice -n 19 ./build/benchrel/bench/minillm_bench_paged --threads 2 --rounds 7 --block-sizes 16,8,32                                       # run paged-f32             33 s
+nice -n 19 ./build/fix/bench/minillm_bench_spec --threads 2 --tokens 64 --rounds 5 --k 1,4 --prompts prose --temperature 0.8 --drafters q8_0  # run spec-f32-t0.8-prose-seedfix 16 s
 nice -n 19 ./build/fix/bench/minillm_bench_paged --memory-only                                                                    # run paged-memory          0.1 s
 nice -n 19 ./build/fix/bench/minillm_bench_paged --threads 2 --rounds 3 --decode-tokens 32 --prompt-tokens 1024 --block-sizes 16,8  # text only, 1024 context 31 s
 ```
@@ -159,6 +160,18 @@ Decode-only speedup:
 | prose | T=0.8 | 1.14x | 1.29x | 1.40x | 1.34x | 1.31x | 1.37x |
 | code | T=0.8 | 0.90x | 1.31x | 1.37x | 1.49x | 1.36x | 1.43x |
 | json | T=0.8 | 1.03x | 1.16x | 1.23x | 1.15x | 1.23x | 1.24x |
+
+The sampled (T=0.8) rows above were measured with the Q8_0 draft's RNG
+seeded exactly like the decoder's, as the CLI and the bench built them then.
+That breaks the independence the rejection rule needs between a draft and
+the uniform that tests it; the draft now seeds its RNG with
+`splitmix64(seed)` (design §2.2). A rerun of the prose cells at k = 1 and 4
+after the fix (run `spec-f32-t0.8-prose-seedfix`: same seeds, 5 rounds,
+load average 2.1 to 2.6) measured acceptance 0.994 and 0.954 against 0.975
+and 0.915 above, and end-to-end speedups 1.01x and 1.22x against 1.05x and
+1.18x. Acceptance went up rather than down, and each run is five 64-token
+samples whose texts differ once any draw differs, so the old rows were not
+measurably inflated; they stand.
 
 ### n-gram prompt lookup (max_ngram 3)
 
