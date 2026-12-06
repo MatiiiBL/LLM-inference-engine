@@ -30,12 +30,13 @@
 // Where the keys live is the one thing the two callers differ in, so the
 // kernel reads them through a key source (see attend()): a contiguous view
 // is one run of keys per block of kKeyBlock, a paged sequence one run per
-// cache block that the kKeyBlock block overlaps. The kKeyBlock blocks
-// themselves are the same either way, and every score and every output
-// element is accumulated over the same keys in the same order whatever the
-// runs are, so a source changes where values are loaded from and nothing
-// else: paged_attention computes bit for bit what ops::attention computes
-// on the same keys gathered into one view.
+// stretch of that block lying in cache blocks that follow each other in the
+// pool (paged_keys.h). The kKeyBlock blocks themselves are the same either
+// way, and every score and every output element is accumulated over the
+// same keys in the same order whatever the runs are, so a source changes
+// where values are loaded from and nothing else: paged_attention computes
+// bit for bit what ops::attention computes on the same keys gathered into
+// one view.
 
 #ifndef MINILLM_SRC_ATTENTION_ATTENTION_KERNEL_H
 #define MINILLM_SRC_ATTENTION_ATTENTION_KERNEL_H
