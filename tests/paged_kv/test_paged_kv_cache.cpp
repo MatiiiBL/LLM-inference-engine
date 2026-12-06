@@ -23,7 +23,11 @@
 //   * paged_attention: bit for bit ops::attention on gather()'s copy (they
 //     share one kernel, attention_kernel.h), within tol::kAttention of
 //     ref::attention, and thread-invariant, for block sizes that do and do
-//     not divide the length, over shuffled block tables.
+//     not divide the length, over shuffled block tables and over tables
+//     that are contiguous, partly contiguous and permuted in the pool. The
+//     key source under it (PagedKeys, paged_keys.h) hands the kernel one run
+//     per stretch of blocks consecutive in the pool: checked against the
+//     maximal runs for every key range of such tables.
 //   * Model::forward / forward_all through the cache: the logits and hidden
 //     states of the same passes on the model's own cache, BIT FOR BIT, for
 //     block sizes 1, 7 and 16, prefill, decode, rewinds, two forks that
@@ -56,6 +60,7 @@
 #include <filesystem>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <random>
 #include <set>
 #include <span>
@@ -64,6 +69,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../src/attention/paged_keys.h"
 #include "../../src/attention/paged_kv_cache_detail.h"
 #include "common/allclose.h"
 #include "common/oracle.h"
@@ -1324,23 +1330,194 @@ SeqId random_sequence(PagedKVCache& cache, std::int64_t len, std::uint64_t seed)
   return s;
 }
 
+/// Leaves every block of a fresh cache free, queued in `order` (each block
+/// id once), so that the sequence made next takes order[0], order[1], ... as
+/// it grows: one single-block sequence per block (a fresh cache hands the
+/// b-th one block b), erased in that order.
+void queue_free_list(PagedKVCache& cache, std::span<const BlockId> order) {
+  REQUIRE(static_cast<std::int64_t>(order.size()) == cache.n_blocks());
+  const std::vector<std::int32_t> one_block(static_cast<std::size_t>(cache.block_size()), 0);
+  std::vector<SeqId> holder;
+  for (std::int64_t b = 0; b < cache.n_blocks(); ++b) {
+    holder.push_back(cache.create());
+    cache.append(holder.back(), 0, one_block);
+    REQUIRE(cache.block_table(holder.back())[0] == static_cast<BlockId>(b));
+  }
+  for (const BlockId b : order) cache.erase(holder[static_cast<std::size_t>(b)]);
+}
+
 /// Leaves every block of a fresh cache free but queued in a shuffled order
 /// rather than by ascending id, so that the block tables of sequences made
-/// next are not the identity: one single-block sequence per block, erased in
-/// a Fisher-Yates order drawn from mt19937_64's raw output (the same on every
-/// standard library).
+/// next are not the identity: a Fisher-Yates order drawn from mt19937_64's
+/// raw output (the same on every standard library).
 void scramble_free_list(PagedKVCache& cache, std::uint64_t seed) {
-  const std::vector<std::int32_t> one_block(static_cast<std::size_t>(cache.block_size()), 0);
-  std::vector<SeqId> seqs;
-  for (std::int64_t b = 0; b < cache.n_blocks(); ++b) {
-    seqs.push_back(cache.create());
-    cache.append(seqs.back(), 0, one_block);
+  std::vector<BlockId> order(static_cast<std::size_t>(cache.n_blocks()));
+  std::iota(order.begin(), order.end(), 0);
+  std::mt19937_64 rng(seed);
+  for (std::size_t i = order.size(); i > 1; --i) {
+    std::swap(order[i - 1], order[static_cast<std::size_t>(rng() % i)]);
+  }
+  queue_free_list(cache, order);
+}
+
+/// How much of a block table goes on with the next block of the pool
+/// (table[i + 1] == table[i] + 1), which is where PagedKeys merges runs.
+enum class Merges { kAll, kSome, kNone };
+
+/// Adjacent table entries that PagedKeys merges.
+std::int64_t merges_in(std::span<const BlockId> table) {
+  std::int64_t merges = 0;
+  for (std::size_t i = 0; i + 1 < table.size(); ++i) merges += table[i + 1] == table[i] + 1;
+  return merges;
+}
+
+/// Checks that `table` merges as `expected` says.
+void check_merges(std::span<const BlockId> table, Merges expected, const std::string& label) {
+  const std::int64_t merges = merges_in(table);
+  const auto pairs = static_cast<std::int64_t>(table.size()) - 1;
+  INFO(label << ": " << merges << " of " << pairs << " adjacent pairs merge");
+  switch (expected) {
+    case Merges::kAll: CHECK(merges == pairs); break;
+    case Merges::kSome: CHECK((merges > 0 && merges < pairs)); break;
+    case Merges::kNone: CHECK(merges == 0); break;
+  }
+}
+
+/// An order to queue a pool's free list in (see queue_free_list), and how
+/// much of any prefix of it, the table of the sequence made next, merges.
+struct Layout {
+  std::string name;
+  std::vector<BlockId> order;  ///< every block id of the pool, once
+  Merges merges;               ///< of a prefix of more than a dozen blocks
+};
+
+/// For a pool of n_blocks > 3:
+///   contiguous         0, 1, 2, ...: what a fresh pool hands out
+///   contiguous from 3  3, 4, ..., then 0, 1, 2: one run off the pool's start
+///   partly contiguous  ascending stretches of 1 to 9 blocks in a shuffled
+///                      order, every third stretch reversed
+///   descending         n_blocks - 1, ..., 0: neighbours adjacent in the
+///                      pool, but in the order that must not merge
+///   strided            i * stride mod n_blocks, the stride coprime to
+///                      n_blocks and neither 1 nor -1 mod it: no neighbours
+///                      adjacent (left out where no such stride exists)
+std::vector<Layout> block_layouts(std::int64_t n_blocks, std::uint64_t seed) {
+  const auto n = static_cast<std::size_t>(n_blocks);
+  REQUIRE(n > 3);
+  std::vector<BlockId> ascending(n);
+  std::iota(ascending.begin(), ascending.end(), 0);
+  std::vector<Layout> layouts;
+  layouts.push_back({"contiguous", ascending, Merges::kAll});
+
+  std::vector<BlockId> from_3 = ascending;
+  std::rotate(from_3.begin(), from_3.begin() + 3, from_3.end());
+  layouts.push_back({"contiguous from block 3", from_3, Merges::kAll});
+
+  constexpr std::size_t kStretch[] = {3, 1, 4, 1, 5, 9, 2, 6};
+  std::vector<std::vector<BlockId>> stretches;
+  for (std::size_t at = 0, i = 0; at < n; ++i) {
+    const std::size_t len = std::min(kStretch[i % std::size(kStretch)], n - at);
+    const auto first = ascending.begin() + static_cast<std::ptrdiff_t>(at);
+    stretches.emplace_back(first, first + static_cast<std::ptrdiff_t>(len));
+    if (i % 3 == 2) std::reverse(stretches.back().begin(), stretches.back().end());
+    at += len;
   }
   std::mt19937_64 rng(seed);
-  for (std::size_t i = seqs.size(); i > 1; --i) {
-    std::swap(seqs[i - 1], seqs[static_cast<std::size_t>(rng() % i)]);
+  for (std::size_t i = stretches.size(); i > 1; --i) {
+    std::swap(stretches[i - 1], stretches[static_cast<std::size_t>(rng() % i)]);
   }
-  for (const SeqId s : seqs) cache.erase(s);
+  std::vector<BlockId> partly;
+  for (const std::vector<BlockId>& s : stretches) partly.insert(partly.end(), s.begin(), s.end());
+  layouts.push_back({"partly contiguous", partly, Merges::kSome});
+
+  layouts.push_back({"descending", {ascending.rbegin(), ascending.rend()}, Merges::kNone});
+
+  for (std::size_t stride = 2; stride + 1 < n; ++stride) {
+    if (std::gcd(stride, n) != 1) continue;
+    std::vector<BlockId> strided(n);
+    for (std::size_t i = 0; i < n; ++i) strided[i] = static_cast<BlockId>(i * stride % n);
+    layouts.push_back({"strided by " + std::to_string(stride), strided, Merges::kNone});
+    break;
+  }
+  return layouts;
+}
+
+/// One run of PagedKeys::for_each_run: the offset of its first key in the
+/// range, where its keys and values start (floats past PagedKeys::k and
+/// ::v), their strides, and its length.
+struct Run {
+  std::int64_t offset, k_at, k_stride, v_at, v_stride, count;
+  bool operator==(const Run&) const = default;
+};
+
+std::string describe(const std::vector<Run>& runs) {
+  std::string s;
+  for (const Run& r : runs) {
+    s += "{" + std::to_string(r.offset) + ": k+" + std::to_string(r.k_at) + "/" +
+         std::to_string(r.k_stride) + " v+" + std::to_string(r.v_at) + "/" +
+         std::to_string(r.v_stride) + " x" + std::to_string(r.count) + "} ";
+  }
+  return s;
+}
+
+/// The runs `keys` hands out for keys [begin, begin + n).
+std::vector<Run> runs_of(const paged_detail::PagedKeys& keys, std::int64_t begin,
+                         std::int64_t n) {
+  std::vector<Run> runs;
+  keys.for_each_run(begin, n,
+                    [&](std::int64_t offset, const float* k, std::int64_t k_stride,
+                        const float* v, std::int64_t v_stride, std::int64_t count) {
+                      runs.push_back({offset, k - keys.k, k_stride, v - keys.v, v_stride, count});
+                    });
+  return runs;
+}
+
+/// The runs for_each_run must hand out, worked out key by key: key j starts
+/// table[j / block_size] * block_size * slot_floats + j % block_size *
+/// slot_floats floats into the layer, and a run goes on exactly as long as
+/// each key starts slot_floats past the one before.
+std::vector<Run> maximal_runs(std::span<const BlockId> table, std::int64_t block_size,
+                              std::int64_t slot_floats, std::int64_t begin, std::int64_t n) {
+  std::vector<Run> runs;
+  for (std::int64_t i = 0; i < n; ++i) {
+    const std::int64_t j = begin + i;
+    const std::int64_t at =
+        (std::int64_t{table[static_cast<std::size_t>(j / block_size)]} * block_size +
+         j % block_size) *
+        slot_floats;
+    if (!runs.empty() && runs.back().k_at + runs.back().count * slot_floats == at) {
+      ++runs.back().count;
+    } else {
+      runs.push_back({i, at, slot_floats, at, slot_floats, 1});
+    }
+  }
+  return runs;
+}
+
+/// Checks paged_attention on layer 1 of `seq` against ops::attention on
+/// gather()'s copy, bit for bit and at every thread count, and against
+/// ref::attention within tol::kAttention.
+void check_paged_attention(const PagedKVCache& cache, SeqId seq, const Tensor& q,
+                           std::int64_t start_pos, const std::string& label) {
+  const std::int64_t len = cache.length(seq);
+  const float scale = 1.0f / std::sqrt(static_cast<float>(cache.head_dim()));
+  Tensor k = Tensor::empty(Shape{len, cache.n_kv_heads(), cache.head_dim()});
+  Tensor v = Tensor::empty(Shape{len, cache.n_kv_heads(), cache.head_dim()});
+  cache.gather(seq, 1, k, v);
+  Tensor contiguous = Tensor::zeros(q.shape());
+  ops::attention(q, k, v, start_pos, scale, contiguous);
+  Tensor reference = Tensor::zeros(q.shape());
+  ref::attention(q, k, v, start_pos, scale, reference);
+
+  const Tensor paged = check_thread_invariant(label, [&] {
+    Tensor out = Tensor::empty(q.shape());
+    std::fill_n(out.f32(), out.numel(), std::numeric_limits<float>::quiet_NaN());
+    paged_attention(q, cache, seq, 1, start_pos, scale, out);
+    return out;
+  });
+  const std::span<const float> got(paged.f32(), static_cast<std::size_t>(paged.numel()));
+  check_bitwise(got, {contiguous.f32(), got.size()}, label + ": paged vs ops::attention");
+  assert_allclose(paged, reference, tol::kAttention, label + ": paged vs ref::attention");
 }
 
 }  // namespace
@@ -1402,30 +1579,12 @@ TEST_CASE("paged_attention is ops::attention on gather()'s copy, bit for bit; cl
           }
           if (table.size() > 1) CHECK_FALSE(identity);
           const Tensor q = random_tensor(Shape{n_tokens, c.n_q_heads, c.head_dim}, ++seed);
-          const float scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
           const std::string label = "q heads " + std::to_string(c.n_q_heads) + ", kv heads " +
                                     std::to_string(c.n_kv_heads) + ", head_dim " +
                                     std::to_string(c.head_dim) + ", block_size " +
                                     std::to_string(bs) + ", length " + std::to_string(len) +
                                     ", " + std::to_string(n_tokens) + " rows";
-
-          Tensor k = Tensor::empty(Shape{len, c.n_kv_heads, c.head_dim});
-          Tensor v = Tensor::empty(Shape{len, c.n_kv_heads, c.head_dim});
-          cache.gather(s, 1, k, v);
-          Tensor contiguous = Tensor::zeros(q.shape());
-          ops::attention(q, k, v, start_pos, scale, contiguous);
-          Tensor reference = Tensor::zeros(q.shape());
-          ref::attention(q, k, v, start_pos, scale, reference);
-
-          const Tensor paged = check_thread_invariant(label, [&] {
-            Tensor out = Tensor::empty(q.shape());
-            std::fill_n(out.f32(), out.numel(), std::numeric_limits<float>::quiet_NaN());
-            paged_attention(q, cache, s, 1, start_pos, scale, out);
-            return out;
-          });
-          const std::span<const float> got(paged.f32(), static_cast<std::size_t>(paged.numel()));
-          check_bitwise(got, {contiguous.f32(), got.size()}, label + ": paged vs ops::attention");
-          assert_allclose(paged, reference, tol::kAttention, label + ": paged vs ref::attention");
+          check_paged_attention(cache, s, q, start_pos, label);
         }
       }
     }
@@ -1462,6 +1621,144 @@ TEST_CASE("paged_attention reads shared blocks, and checks its arguments as ops:
   Tensor out_strided = Tensor::zeros(Shape{6, 2, 8});
   CHECK_THROWS_AS(paged_attention(q_strided, cache, a, 0, 0, 0.5f, out_strided),
                   std::invalid_argument);
+}
+
+TEST_CASE("PagedKeys: blocks that follow each other in the pool are one run, cut by the range") {
+  // A pool of 8 blocks of 4 slots of 6 floats (2 KV heads of 3); the keys
+  // and values of KV head 1.
+  constexpr std::int64_t kBs = 4;
+  constexpr std::int64_t kSlot = 6;
+  constexpr std::int64_t kBlock = kBs * kSlot;
+  std::vector<float> k_pool(8 * kBlock);
+  std::vector<float> v_pool(8 * kBlock);
+  const auto keys_over = [&](std::span<const BlockId> table) {
+    return paged_detail::PagedKeys{k_pool.data() + 3, v_pool.data() + 3, table, kBs, kSlot,
+                                   kBlock};
+  };
+  // Run `count` keys from key `offset` of the range, starting at float `at`
+  // of the layer, keys and values alike.
+  const auto run = [](std::int64_t offset, std::int64_t at, std::int64_t count) {
+    return Run{offset, at, kSlot, at, kSlot, count};
+  };
+  const auto check_runs = [&](std::span<const BlockId> table, std::int64_t begin, std::int64_t n,
+                              const std::vector<Run>& expected) {
+    CAPTURE(begin);
+    CAPTURE(n);
+    CHECK(describe(runs_of(keys_over(table), begin, n)) == describe(expected));
+  };
+
+  SUBCASE("contiguous: one run, whatever slot it starts and ends in") {
+    const BlockId table[] = {3, 4, 5, 6};
+    check_runs(table, 0, 16, {run(0, 3 * kBlock, 16)});
+    check_runs(table, 2, 13, {run(0, 3 * kBlock + 2 * kSlot, 13)});
+    check_runs(table, 4, 4, {run(0, 4 * kBlock, 4)});
+  }
+  SUBCASE("partly contiguous: a new run exactly where the table jumps") {
+    const BlockId table[] = {2, 3, 4, 0, 6, 7, 5};
+    check_runs(table, 0, 28,
+               {run(0, 2 * kBlock, 12), run(12, 0, 4), run(16, 6 * kBlock, 8),
+                run(24, 5 * kBlock, 4)});
+    check_runs(table, 5, 20,
+               {run(0, 3 * kBlock + kSlot, 7), run(7, 0, 4), run(11, 6 * kBlock, 8),
+                run(19, 5 * kBlock, 1)});
+    // Ending inside a stretch cuts its run there.
+    check_runs(table, 13, 6, {run(0, kSlot, 3), run(3, 6 * kBlock, 3)});
+    check_runs(table, 1, 6, {run(0, 2 * kBlock + kSlot, 6)});
+  }
+  SUBCASE("permuted: one run per block, descending neighbours included") {
+    const BlockId descending[] = {7, 6, 5, 4};
+    check_runs(descending, 0, 16,
+               {run(0, 7 * kBlock, 4), run(4, 6 * kBlock, 4), run(8, 5 * kBlock, 4),
+                run(12, 4 * kBlock, 4)});
+    check_runs(descending, 1, 14,
+               {run(0, 7 * kBlock + kSlot, 3), run(3, 6 * kBlock, 4), run(7, 5 * kBlock, 4),
+                run(11, 4 * kBlock, 3)});
+    // A gap of one block (1, 3) is a jump like any other.
+    const BlockId shuffled[] = {5, 1, 3, 7};
+    check_runs(shuffled, 2, 8,
+               {run(0, 5 * kBlock + 2 * kSlot, 2), run(2, kBlock, 4), run(6, 3 * kBlock, 2)});
+  }
+}
+
+TEST_CASE("PagedKeys: every key range of contiguous, partly and non-contiguous tables") {
+  // Every [begin, begin + n) of a 13-block table, against the runs worked
+  // out key by key: the longest runs the pool allows, no more. A prime pool
+  // makes the strided layout step by 2, a gap of one block at every pair.
+  constexpr std::int64_t kSlot = 6;
+  constexpr std::int64_t kBlocks = 17;
+  constexpr std::size_t kTable = 13;
+  for (const std::int64_t bs : {1, 3, 4, 7}) {
+    std::vector<float> k_pool(static_cast<std::size_t>(kBlocks * bs * kSlot));
+    std::vector<float> v_pool(k_pool.size());
+    for (const Layout& layout : block_layouts(kBlocks, 31 + static_cast<std::uint64_t>(bs))) {
+      const std::string label = layout.name + ", block_size " + std::to_string(bs);
+      const std::span<const BlockId> table(layout.order.data(), kTable);
+      check_merges(table, layout.merges, label);
+      const paged_detail::PagedKeys keys{k_pool.data(), v_pool.data(), table, bs, kSlot,
+                                         bs * kSlot};
+      const std::int64_t len = static_cast<std::int64_t>(kTable) * bs;
+      std::int64_t mismatches = 0;
+      for (std::int64_t begin = 0; begin < len; ++begin) {
+        for (std::int64_t n = 1; begin + n <= len; ++n) {
+          const std::vector<Run> got = runs_of(keys, begin, n);
+          const std::vector<Run> want = maximal_runs(table, bs, kSlot, begin, n);
+          // The layouts' extremes, said directly: a contiguous table is one
+          // run, a table with no merges one run per block the range touches.
+          const std::int64_t blocks_touched = (begin + n - 1) / bs - begin / bs + 1;
+          bool shape_ok = true;
+          if (layout.merges == Merges::kAll) shape_ok = got.size() == 1;
+          if (layout.merges == Merges::kNone) {
+            shape_ok = static_cast<std::int64_t>(got.size()) == blocks_touched;
+          }
+          if (got != want || !shape_ok) {
+            if (mismatches++ == 0) {
+              FAIL_CHECK(label << ": keys [" << begin << ", " << begin + n << "): got "
+                               << describe(got) << "expected " << describe(want));
+            }
+          }
+        }
+      }
+      CHECK_MESSAGE(mismatches == 0, label);
+    }
+  }
+}
+
+TEST_CASE("paged_attention over contiguous, partly and non-contiguous tables: the same bits") {
+  struct Case {
+    std::int64_t n_q_heads, n_kv_heads, head_dim;
+  };
+  // SmolLM2's GQA group of 3 over whole 32-float slices, and a group of 5
+  // (two tiles) over a scalar tail.
+  const Case cases[] = {{9, 3, 64}, {10, 2, 33}};
+  // Into a third key block of the kernel (128), so merged runs start and
+  // end at its boundaries too.
+  constexpr std::int64_t kLen = 300;
+  std::uint64_t seed = 700;
+  for (const Case& c : cases) {
+    // 5 does not divide 128: key blocks of the kernel begin inside cache
+    // blocks. At 16, a key block spans 8 cache blocks.
+    for (const std::int64_t bs : {1, 5, 16}) {
+      const std::int64_t n_blocks = ceil_div(kLen, bs) + 3;
+      for (const Layout& layout : block_layouts(n_blocks, ++seed)) {
+        PagedKVCache cache(2, c.n_kv_heads, c.head_dim, bs, n_blocks);
+        queue_free_list(cache, layout.order);
+        const SeqId s = random_sequence(cache, kLen, ++seed);
+        const std::span<const BlockId> table = cache.block_table(s);
+        const std::string label = layout.name + ", q heads " + std::to_string(c.n_q_heads) +
+                                  ", kv heads " + std::to_string(c.n_kv_heads) + ", head_dim " +
+                                  std::to_string(c.head_dim) + ", block_size " +
+                                  std::to_string(bs);
+        // The table is the layout's: the test runs over what it says.
+        REQUIRE(std::equal(table.begin(), table.end(), layout.order.begin()));
+        check_merges(table, layout.merges, label);
+        for (const std::int64_t n_tokens : {1, 7}) {
+          const Tensor q = random_tensor(Shape{n_tokens, c.n_q_heads, c.head_dim}, ++seed);
+          check_paged_attention(cache, s, q, kLen - n_tokens,
+                                label + ", " + std::to_string(n_tokens) + " rows");
+        }
+      }
+    }
+  }
 }
 
 // ===========================================================================
@@ -1562,6 +1859,50 @@ TEST_CASE("tiny model: paged passes give the own cache's logits and hidden state
       check_paged_matches_own(model, cache, seq, passes,
                               "block_size " + std::to_string(bs) + ", prompt " +
                                   std::to_string(prompt_len));
+      CHECK(cache.stats().cow_copies == 0);
+    }
+  }
+}
+
+TEST_CASE("tiny model: contiguous, partly and non-contiguous tables give the own cache's bits") {
+  // The previous case's passes on a fresh pool, whose tables are contiguous,
+  // here over every layout of block_layouts(): a 13-token prefill, decode,
+  // a verification-shaped pass, and a rewind with every row. A rewind hands
+  // its blocks back to the end of the free list and takes the next ones in
+  // the queue, so the tables mix the layout with a jump at the rewind.
+  Model model = tiny_model();
+  const ModelConfig& cfg = model.config();
+  const std::vector<std::int32_t> ids =
+      random_ids(32, static_cast<std::int32_t>(cfg.vocab_size), 41);
+  constexpr std::int64_t kPrompt = 13;
+  std::vector<Pass> passes;
+  passes.push_back({std::vector<std::int32_t>(ids.begin(), ids.begin() + kPrompt), 0, false});
+  for (std::int64_t pos = kPrompt; pos < kPrompt + 4; ++pos) {
+    passes.push_back({{ids[static_cast<std::size_t>(pos)]}, pos, false});
+  }
+  constexpr std::int64_t kAt = kPrompt + 4;
+  passes.push_back(
+      {std::vector<std::int32_t>(ids.begin() + kAt, ids.begin() + kAt + 4), kAt, true});
+  passes.push_back({{ids[3], ids[2]}, kAt + 1, true});
+  passes.push_back({{ids[0]}, kAt + 3, false});
+
+  std::uint64_t seed = 900;
+  for (const std::int64_t bs : {1, 3, 7}) {
+    const std::int64_t n_blocks = ceil_div(32, bs) + 3;
+    for (const Layout& layout : block_layouts(n_blocks, ++seed)) {
+      const std::string label = layout.name + ", block_size " + std::to_string(bs);
+      PagedKVCache cache = PagedKVCache::for_model(cfg, bs, n_blocks);
+      queue_free_list(cache, layout.order);
+      const SeqId seq = cache.create();
+      check_paged_matches_own(model, cache, seq, passes, label);
+      // Positions [0, kAt + 1) were never rewound: their blocks are the
+      // first of the layout, in its order.
+      const std::span<const BlockId> table = cache.block_table(seq);
+      const auto kept = static_cast<std::size_t>(ceil_div(kAt + 1, bs));
+      REQUIRE(table.size() >= kept);
+      CHECK_MESSAGE(std::equal(table.begin(), table.begin() + static_cast<std::ptrdiff_t>(kept),
+                               layout.order.begin()),
+                    label);
       CHECK(cache.stats().cow_copies == 0);
     }
   }
