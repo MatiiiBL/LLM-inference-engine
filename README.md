@@ -4,7 +4,7 @@
 greedy generations match PyTorch token for token, with every optimized
 kernel checked against a scalar reference and the reference against torch.**
 
-<!-- TODO(Matías): add demo GIF at docs/media/demo.gif -->
+<!-- TODO(Matías): add demo GIF at media/demo.gif (docs/ is gitignored) -->
 
 GPU backend: [minillm-metal](https://github.com/MatiiiBL/minillm-metal)
 (Metal kernels for the same forward pass, benchmarked against this engine).
