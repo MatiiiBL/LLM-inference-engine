@@ -416,12 +416,13 @@ void run_memory(const ModelConfig& cfg, const Options& opt, Report& report) {
   }
 
   // Internal fragmentation against block size: 32 sequences of lengths
-  // drawn uniformly from [64, 1024], no sharing.
+  // drawn uniformly from [64, 1024], no sharing. Drawn from mt19937_64's raw
+  // output, as requests() draws, so that the lengths are the same with every
+  // standard library.
   std::mt19937_64 rng(2026);
-  std::uniform_int_distribution<std::int64_t> length(64, 1024);
   std::vector<std::int64_t> lengths(32);
   std::int64_t total = 0;
-  for (std::int64_t& l : lengths) total += (l = length(rng));
+  for (std::int64_t& l : lengths) total += (l = 64 + static_cast<std::int64_t>(rng() % 961));
   std::printf("internal fragmentation: %zu sequences, lengths uniform in [64, 1024], %lld "
               "positions in all\n",
               lengths.size(), static_cast<long long>(total));

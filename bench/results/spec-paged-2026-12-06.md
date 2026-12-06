@@ -63,9 +63,12 @@ nice -n 19 ./build/fix/bench/minillm_bench_paged --memory-only                  
 ```
 
 `paged-memory` is the block accounting alone (Release build in `build/fix`),
-rerun after a review added the scenario with a prompt off block boundaries.
-Its counts are exact, and every figure `paged-f32` also printed came out the
-same.
+rerun after a review added the scenario with a prompt off block boundaries
+and made the fragmentation section draw its lengths the same way with every
+standard library (it used `std::uniform_int_distribution`, whose output
+libc++ and libstdc++ do not share). Its counts are exact. Every memory figure
+`paged-f32` also printed came out the same; `paged-f32`'s fragmentation
+lines are replaced by `paged-memory`'s.
 
 and the JSONL from their outputs:
 
@@ -359,18 +362,22 @@ positions holds 3.4x to 5.3x the KV bytes the sequences need.
 
 ### Internal fragmentation
 
-32 sequences with lengths drawn uniformly from 64 to 1024 (16,161 positions),
-no sharing:
+32 sequences with lengths drawn uniformly from 64 to 1024 (run
+`paged-memory`: 17,548 positions, lengths 104 to 999), no sharing:
 
 | scheme | wasted slots |
 | --- | ---: |
-| contiguous, 1024 positions per sequence | 50.68% |
+| contiguous, 1024 positions per sequence | 46.45% |
 | paged, block size 1 | 0.00% |
-| paged, block size 8 | 0.78% |
-| paged, block size 16 | 1.26% |
-| paged, block size 32 | 2.32% |
-| paged, block size 64 | 5.42% |
-| paged, block size 128 | 9.82% |
+| paged, block size 8 | 0.66% |
+| paged, block size 16 | 1.46% |
+| paged, block size 32 | 3.11% |
+| paged, block size 64 | 5.78% |
+| paged, block size 128 | 9.81% |
+
+The contiguous row reserves 1024 positions per sequence, the longest a
+sequence may be; sized for the longest length actually drawn, 999, it would
+waste 45.11%.
 
 ## Paged KV cache: speed
 
@@ -416,6 +423,6 @@ first token (median per-round ratio, range 7.4x to 8.5x over 7 rounds).
 * **The paged cache costs nothing measurable in decode speed** and, with
   prefix sharing, needs a pool of 0.21x to 0.57x the KV bytes of
   exact-length contiguous caches in these scenarios, and 6% to 17% of what
-  per-sequence 2048-position caches reserve. Block size 16 wastes 1.3% of the slots it
-  allocates on mixed lengths, against 51% for contiguous caches sized for
-  the longest sequence.
+  per-sequence 2048-position caches reserve. Block size 16 wastes 1.5% of
+  the slots it allocates on lengths drawn from 64 to 1024, against 46% for
+  contiguous caches of 1024 positions, the longest a sequence may be.

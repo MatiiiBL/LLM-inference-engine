@@ -624,13 +624,6 @@
 {"run":"paged-f32","name":"paged.sharing_factor.paged.mixed.b32.p300.bs32","threads":1,"value":1,"unit":"x","iterations":1}
 {"run":"paged-f32","name":"paged.memory.prefix.mixed.b32.p300.bs32","threads":1,"value":485.156,"unit":"MiB","iterations":1}
 {"run":"paged-f32","name":"paged.sharing_factor.prefix.mixed.b32.p300.bs32","threads":1,"value":1.84226,"unit":"x","iterations":1}
-{"run":"paged-f32","name":"paged.fragmentation.contiguous_max1024","threads":1,"value":50.6805,"unit":"%","iterations":1}
-{"run":"paged-f32","name":"paged.fragmentation.bs1","threads":1,"value":0,"unit":"%","iterations":1}
-{"run":"paged-f32","name":"paged.fragmentation.bs8","threads":1,"value":0.779715,"unit":"%","iterations":1}
-{"run":"paged-f32","name":"paged.fragmentation.bs16","threads":1,"value":1.26466,"unit":"%","iterations":1}
-{"run":"paged-f32","name":"paged.fragmentation.bs32","threads":1,"value":2.31504,"unit":"%","iterations":1}
-{"run":"paged-f32","name":"paged.fragmentation.bs64","threads":1,"value":5.42486,"unit":"%","iterations":1}
-{"run":"paged-f32","name":"paged.fragmentation.bs128","threads":1,"value":9.81585,"unit":"%","iterations":1}
 {"run":"paged-f32","name":"paged.decode.own","threads":2,"value":95.2252,"unit":"tok/s","iterations":64,"samples":7,"min":81.8223,"max":95.2252}
 {"run":"paged-f32","name":"paged.decode.bs16","threads":2,"value":95.0258,"unit":"tok/s","iterations":64,"samples":7,"min":80.6959,"max":95.0258}
 {"run":"paged-f32","name":"paged.decode.ratio.bs16","threads":2,"value":1.01156,"unit":"x","iterations":7,"samples":7,"min":0.986234,"max":1.05823}
@@ -661,3 +654,10 @@
 {"run":"paged-memory","name":"paged.sharing_factor.fork.b8.p250.g128.bs32","threads":1,"value":2.07692,"unit":"x","iterations":1}
 {"run":"paged-memory","name":"paged.memory.prefix.b8.p250.g128.bs32","threads":1,"value":66.0938,"unit":"MiB","iterations":1}
 {"run":"paged-memory","name":"paged.sharing_factor.prefix.b8.p250.g128.bs32","threads":1,"value":2.07692,"unit":"x","iterations":1}
+{"run":"paged-memory","name":"paged.fragmentation.contiguous_max1024","threads":1,"value":46.4478,"unit":"%","iterations":1}
+{"run":"paged-memory","name":"paged.fragmentation.bs1","threads":1,"value":0,"unit":"%","iterations":1}
+{"run":"paged-memory","name":"paged.fragmentation.bs8","threads":1,"value":0.656703,"unit":"%","iterations":1}
+{"run":"paged-memory","name":"paged.fragmentation.bs16","threads":1,"value":1.46002,"unit":"%","iterations":1}
+{"run":"paged-memory","name":"paged.fragmentation.bs32","threads":1,"value":3.11396,"unit":"%","iterations":1}
+{"run":"paged-memory","name":"paged.fragmentation.bs64","threads":1,"value":5.77749,"unit":"%","iterations":1}
+{"run":"paged-memory","name":"paged.fragmentation.bs128","threads":1,"value":9.80674,"unit":"%","iterations":1}
