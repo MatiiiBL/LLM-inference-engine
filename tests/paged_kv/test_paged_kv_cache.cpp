@@ -562,6 +562,8 @@ TEST_CASE("an empty PagedKVCache holds sequences of length 0 and no blocks") {
   const std::int32_t tok = 1;
   CHECK_THROWS_AS(cache.append(s, 0, std::span(&tok, 1)), std::runtime_error);
   CHECK(cache.blocks_needed(s, 0, 3) > cache.free_blocks());
+  CHECK(cache.blocks_needed(s, 0, std::numeric_limits<std::int64_t>::max()) ==
+        std::numeric_limits<std::int64_t>::max());
   cache.truncate(s, 0);
   CHECK_THROWS_AS(cache.k_block(0, 0), std::out_of_range);
   CHECK(cache.stats().bytes_pool == 0);
@@ -640,6 +642,13 @@ TEST_CASE("append() takes blocks as positions need them, and writes go where tok
   CHECK_THROWS_AS(cache.append(s, 0, std::span<const std::int32_t>()), std::invalid_argument);
   CHECK_THROWS_AS(cache.blocks_needed(s, 10, 1), std::out_of_range);
   CHECK_THROWS_AS(cache.blocks_needed(s, 0, 0), std::invalid_argument);
+  // An n past what start + n can count is rejected, not overflowed; up to
+  // there the count is exact (INT64_MAX = 4q + 3 positions take q + 1 blocks).
+  constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+  CHECK(contains(thrown<std::invalid_argument>([&] { cache.blocks_needed(s, 9, kMax - 8); }),
+                 "does not fit int64"));
+  CHECK(cache.blocks_needed(s, 9, kMax - 9) == kMax / 4 + 1 - 3);
+  CHECK(cache.blocks_needed(s, 0, kMax) == kMax / 4 + 1);
   CHECK_THROWS_AS(cache.k_slot(s, 2, 0), std::out_of_range);
   CHECK_THROWS_AS(cache.k_slot(s, -1, 0), std::out_of_range);
   CHECK_THROWS_AS(cache.k_slot(s, 0, 9), std::out_of_range);

@@ -97,7 +97,9 @@ constexpr BlockId kNone = -1;
   throw std::out_of_range("PagedKVCache: " + message);
 }
 
-std::int64_t ceil_div(std::int64_t a, std::int64_t b) { return (a + b - 1) / b; }
+/// ceil(a / b) for a >= 0 and b > 0, without forming a + b - 1, which
+/// overflows for a near INT64_MAX.
+std::int64_t ceil_div(std::int64_t a, std::int64_t b) { return a / b + (a % b != 0 ? 1 : 0); }
 
 /// a * b, or -1 if it does not fit int64 (both non-negative).
 std::int64_t checked_mul(std::int64_t a, std::int64_t b) {
@@ -433,6 +435,11 @@ std::int64_t PagedKVCache::blocks_needed(SeqId seq, std::int64_t start, std::int
     out_of_range("blocks_needed: start " + str(start) + " outside [0, " + str(len) + "]");
   }
   if (n <= 0) bad_argument("blocks_needed: n must be positive, got " + str(n));
+  // Written as a subtraction so that a huge n cannot overflow.
+  if (n > std::numeric_limits<std::int64_t>::max() - start) {
+    bad_argument("blocks_needed: start " + str(start) + " + n " + str(n) +
+                 " positions does not fit int64");
+  }
   return c.blocks_for(start + n) - c.blocks_for(start) + c.cow_needed(s, start);
 }
 

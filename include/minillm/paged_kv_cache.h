@@ -256,7 +256,8 @@ class PagedKVCache {
   /// subtracted, so blocks_needed(...) <= free_blocks() guarantees the append
   /// succeeds (it can also succeed with less). For admission control.
   /// Throws std::out_of_range for an unknown seq or start outside
-  /// [0, length(seq)], std::invalid_argument if n <= 0.
+  /// [0, length(seq)], std::invalid_argument if n <= 0 or start + n does not
+  /// fit int64.
   std::int64_t blocks_needed(SeqId seq, std::int64_t start, std::int64_t n) const;
 
   /// Makes positions [start, start + n) of `seq` exist for a pass to write,
