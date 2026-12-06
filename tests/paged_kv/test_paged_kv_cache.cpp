@@ -1597,6 +1597,74 @@ TEST_CASE("paged_attention is ops::attention on gather()'s copy, bit for bit; cl
   }
 }
 
+TEST_CASE("paged_attention pairs prefill rows exactly as ops::attention does") {
+  // The kernel takes a prefill's rows two at a time, and the second row of
+  // a pair reads one key the first must not, its own. That key goes through
+  // runs of its own, which a block table can place anywhere: block size 1
+  // makes every key its own run, and the start positions put some pair's
+  // edge key first in a 128-key block (start + t0 + 1 = 128) or first in a
+  // cache block. GQA groups 1 to 4, odd and even row counts. The paged pass
+  // must stay bit for bit ops::attention on gather()'s copy, close to ref,
+  // and every row of it bit for bit the one-row paged pass at its position.
+  struct Case {
+    std::int64_t n_q_heads, n_kv_heads, head_dim;
+  };
+  const Case cases[] = {{2, 2, 64}, {4, 2, 64}, {9, 3, 64}, {8, 2, 64}, {8, 2, 17}};
+  struct Pass {
+    std::int64_t n_tokens, start_pos;
+  };
+  const Pass passes[] = {{1, 0}, {3, 0}, {2, 127}, {5, 126}, {8, 125}, {13, 120}, {7, 250}};
+  std::uint64_t seed = 300;
+  for (const Case& c : cases) {
+    for (const std::int64_t bs : {1, 3, 16, 128}) {
+      for (const Pass& p : passes) {
+        const std::int64_t len = p.start_pos + p.n_tokens;
+        PagedKVCache cache(2, c.n_kv_heads, c.head_dim, bs, ceil_div(len, bs) + 1);
+        scramble_free_list(cache, ++seed);
+        const SeqId s = random_sequence(cache, len, ++seed);
+        const Tensor q = random_tensor(Shape{p.n_tokens, c.n_q_heads, c.head_dim}, ++seed);
+        const float scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
+        const std::string label =
+            "q heads " + std::to_string(c.n_q_heads) + ", kv heads " +
+            std::to_string(c.n_kv_heads) + ", head_dim " + std::to_string(c.head_dim) +
+            ", block_size " + std::to_string(bs) + ", " + std::to_string(p.n_tokens) +
+            " rows after " + std::to_string(p.start_pos);
+
+        Tensor k = Tensor::empty(Shape{len, c.n_kv_heads, c.head_dim});
+        Tensor v = Tensor::empty(Shape{len, c.n_kv_heads, c.head_dim});
+        cache.gather(s, 1, k, v);
+        Tensor contiguous = Tensor::zeros(q.shape());
+        ops::attention(q, k, v, p.start_pos, scale, contiguous);
+        Tensor reference = Tensor::zeros(q.shape());
+        ref::attention(q, k, v, p.start_pos, scale, reference);
+
+        const auto paged_pass = [&] {
+          Tensor out = Tensor::empty(q.shape());
+          std::fill_n(out.f32(), out.numel(), std::numeric_limits<float>::quiet_NaN());
+          paged_attention(q, cache, s, 1, p.start_pos, scale, out);
+          return out;
+        };
+        // Every thread count for one block size keeps the suite light.
+        const Tensor paged = bs == 3 ? check_thread_invariant(label, paged_pass) : paged_pass();
+        const std::span<const float> got(paged.f32(), static_cast<std::size_t>(paged.numel()));
+        check_bitwise(got, {contiguous.f32(), got.size()}, label + ": paged vs ops::attention");
+        assert_allclose(paged, reference, tol::kAttention, label + ": paged vs ref::attention");
+
+        const std::int64_t row_floats = c.n_q_heads * c.head_dim;
+        for (std::int64_t t = 0; t < p.n_tokens; ++t) {
+          Tensor row = Tensor::empty(Shape{1, c.n_q_heads, c.head_dim});
+          std::fill_n(row.f32(), row.numel(), std::numeric_limits<float>::quiet_NaN());
+          paged_attention(q.slice(0, t, 1), cache, s, 1, p.start_pos + t, scale, row);
+          check_bitwise({row.f32(), static_cast<std::size_t>(row_floats)},
+                        got.subspan(static_cast<std::size_t>(t * row_floats),
+                                    static_cast<std::size_t>(row_floats)),
+                        label + ": row " + std::to_string(t) + " vs the one-row pass");
+        }
+      }
+    }
+  }
+}
+
 TEST_CASE("paged_attention reads shared blocks, and checks its arguments as ops::attention does") {
   PagedKVCache cache(2, 2, 8, 4, 16);
   const SeqId a = random_sequence(cache, 10, 1);

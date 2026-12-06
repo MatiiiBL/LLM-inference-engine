@@ -64,7 +64,11 @@ inline constexpr Tolerance kMatmul{1e-4, 2e-4};
 /// ops::attention (online softmax, polynomial exp) measured the same way:
 /// abs 3.6e-7 on the three oracle cases, abs 1.3e-6 on the real layers, and
 /// at most abs 3.3e-6 from ref::attention across tests/attention, that one
-/// with logits near 100.
+/// with logits near 100. Pairing prefill rows changed how each score is
+/// summed (one 4-lane chain over head_dim, then one horizontal sum, instead
+/// of one per 32-float slice), and moved outputs by at most abs 8.2e-7:
+/// abs 4.8e-7 on the oracle cases, 1.4e-6 on the real layers, still 3.3e-6
+/// at logits near 100, i.e. at most a third of atol.
 inline constexpr Tolerance kAttention{1e-4, 1e-5};
 
 /// RoPE at small positions. The reference reproduces transformers' inv_freq
