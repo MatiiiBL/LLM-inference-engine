@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <numeric>
@@ -970,4 +971,298 @@ TEST_CASE("sample_from rejects bad weights before drawing") {
   CHECK(sampler.sample_from(std::vector<float>{-0.0f, 2.0f}) == 1);
   // The rejected calls drew nothing: the one accepted call took output 0.
   CHECK(sampler.uniform() == engine_uniforms(12, 2)[1]);
+}
+
+// --- metamorphic relations -------------------------------------------------
+//
+// Relations between two calls that must hold whatever the right answer is:
+// shifting every logit, permuting the vocabulary, scaling the logits and the
+// temperature together, and the top_k and temperature extremes. Where the
+// transformed logits are exact (a dyadic grid, power-of-two factors) the
+// relation is checked bit for bit, draws included; elsewhere within the
+// rounding of the transformation.
+
+namespace {
+
+/// `n` distinct logits on a grid of 1/64 in [-8, 8], in random order: every
+/// shift and power-of-two scale below is exact on them.
+std::vector<float> dyadic_row(std::int64_t n, std::uint64_t seed) {
+  std::vector<int> grid(1025);
+  std::iota(grid.begin(), grid.end(), -512);
+  std::mt19937_64 rng(seed);
+  for (std::size_t i = grid.size(); i > 1; --i) std::swap(grid[i - 1], grid[rng() % i]);
+  std::vector<float> row;
+  for (std::int64_t i = 0; i < n; ++i) row.push_back(static_cast<float>(grid[static_cast<std::size_t>(i)]) / 64.0f);
+  return row;
+}
+
+/// Every stage combination the relations run under: greedy, low and high
+/// temperatures, top-k (1 included, which skips the division), top-p, and
+/// both together.
+std::vector<SamplingParams> relation_configs(std::uint64_t seed) {
+  std::vector<SamplingParams> out;
+  for (const float temperature : {0.0f, 0.25f, 0.7f, 1.0f, 1.7f}) {
+    for (const std::int64_t top_k : {0, 1, 5}) {
+      for (const float top_p : {1.0f, 0.9f, 0.5f}) {
+        SamplingParams p = with_temperature(temperature, seed);
+        p.top_k = top_k;
+        p.top_p = top_p;
+        out.push_back(p);
+      }
+    }
+  }
+  return out;
+}
+
+/// A random permutation of [0, n), from mt19937_64's raw output.
+std::vector<std::int32_t> random_permutation(std::int64_t n, std::uint64_t seed) {
+  std::vector<std::int32_t> perm(static_cast<std::size_t>(n));
+  std::iota(perm.begin(), perm.end(), 0);
+  std::mt19937_64 rng(seed);
+  for (std::size_t i = perm.size(); i > 1; --i) std::swap(perm[i - 1], perm[rng() % i]);
+  return perm;
+}
+
+/// row with id i moved to id perm[i].
+std::vector<float> permuted(const std::vector<float>& row, const std::vector<std::int32_t>& perm) {
+  std::vector<float> out(row.size());
+  for (std::size_t i = 0; i < row.size(); ++i) out[static_cast<std::size_t>(perm[i])] = row[i];
+  return out;
+}
+
+bool same_floats(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+}  // namespace
+
+TEST_CASE("metamorphic: adding a constant to every logit changes nothing, bit for bit when exact") {
+  // softmax(v + c) = softmax(v), and the sampler subtracts the max before it
+  // divides by the temperature, so when v + c is exact the stages see the
+  // very same floats: distribution() bit for bit, and the same draws from
+  // the same seed. (The repetition penalty is not shift-invariant by
+  // design: it divides positive logits and multiplies negative ones.)
+  for (const std::int64_t n : {2, 7, 64}) {
+    const std::vector<float> row = dyadic_row(n, 300 + static_cast<std::uint64_t>(n));
+    for (const float c : {16.0f, -16.0f, 1024.0f, -0.5f, 0.125f}) {
+      std::vector<float> shifted = row;
+      for (float& v : shifted) v += c;
+      for (const SamplingParams& p : relation_configs(31)) {
+        CAPTURE(p.to_string());
+        CAPTURE(n);
+        CAPTURE(c);
+        const Sampler sampler(p);
+        CHECK(same_floats(distribution_of(sampler, shifted), distribution_of(sampler, row)));
+        Sampler a(p);
+        Sampler b(p);
+        for (int draw = 0; draw < 20; ++draw) REQUIRE(sample_copy(a, shifted) == sample_copy(b, row));
+      }
+    }
+  }
+
+  // An inexact shift moves each logit by at most half an ulp of |v| + |c|:
+  // within a softmax's rounding, where no filter boundary is that close.
+  const std::vector<float> row = random_row(64, 310);
+  for (const float c : {2.7182817f, -3.1415927f, 0.3f}) {
+    std::vector<float> shifted = row;
+    for (float& v : shifted) v += c;
+    for (const SamplingParams& p : relation_configs(32)) {
+      if (p.top_p < 1.0f) continue;  // a nucleus boundary may sit within the rounding
+      CAPTURE(p.to_string());
+      CAPTURE(c);
+      const Sampler sampler(p);
+      assert_allclose(distribution_of(sampler, shifted), distribution_of(sampler, row),
+                      tol::kReduction, "shift by " + std::to_string(c) + ", " + p.to_string());
+    }
+  }
+}
+
+TEST_CASE("metamorphic: permuting the vocabulary permutes the distribution, ties aside") {
+  // Ids carry no meaning of their own: with id i moved to perm[i] (and the
+  // history's ids with it), every probability moves along, filters and
+  // penalty included. Only the documented tie rules look at ids: greedy and
+  // top-k break ties towards the lowest id, so with tied logits the kept
+  // values are the same and the chosen ids are the lowest that hold them.
+  // Bitwise except for the order distribution() sums the kept weights in
+  // (id order when nothing sorts them): within kElementwise.
+  std::vector<SamplingParams> configs = relation_configs(41);
+  for (SamplingParams p : relation_configs(42)) {
+    p.repetition_penalty = 1.3f;
+    configs.push_back(p);
+  }
+  for (const std::int64_t n : {5, 64, 4096}) {
+    const std::vector<float> row = random_row(n, 400 + static_cast<std::uint64_t>(n));
+    const std::vector<std::int32_t> history = random_ids(12, static_cast<std::int32_t>(n), 401);
+    for (const std::uint64_t seed : {402ULL, 403ULL}) {
+      const std::vector<std::int32_t> perm = random_permutation(n, seed);
+      const std::vector<float> moved = permuted(row, perm);
+      std::vector<std::int32_t> moved_history;
+      for (const std::int32_t id : history) moved_history.push_back(perm[static_cast<std::size_t>(id)]);
+      for (const SamplingParams& p : configs) {
+        CAPTURE(p.to_string());
+        CAPTURE(n);
+        const Sampler sampler(p);
+        const std::vector<float> probs = distribution_of(sampler, row, history);
+        const std::vector<float> expected = permuted(probs, perm);
+        const std::vector<float> got = distribution_of(sampler, moved, moved_history);
+        CHECK(support(got) == support(expected));
+        assert_allclose(got, expected, tol::kElementwise, "permuted, " + p.to_string());
+        if (p.temperature <= 0.0f) {
+          Sampler a(p);
+          CHECK(sample_copy(a, moved, moved_history) ==
+                perm[static_cast<std::size_t>(sample_copy(a, row, history))]);
+        }
+      }
+    }
+  }
+
+  // Ties: the same kept values, and the lowest ids holding them.
+  const std::vector<float> tied = tied_row(64, 410);
+  const std::vector<std::int32_t> perm = random_permutation(64, 411);
+  const std::vector<float> moved = permuted(tied, perm);
+  for (const std::int64_t top_k : {0, 1, 3, 10}) {
+    SamplingParams p = with_temperature(top_k == 0 ? 0.0f : 1.0f);
+    p.top_k = top_k;
+    CAPTURE(top_k);
+    const std::set<std::int32_t> kept = support(distribution_of(Sampler(p), moved));
+    std::multiset<float> kept_values;
+    for (const std::int32_t id : kept) kept_values.insert(moved[static_cast<std::size_t>(id)]);
+    std::multiset<float> original_values;
+    for (const std::int32_t id : support(distribution_of(Sampler(p), tied))) {
+      original_values.insert(tied[static_cast<std::size_t>(id)]);
+    }
+    CHECK(kept_values == original_values);
+    // Every id left out with a kept value's tie sits above every kept id
+    // that holds it.
+    for (std::int32_t id = 0; id < 64; ++id) {
+      if (kept.count(id) != 0) continue;
+      for (const std::int32_t k : kept) {
+        if (moved[static_cast<std::size_t>(k)] == moved[static_cast<std::size_t>(id)]) CHECK(k < id);
+      }
+    }
+  }
+}
+
+TEST_CASE("metamorphic: top_k = V - 1 drops exactly the lowest logit; top_k >= V drops nothing") {
+  // top_k = V - 1 leaves out one id: the smallest logit, the highest id
+  // among tied smallest ones (ties go to the lowest ids). The rest keep
+  // their weights: the same distribution as with that one logit at -inf.
+  // top_k = V, V + 1 or far more takes the same path as top_k = 0, bit for
+  // bit, draws included.
+  for (const std::int64_t n : {2, 3, 8, 1000}) {
+    std::vector<std::vector<float>> rows{random_row(n, 500 + static_cast<std::uint64_t>(n)),
+                                         tied_row(n, 520 + static_cast<std::uint64_t>(n))};
+    std::vector<float> with_bad = random_row(n, 540);
+    with_bad[0] = -kInf;
+    if (n > 2) with_bad[n - 1] = kNaN;  // a NaN logit is an impossible token too
+    rows.push_back(with_bad);
+    for (const std::vector<float>& row : rows) {
+      for (const float temperature : {0.5f, 1.0f, 2.0f}) {
+        for (const float top_p : {1.0f, 0.8f}) {
+          SamplingParams all = with_temperature(temperature, 7);
+          all.top_p = top_p;
+          CAPTURE(n);
+          CAPTURE(all.to_string());
+          // The dropped id: the lowest logit (NaN counting lowest of all), the
+          // highest id among ties.
+          std::int32_t lowest = 0;
+          for (std::int32_t i = 1; i < n; ++i) {
+            const float a = row[static_cast<std::size_t>(i)];
+            const float b = row[static_cast<std::size_t>(lowest)];
+            if (std::isnan(a) || (!std::isnan(b) && a <= b)) lowest = i;
+          }
+          std::vector<float> without = row;
+          without[static_cast<std::size_t>(lowest)] = -kInf;
+
+          SamplingParams drop_one = all;
+          drop_one.top_k = n - 1;
+          const std::vector<float> got = distribution_of(Sampler(drop_one), row);
+          CHECK(got[static_cast<std::size_t>(lowest)] == 0.0f);
+          const std::vector<float> expected = distribution_of(Sampler(all), without);
+          CHECK(support(got) == support(expected));
+          assert_allclose(got, expected, tol::kElementwise,
+                          "top_k = V - 1 against the lowest logit at -inf");
+          Sampler drawer(drop_one);
+          for (int draw = 0; draw < 200; ++draw) CHECK(sample_copy(drawer, row) != lowest);
+
+          const std::vector<float> none = distribution_of(Sampler(all), row);
+          for (const std::int64_t top_k : {n, n + 1, std::numeric_limits<std::int64_t>::max()}) {
+            SamplingParams p = all;
+            p.top_k = top_k;
+            CHECK(same_floats(distribution_of(Sampler(p), row), none));
+            Sampler a(p);
+            Sampler b(all);
+            for (int draw = 0; draw < 20; ++draw) REQUIRE(sample_copy(a, row) == sample_copy(b, row));
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("metamorphic: the tiniest temperatures give one-hot rows, or uniform over a tied max") {
+  // At a temperature of FLT_MIN or below, (v - max) / T is -inf for every
+  // logit below the max, whatever the gap (one ulp included) and whatever
+  // the magnitude (+-3e38 included, where v - max itself overflows): the
+  // distribution is one-hot at the max, never NaN. A max tied between m ids
+  // keeps all of them at weight exp(0) = 1, so it is uniform over them and
+  // draws reach each, unlike greedy, which takes the lowest.
+  const float flt_max = std::numeric_limits<float>::max();
+  const float temperatures[] = {1e-30f, std::numeric_limits<float>::min(),
+                                std::numeric_limits<float>::denorm_min()};
+  std::vector<float> near = random_row(50, 600);  // N(0, 1): below 10
+  near[17] = 10.0f;
+  near[31] = std::nextafter(10.0f, 0.0f);
+  std::vector<float> huge = random_row(50, 601);
+  for (float& v : huge) v *= 1e37f;
+  huge[9] = flt_max;
+  huge[10] = -flt_max;
+  const std::vector<std::vector<float>> rows{near, huge, dyadic_row(64, 602)};
+  for (const float temperature : temperatures) {
+    for (const std::vector<float>& row : rows) {
+      for (const std::int64_t top_k : {0, 2}) {
+        for (const float top_p : {1.0f, 0.5f}) {
+          SamplingParams p = with_temperature(temperature, 8);
+          p.top_k = top_k;
+          p.top_p = top_p;
+          CAPTURE(p.to_string());
+          CHECK(one_hot_at(distribution_of(Sampler(p), row), first_argmax(row)));
+        }
+      }
+    }
+    // A max tied four ways.
+    std::vector<float> tied = random_row(40, 603);
+    for (const std::size_t at : {3u, 11u, 12u, 39u}) tied[at] = 5.0f;
+    SamplingParams p = with_temperature(temperature, 9);
+    const std::vector<float> probs = distribution_of(Sampler(p), tied);
+    CHECK(support(probs) == std::set<std::int32_t>{3, 11, 12, 39});
+    for (const std::int32_t id : support(probs)) CHECK(probs[static_cast<std::size_t>(id)] == 0.25f);
+    const std::set<std::int32_t> reached = drawn(draw_counts(p, tied, 400));
+    CHECK(reached == std::set<std::int32_t>{3, 11, 12, 39});
+  }
+}
+
+TEST_CASE("metamorphic: scaling the logits and the temperature by one power of two changes nothing") {
+  // (a v - a max) / (a T) = (v - max) / T, and a power-of-two a commutes
+  // with rounding (no overflow, no underflow on these rows): the same
+  // floats reach exp, so distribution() is bit for bit the same, and so are
+  // the draws. Greedy (a T = 0) stays greedy, on the same argmax.
+  const std::vector<std::vector<float>> rows{dyadic_row(64, 700), random_row(64, 701),
+                                             random_row(4096, 702)};
+  for (const std::vector<float>& row : rows) {
+    for (const float a : {0x1.0p-10f, 0.5f, 4.0f, 0x1.0p20f}) {
+      std::vector<float> scaled = row;
+      for (float& v : scaled) v *= a;
+      for (const SamplingParams& p : relation_configs(71)) {
+        SamplingParams q = p;
+        q.temperature = p.temperature * a;
+        CAPTURE(p.to_string());
+        CAPTURE(a);
+        CHECK(same_floats(distribution_of(Sampler(q), scaled), distribution_of(Sampler(p), row)));
+        Sampler x(q);
+        Sampler y(p);
+        for (int draw = 0; draw < 10; ++draw) REQUIRE(sample_copy(x, scaled) == sample_copy(y, row));
+      }
+    }
+  }
 }
