@@ -405,14 +405,17 @@ existing `MINILLM_SKIP_WITHOUT_ORACLE` paths, which CI provides.
 * CoW: writes after `fork` never reach the other sequence, and the shared last
   block is copied exactly once.
 * Prefix caching: hits reuse blocks matched token for token, a forced hash
-  collision never matches, an evicted parent invalidates its children, and at
-  least one token is always computed.
+  collision never matches, an evicted parent invalidates its children, at
+  least one token is always computed, and a duplicate of a cached block
+  serves once the original is evicted.
 * `paged_attention` against `ref::attention` on `gather()`, for block sizes
-  that do and do not divide the length.
+  that do and do not divide the length, over shuffled block tables (a fresh
+  cache's FIFO would make every table the identity).
 * Paged forward: logits and hidden states against the model's own cache
   (tiny, `tol::kLogits`), SmolLM2's 64 greedy ids through the paged cache,
   and two forks diverging after a shared prompt, each equal to its own
-  unshared run.
+  unshared run; a pass that throws midway leaves the sequence at `start_pos`
+  with nothing half-written cached.
 * Stats on hand-computed cases.
 
 ---
