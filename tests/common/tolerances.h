@@ -142,6 +142,42 @@ struct KlBudget {
 };
 inline constexpr KlBudget kQ8_0KlMean{1.0e-2, 4.0e-3, 2.5e-3};
 
+/// A BF16 KV cache (Model's kv_dtype, opt-in) rounds every key (after RoPE)
+/// and value to bf16 once, when it is stored; attention widens them back
+/// exactly. It has no oracle of its own, so it gets a quality budget against
+/// the fp32 engine (an F32 cache), teacher-forced over the oracle prompts
+/// plus their 64 fp32 greedy tokens (218 positions).
+///
+/// Measured (release, arm64): KL mean 9.24e-6 nats per position, top-1
+/// agreement 218 of 218, and every prompt's 64 free-running greedy ids equal
+/// to fp32's. On the Q8_0 budget's prose (1060) and code (2748) corpora, for
+/// scale: KL mean 1.98e-5 / 2.01e-5, top-1 100% / 99.67% (9 near-ties). A
+/// store() that truncated instead of rounding to nearest measured 3.69e-5 on
+/// the oracle set (4.0x; 3.2x on prose and code).
+///
+///   kl_mean    1.3e-5: 1.4x the measured mean (71% used), so truncation is
+///              2.8x over it.
+///   top1_rate  0.99: at most 2 of the 218 positions may change their
+///              argmax. None does; at the code corpus's near-tie rate 0.7
+///              would.
+///   kl_pass    Two bf16-cache passes over one position whose f32 keys came
+///              from different kernels (a decode step's m = 1 matmuls against
+///              a prefill's or forward_all()'s) can round a few keys or
+///              values to neighbouring bf16 values, 2^16 f32 ulps apart. That
+///              moves logits by up to 3.4e-2, far past kLogits, so these
+///              comparisons are made on distributions: worst row KL measured
+///              2.3e-7 (decode vs one-shot prefill, p0) and 1.4e-5
+///              (forward_all row vs decode, k = 31). The bound, 2.0e-4, is
+///              the worst single position of the fp32-vs-bf16 rounding itself
+///              on the oracle set: two bf16 passes may not disagree by more
+///              than the whole rounding does at its worst. 14x headroom.
+struct Bf16KvBudget {
+  double kl_mean;    ///< mean KL(fp32 cache || bf16 cache), nats per position
+  double top1_rate;  ///< share of those positions with the same argmax, at least
+  double kl_pass;    ///< KL between two bf16-cache passes' logits for one position
+};
+inline constexpr Bf16KvBudget kBf16Kv{1.3e-5, 0.99, 2.0e-4};
+
 }  // namespace tol
 
 /// RoPE tolerance for data containing positions up to `max_position`.

@@ -28,6 +28,13 @@
 //     (torch on the rounded weights, so the same tolerances and the same
 //     token-exact greedy ids as fp32), and, on the release preset only, the
 //     format's quality budget: KL divergence from the fp32 engine.
+//   * A BF16 KV cache (kv_dtype, opt-in and lossy): on the tiny model, the
+//     cache holds f32_to_bf16 of what an F32 cache holds, and the passes
+//     match a ref:: pass whose attention reads rounded keys and values; on
+//     SmolLM2, a quality budget against the fp32 engine (mean KL and top-1
+//     agreement over the oracle prompts and their continuations), and
+//     decode, prefill and forward_all() held to one another by KL
+//     (tol::kBf16Kv).
 //
 // The SmolLM2 cases print the measured error per prompt (max abs, max rel,
 // and the share of the tolerance the worst element uses). Run them on the
@@ -322,7 +329,17 @@ struct RefPass {
   std::vector<float> logits;   ///< the last row, [vocab]
 };
 
-RefPass ref_forward(const ModelConfig& c, const Weights& w, std::span<const std::int32_t> ids) {
+/// `t` with every element rounded to bf16 and widened back, in place: what a
+/// BF16 KV cache hands attention for it.
+void round_to_bf16(Tensor& t) {
+  float* p = t.f32();
+  for (std::int64_t i = 0; i < t.numel(); ++i) p[i] = bf16_to_f32(f32_to_bf16(p[i]));
+}
+
+/// With `bf16_kv`, attention reads keys (after RoPE) and values rounded to
+/// bf16, as a model with a BF16 KV cache does.
+RefPass ref_forward(const ModelConfig& c, const Weights& w, std::span<const std::int32_t> ids,
+                    bool bf16_kv = false) {
   const auto n = static_cast<std::int64_t>(ids.size());
   const std::int64_t hd = c.head_dim;
   std::vector<std::int64_t> positions(ids.size());
@@ -346,6 +363,10 @@ RefPass ref_forward(const ModelConfig& c, const Weights& w, std::span<const std:
     ref::matmul(x, w.get(p + "self_attn.k_proj.weight"), k2);
     ref::matmul(x, w.get(p + "self_attn.v_proj.weight"), v2);
     ref::rope(q, &k, positions, c.rope_theta);
+    if (bf16_kv) {
+      round_to_bf16(k);
+      round_to_bf16(v);
+    }
     Tensor a = Tensor::zeros(Shape{n, c.num_attention_heads, hd});
     ref::attention(q, k, v, 0, c.attention_scale(), a);
     Tensor o = Tensor::zeros(Shape{n, c.hidden_size});
@@ -440,19 +461,26 @@ const Weights& smollm2_bf16_weights() {
   return weights;
 }
 
-/// One weight format and the oracle section that holds its golden data.
+/// One weight format and the oracle section that holds its golden data, and
+/// what the model's own KV cache stores.
 struct Format {
   const char* name;     ///< "f32", "bf16" or "q8_0", for messages
   const char* section;  ///< "model" or "model_q8_0" under oracle/data/
   const Weights& (*weights)();
+  DType kv = DType::F32;  ///< Model's kv_dtype
 };
 const Format kF32{"f32", "model", smollm2_weights};
 /// BF16 is held to the fp32 oracle itself: its weights are the F32 ones.
 const Format kBf16{"bf16", "model", smollm2_bf16_weights};
 const Format kQ8_0{"q8_0", "model_q8_0", smollm2_q8_0_weights};
+/// F32 weights with a BF16 KV cache (opt-in, lossy): no oracle of its own.
+/// It is held to the fp32 engine by KL divergence and top-1 agreement, and
+/// to itself (decode against prefill, forward_all against decode) as tightly
+/// as F32.
+const Format kBf16Kv{"f32, bf16 kv", "model", smollm2_weights, DType::BF16};
 
 Model smollm2(const Format& format, std::int64_t max_seq_len = kMaxSeq) {
-  return Model(smollm2_config(), format.weights(), max_seq_len);
+  return Model(smollm2_config(), format.weights(), max_seq_len, format.kv);
 }
 
 std::string prompt_file(int p, const std::string& what, const std::string& section = "model") {
@@ -897,16 +925,27 @@ TEST_CASE("the hook is called num_hidden_layers + 1 times, in order, with [n, hi
 }
 
 TEST_CASE("the tiny model matches a ref:: forward pass, tied and untied, prefill and decode") {
-  for (const bool tied : {true, false}) {
+  // A BF16 KV cache (kv_dtype) is held to the reference pass whose attention
+  // reads its keys and values rounded to bf16, at the same tolerances: the
+  // rounding is in both, and prefill and decode read the same rounded keys.
+  struct Case {
+    bool tied;
+    DType kv;
+  };
+  for (const Case c : {Case{true, DType::F32}, Case{false, DType::F32}, Case{true, DType::BF16},
+                       Case{false, DType::BF16}}) {
+    const bool tied = c.tied;
+    const DType kv = c.kv;
     CAPTURE(tied);
+    CAPTURE(dtype_name(kv));
     ModelConfig cfg = tiny_config();
     cfg.tie_word_embeddings = tied;
     const Weights w = random_weights(cfg, tied ? 100 : 200);
     const std::vector<std::int32_t> ids = random_ids(9, 40, 17);
-    const RefPass expected = ref_forward(cfg, w, ids);
+    const RefPass expected = ref_forward(cfg, w, ids, kv == DType::BF16);
 
     SUBCASE("one-shot prefill: every hidden state and the logits") {
-      Model model(cfg, w, 16);
+      Model model(cfg, w, 16, kv);
       HookRecorder rec;
       model.set_hidden_state_hook(rec.hook());
       const std::span<const float> logits = model.forward(ids, 0);
@@ -918,7 +957,7 @@ TEST_CASE("the tiny model matches a ref:: forward pass, tied and untied, prefill
       assert_allclose(logits, expected.logits, tol::kLogits, "tiny logits");
     }
     SUBCASE("prefill of 6, then three one-token decode steps") {
-      Model model(cfg, w, 16);
+      Model model(cfg, w, 16, kv);
       HookRecorder rec;
       model.set_hidden_state_hook(rec.hook());
       model.forward(std::span(ids).first(6), 0);
@@ -936,6 +975,62 @@ TEST_CASE("the tiny model matches a ref:: forward pass, tied and untied, prefill
       }
       assert_allclose(logits, expected.logits, tol::kLogits, "tiny logits after decode");
     }
+  }
+}
+
+// ===========================================================================
+// A BF16 KV cache (opt-in), on the tiny model
+// ===========================================================================
+
+TEST_CASE("the model's own KV cache is F32 unless kv_dtype asks for BF16, at half the bytes") {
+  const ModelConfig cfg = tiny_config();
+  const Weights w = random_weights(cfg, 100);
+  const Model f32(cfg, w, 16);
+  CHECK(f32.kv_cache().dtype() == DType::F32);
+  const Model bf16(cfg, w, 16, DType::BF16);
+  CHECK(bf16.kv_cache().dtype() == DType::BF16);
+  CHECK(bf16.kv_cache().max_seq_len() == 16);
+  CHECK(bf16.kv_cache().bytes() * 2 == f32.kv_cache().bytes());
+
+  for (const DType other : {DType::F16, DType::Q8_0}) {
+    CAPTURE(dtype_name(other));
+    CHECK(contains(thrown<std::invalid_argument>([&] { Model m(cfg, w, 16, other); }),
+                   "Model: kv_dtype must be f32 or bf16"));
+    // Before anything is read: there is no such directory.
+    CHECK(contains(thrown<std::invalid_argument>(
+                       [&] { Model::from_dir("no-such-model", 16, DType::F32, other); }),
+                   "Model: from_dir: kv_dtype must be f32 or bf16"));
+  }
+}
+
+TEST_CASE("a BF16 KV cache holds the F32 cache's keys and values, each rounded once") {
+  // Layer 0's keys and values come from the same embedding through the same
+  // matmuls and RoPE whatever the cache stores, so the BF16 cache must hold
+  // exactly f32_to_bf16 of what the F32 one holds, prefilled or decoded.
+  // (Later layers' inputs already differ by the rounding.)
+  const ModelConfig cfg = tiny_config();
+  const Weights w = random_weights(cfg, 100);
+  const std::vector<std::int32_t> ids = random_ids(9, 40, 17);
+  const auto n = static_cast<std::int64_t>(ids.size());
+  Model f32(cfg, w, 16);
+  Model bf16(cfg, w, 16, DType::BF16);
+  f32.forward(ids, 0);
+  bf16.forward(std::span(ids).first(6), 0);
+  for (std::int64_t t = 6; t < n; ++t) {
+    bf16.forward(std::span(ids).subspan(static_cast<std::size_t>(t), 1), t);
+  }
+  REQUIRE(bf16.kv_cache().seq_len() == n);
+
+  for (const bool keys : {true, false}) {
+    CAPTURE(keys);
+    const Tensor expected = keys ? f32.kv_cache().k(0, n) : f32.kv_cache().v(0, n);
+    const Tensor actual = keys ? bf16.kv_cache().k(0, n) : bf16.kv_cache().v(0, n);
+    REQUIRE(actual.dtype() == DType::BF16);
+    std::int64_t differ = 0;
+    for (std::int64_t i = 0; i < expected.numel(); ++i) {
+      if (actual.data_as<std::uint16_t>()[i] != f32_to_bf16(expected.f32()[i])) ++differ;
+    }
+    CHECK(differ == 0);
   }
 }
 
@@ -1329,6 +1424,46 @@ TEST_CASE("the tiny Q8_0 model matches a ref:: forward pass on its dequantized w
 
 namespace {
 
+/// KL(p || q) in nats between the distributions two logit rows stand for,
+/// in double.
+double kl_divergence(std::span<const float> p_logits, std::span<const float> q_logits) {
+  const auto log_sum_exp = [](std::span<const float> l) {
+    const double m = *std::max_element(l.begin(), l.end());
+    double sum = 0.0;
+    for (const float x : l) sum += std::exp(static_cast<double>(x) - m);
+    return m + std::log(sum);
+  };
+  const double lp = log_sum_exp(p_logits);
+  const double lq = log_sum_exp(q_logits);
+  double kl = 0.0;
+  for (std::size_t i = 0; i < p_logits.size(); ++i) {
+    const double log_p = p_logits[i] - lp;
+    kl += std::exp(log_p) * (log_p - (q_logits[i] - lq));
+  }
+  return kl;
+}
+
+/// Two passes of `format`'s engine over the same position, which differ only
+/// in how the kernels split the work (one token or many): the same argmax,
+/// and logits within tol::kLogits. With a BF16 KV cache the two passes' f32
+/// keys and values differ in their last bits too, and the rounding can tip a
+/// few of them to neighbouring bf16 values, 2^16 f32 ulps apart; that moves
+/// logits by far more than kLogits but the distribution hardly at all, so
+/// there the bound is KL(expected || actual) <= tol::kBf16Kv.kl_pass.
+/// Returns that KL.
+double check_same_logits(std::span<const float> actual, std::span<const float> expected,
+                         const Format& format, const std::string& label) {
+  CHECK_MESSAGE(argmax_of(actual) == argmax_of(expected), label);
+  const double kl = kl_divergence(expected, actual);
+  if (format.kv == DType::F32) {
+    assert_allclose(actual, expected, tol::kLogits, label);
+  } else {
+    CHECK_MESSAGE(kl <= tol::kBf16Kv.kl_pass,
+                  label << ": KL " << kl << " is over " << tol::kBf16Kv.kl_pass);
+  }
+  return kl;
+}
+
 /// Every hidden state of each prompt in prompts_to_check(), then the last
 /// row's logits, against `format`'s oracle section; prints the measured
 /// errors per prompt.
@@ -1420,7 +1555,8 @@ void check_greedy_ids(const Format& format) {
 }
 
 /// For each prompt in prompts_to_check(): its prefill then one decode step
-/// (the m = 1 kernels) against a one-shot prefill of the same tokens.
+/// (the m = 1 kernels) against a one-shot prefill of the same tokens, as
+/// check_same_logits() holds them.
 void check_decode_against_prefill(const Format& format) {
   for (const int p : prompts_to_check()) {
     MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(p, "input_ids")});
@@ -1439,8 +1575,8 @@ void check_decode_against_prefill(const Format& format) {
 
     const std::string label =
         std::string(format.name) + " p" + std::to_string(p) + " decode vs one-shot";
-    CHECK_MESSAGE(argmax_of(decoded) == argmax_of(once), label);
-    assert_allclose(decoded, once, tol::kLogits, label);
+    const double kl = check_same_logits(decoded, once, format, label);
+    if (format.kv != DType::F32) MESSAGE(label << ": KL " << kl);
     CHECK(stepped.kv_cache().seq_len() == oneshot.kv_cache().seq_len());
   }
 }
@@ -1450,8 +1586,9 @@ void check_decode_against_prefill(const Format& format) {
 /// first k greedy ids — row by row against what plain decoding computes for
 /// the same positions: p2's one-shot prefill, then one-token forward() calls.
 /// The rows are not bitwise equal (ops::matmul reassociates with the row
-/// count), so they are held to tol::kLogits, and the argmax exactly; prints
-/// how many rows came out bitwise equal and the worst difference.
+/// count), so they are held as check_same_logits() holds them, and the argmax
+/// exactly; prints how many rows came out bitwise equal and the worst
+/// difference.
 void check_forward_all_against_decode(const Format& format, std::int64_t k) {
   MINILLM_SKIP_WITHOUT_ORACLE({prompt_file(2, "input_ids"), prompt_file(2, "greedy_ids")});
   const std::vector<std::int32_t> ids = prompt_ids(2);
@@ -1475,12 +1612,12 @@ void check_forward_all_against_decode(const Format& format, std::int64_t k) {
   std::int64_t bitwise = 0;
   double max_abs = 0.0;
   double max_use = 0.0;
+  double max_kl = 0.0;
   for (std::int64_t r = 0; r <= k; ++r) {
     const std::span<const float> row(rows.data() + static_cast<std::size_t>(r) * vocab, vocab);
     const std::string label = std::string(format.name) + " forward_all row " + std::to_string(r) +
                               " of " + std::to_string(k + 1);
-    assert_allclose(row, expected, tol::kLogits, label);
-    CHECK_MESSAGE(argmax_of(row) == argmax_of(expected), label);
+    max_kl = std::max(max_kl, check_same_logits(row, expected, format, label));
     if (std::equal(row.begin(), row.end(), expected.begin(), expected.end())) ++bitwise;
     max_abs = std::max(max_abs, compare(row, expected, tol::kLogits).max_abs_error);
     max_use = std::max(max_use, tolerance_use(row, expected, tol::kLogits));
@@ -1488,9 +1625,15 @@ void check_forward_all_against_decode(const Format& format, std::int64_t k) {
       expected = decoder.forward(std::span(&greedy[static_cast<std::size_t>(r)], 1), n + r);
     }
   }
-  MESSAGE(std::string(format.name) << " k = " << k << ": " << bitwise << " of " << k + 1
-                                    << " rows bitwise equal to plain decoding's; max abs "
-                                    << max_abs << ", " << 100.0 * max_use << "% of kLogits");
+  if (format.kv == DType::F32) {
+    MESSAGE(std::string(format.name) << " k = " << k << ": " << bitwise << " of " << k + 1
+                                      << " rows bitwise equal to plain decoding's; max abs "
+                                      << max_abs << ", " << 100.0 * max_use << "% of kLogits");
+  } else {
+    MESSAGE(std::string(format.name) << " k = " << k << ": max abs " << max_abs << ", max KL "
+                                      << max_kl << ", " << 100.0 * max_kl / tol::kBf16Kv.kl_pass
+                                      << "% of kBf16Kv.kl_pass");
+  }
 }
 
 }  // namespace
@@ -1518,8 +1661,10 @@ TEST_CASE("SmolLM2: forward_all rows match one-token passes, for every weight fo
     check_forward_all_against_decode(kF32, 8);
     return;
   }
+  // A BF16 KV cache too: a verification pass reads the keys rounded exactly
+  // as the decode passes do, so it is held to plain decoding as tightly.
   constexpr std::int64_t kMostDrafts = Model::kMaxForwardAllTokens - 1;
-  for (const Format* format : {&kF32, &kBf16, &kQ8_0}) {
+  for (const Format* format : {&kF32, &kBf16, &kQ8_0, &kBf16Kv}) {
     for (const std::int64_t k : {std::int64_t{1}, std::int64_t{8}, kMostDrafts}) {
       check_forward_all_against_decode(*format, k);
     }
@@ -1767,25 +1912,6 @@ TEST_CASE("SmolLM2 Q8_0: from_dir(..., Q8_0) loads the same model as quantize_we
 
 namespace {
 
-/// KL(p || q) in nats between the distributions two logit rows stand for,
-/// in double.
-double kl_divergence(std::span<const float> p_logits, std::span<const float> q_logits) {
-  const auto log_sum_exp = [](std::span<const float> l) {
-    const double m = *std::max_element(l.begin(), l.end());
-    double sum = 0.0;
-    for (const float x : l) sum += std::exp(static_cast<double>(x) - m);
-    return m + std::log(sum);
-  };
-  const double lp = log_sum_exp(p_logits);
-  const double lq = log_sum_exp(q_logits);
-  double kl = 0.0;
-  for (std::size_t i = 0; i < p_logits.size(); ++i) {
-    const double log_p = p_logits[i] - lp;
-    kl += std::exp(log_p) * (log_p - (q_logits[i] - lq));
-  }
-  return kl;
-}
-
 /// The LM head the model uses: embed_tokens itself when tied.
 const Tensor& lm_head_of(const Format& format) {
   return format.weights().get(smollm2_config().tie_word_embeddings ? "model.embed_tokens.weight"
@@ -1810,19 +1936,22 @@ struct KlSet {
   double sum = 0.0;
   std::int64_t positions = 0;
   std::int64_t top1_agree = 0;
+  double max_abs = 0.0;  ///< largest |logit difference| over every position and token
   double mean() const { return positions > 0 ? sum / static_cast<double>(positions) : 0.0; }
 };
 
-/// Adds every position of `ids` to `set`: KL(fp32 engine || Q8_0 engine) of
-/// the next-token distributions. forward() returns only the last row's
-/// logits, so each row's come from the hook's hidden state times that
-/// engine's LM head, which is what forward() computes for the last row.
-void add_kl(Model& f32, Model& q8, std::span<const std::int32_t> ids, KlSet& set) {
+/// Adds every position of `ids` to `set`: KL(fp32 engine || `q` engine) of
+/// the next-token distributions, `q` running `q_format` (Q8_0 weights, or a
+/// BF16 KV cache). forward() returns only the last row's logits, so each
+/// row's come from the hook's hidden state times that engine's LM head,
+/// which is what forward() computes for the last row.
+void add_kl(Model& f32, Model& q, const Format& q_format, std::span<const std::int32_t> ids,
+            KlSet& set) {
   const ModelConfig& cfg = smollm2_config();
   const Tensor& f32_head = lm_head_of(kF32);
-  const Tensor& q8_head = lm_head_of(kQ8_0);
+  const Tensor& q_head = lm_head_of(q_format);
   const Tensor hf = final_hidden_states(f32, ids);
-  const Tensor hq = final_hidden_states(q8, ids);
+  const Tensor hq = final_hidden_states(q, ids);
 
   const auto n = static_cast<std::int64_t>(ids.size());
   const std::int64_t vocab = cfg.vocab_size;
@@ -1834,13 +1963,16 @@ void add_kl(Model& f32, Model& q8, std::span<const std::int32_t> ids, KlSet& set
     Tensor out_f = lf.slice(0, 0, rows);
     Tensor out_q = lq.slice(0, 0, rows);
     ops::matmul(hf.slice(0, r0, rows), f32_head, out_f);
-    ops::matmul(hq.slice(0, r0, rows), q8_head, out_q);
+    ops::matmul(hq.slice(0, r0, rows), q_head, out_q);
     for (std::int64_t r = 0; r < rows; ++r) {
       const std::span<const float> pf(lf.f32() + r * vocab, static_cast<std::size_t>(vocab));
       const std::span<const float> pq(lq.f32() + r * vocab, static_cast<std::size_t>(vocab));
       set.sum += kl_divergence(pf, pq);
       set.top1_agree += argmax_of(pf) == argmax_of(pq) ? 1 : 0;
       ++set.positions;
+      for (std::size_t i = 0; i < pf.size(); ++i) {
+        set.max_abs = std::max(set.max_abs, std::fabs(static_cast<double>(pf[i]) - pq[i]));
+      }
     }
   }
 }
@@ -1886,11 +2018,11 @@ TEST_CASE("SmolLM2 Q8_0: KL from the fp32 engine stays within the format's budge
     const std::vector<std::int32_t> greedy =
         oracle_npy(prompt_file(p, "greedy_ids")).as_i32_narrowing();
     ids.insert(ids.end(), greedy.begin(), greedy.end());
-    add_kl(f32, q8, ids, oracle);
+    add_kl(f32, q8, kQ8_0, ids, oracle);
   }
   KlSet prose, code;
   for (const q8_0_eval::Sequence& seq : q8_0_eval::kSequences) {
-    add_kl(f32, q8, seq.ids, seq.set == "code" ? code : prose);
+    add_kl(f32, q8, kQ8_0, seq.ids, seq.set == "code" ? code : prose);
   }
 
   struct Row {
@@ -1913,4 +2045,83 @@ TEST_CASE("SmolLM2 Q8_0: KL from the fp32 engine stays within the format's budge
   CHECK(oracle.positions == 218);
   CHECK(prose.positions == 1060);
   CHECK(code.positions == 2748);
+}
+
+// ===========================================================================
+// SmolLM2-135M with a BF16 KV cache (opt-in, lossy)
+// ===========================================================================
+
+TEST_CASE("SmolLM2 BF16 KV: prefill then one decode step agrees with a one-shot prefill") {
+  if (skip_without_checkpoint()) return;
+  check_decode_against_prefill(kBf16Kv);
+}
+
+// Not under TSan: the budget is the storage format's, not a kernel's, and
+// the kernels' threading is the F32 one the cases above run there.
+TEST_CASE("SmolLM2 BF16 KV: KL from the f32 cache and top-1 agreement stay within budget" *
+          doctest::skip(kTsan)) {
+  if (skip_without_checkpoint()) return;
+  std::vector<std::string> needed;
+  for (int p = 0; p < kPrompts; ++p) {
+    needed.push_back(prompt_file(p, "input_ids"));
+    needed.push_back(prompt_file(p, "greedy_ids"));
+  }
+  MINILLM_SKIP_WITHOUT_ORACLE((needed));
+
+  Model f32 = smollm2(kF32);
+  Model bf16 = smollm2(kBf16Kv);
+  REQUIRE(bf16.kv_cache().dtype() == DType::BF16);
+
+  // The harness: the hook's last row times the LM head is forward()'s logits.
+  {
+    const std::vector<std::int32_t> ids = prompt_ids(2);
+    const Tensor h = final_hidden_states(bf16, ids);
+    Tensor row = Tensor::zeros(Shape{1, smollm2_config().vocab_size});
+    ops::matmul(h.slice(0, h.dim(0) - 1, 1), lm_head_of(kBf16Kv), row);
+    bf16.reset();
+    assert_allclose(span_of(row), bf16.forward(ids, 0), tol::kLogits,
+                    "bf16 kv teacher-forced last row");
+  }
+
+  // Teacher-forced: each oracle prompt followed by fp32's 64 greedy tokens,
+  // every position through both engines.
+  KlSet set;
+  std::vector<std::vector<std::int32_t>> greedy;
+  for (int p = 0; p < kPrompts; ++p) {
+    greedy.push_back(oracle_npy(prompt_file(p, "greedy_ids")).as_i32_narrowing());
+    std::vector<std::int32_t> ids = prompt_ids(p);
+    ids.insert(ids.end(), greedy.back().begin(), greedy.back().end());
+    add_kl(f32, bf16, kBf16Kv, ids, set);
+  }
+  const double top1 = static_cast<double>(set.top1_agree) / static_cast<double>(set.positions);
+  // The largest logit difference is reported, not bounded: measured 0.46, it
+  // can only fall on unlikely tokens, since no position's KL exceeds 2e-4.
+  MESSAGE("bf16 kv vs f32, oracle prompts + continuations: "
+          << set.positions << " positions, KL mean " << set.mean() << " (budget "
+          << tol::kBf16Kv.kl_mean << ", " << 100.0 * set.mean() / tol::kBf16Kv.kl_mean
+          << "%), top-1 agreement " << 100.0 * top1 << "% (at least "
+          << 100.0 * tol::kBf16Kv.top1_rate << "%), max abs logit difference " << set.max_abs);
+  CHECK(set.positions == 218);
+  CHECK_MESSAGE(set.mean() <= tol::kBf16Kv.kl_mean,
+                "KL mean " << set.mean() << " is over the budget " << tol::kBf16Kv.kl_mean);
+  CHECK_MESSAGE(top1 >= tol::kBf16Kv.top1_rate,
+                "top-1 agreement " << top1 << " is under " << tol::kBf16Kv.top1_rate);
+
+  // Free-running, for the record only: how many of fp32's 64 greedy ids each
+  // prompt reproduces before the first that differs. A near-tie in the
+  // logits may flip under the rounding, after which the texts part.
+  for (int p = 0; p < kPrompts; ++p) {
+    const std::vector<std::int32_t>& expected = greedy[static_cast<std::size_t>(p)];
+    bf16.reset();
+    std::span<const float> logits = bf16.forward(prompt_ids(p), 0);
+    std::size_t same = 0;
+    while (same < expected.size() && argmax_of(logits) == expected[same]) {
+      const std::int32_t next = expected[same++];
+      if (same < expected.size()) {
+        logits = bf16.forward(std::span(&next, 1), bf16.kv_cache().seq_len());
+      }
+    }
+    MESSAGE("bf16 kv p" << p << ": the first " << same << " of " << expected.size()
+                        << " greedy ids are fp32's");
+  }
 }
