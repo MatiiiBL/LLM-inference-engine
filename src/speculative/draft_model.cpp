@@ -6,7 +6,9 @@
 // target rejected — feeds the rest of the context in one forward(), then
 // drafts token by token: q_i from Sampler::distribution of the draft's
 // logits, d_i from Sampler::sample_from(q_i). Under greedy params d_i is
-// sample()'s argmax and no distribution is written (one-hot).
+// sample()'s argmax and no distribution is written (one-hot). Both run fused
+// (src/sampling/sampler_detail.h), with the same q_i and d_i from the same
+// RNG outputs.
 //
 // The last draft token is never fed: nothing would read its logits. So after
 // a fully accepted step the next context starts with two tokens the cache has
@@ -30,6 +32,7 @@
 #include <string>
 #include <vector>
 
+#include "../sampling/sampler_detail.h"
 #include "minillm/model.h"
 #include "minillm/sampler.h"
 #include "minillm/speculative.h"
@@ -62,7 +65,7 @@ struct DraftModel::Impl {
   Sampler sampler;                   ///< the draft's own RNG, seeded with splitmix64(seed)
   std::vector<std::int32_t> cached;   ///< ids at positions [0, size) of the draft's cache
   std::vector<std::int32_t> history;  ///< context + the drafts so far: the penalty's history
-  std::vector<float> scratch;         ///< greedy: sample() takes its logits as scratch
+  std::vector<float> scratch;         ///< greedy with a penalty: sample()'s scratch
 };
 
 DraftModel::DraftModel(Model& model, const SamplingParams& sampling)
@@ -125,13 +128,16 @@ void DraftModel::propose(std::span<const std::int32_t> context, std::int64_t max
   for (std::int64_t i = 0; i < k; ++i) {
     std::int32_t d = 0;
     if (greedy) {
-      s.scratch.assign(logits.begin(), logits.end());
-      d = s.sampler.sample(s.scratch, s.history);
+      d = detail::sample_row(s.sampler, logits, s.history, s.scratch);
     } else {
+      // distribution() into q, then sample_from(q), fused: the same q and the
+      // same d from the same RNG output, without summing and walking q's
+      // zeros.
       const std::span<float> q = std::span(out.probs).subspan(
           static_cast<std::size_t>(i * vocab), static_cast<std::size_t>(vocab));
-      s.sampler.distribution(logits, s.history, q);
-      d = s.sampler.sample_from(q);
+      detail::RowDistribution dist(s.sampler, logits, s.history, q);
+      d = dist.sample_from(s.sampler);
+      dist.write();
     }
     out.tokens.push_back(d);
     s.history.push_back(d);
