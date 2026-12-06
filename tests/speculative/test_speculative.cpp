@@ -18,13 +18,17 @@
 //     distributions it drew from.
 //   * Greedy: the decoder's ids equal plain greedy decoding's, id for id, for
 //     every drafter and k, including a drafter that is always right and one
-//     that is always wrong: on the tiny model, and on SmolLM2 against plain
-//     greedy and the oracle's greedy ids, with a Q8_0 draft and NgramDraft.
+//     that is always wrong, and with a repetition penalty: on the tiny model,
+//     and on SmolLM2 against plain greedy and the oracle's greedy ids, with a
+//     Q8_0 draft and NgramDraft.
 //   * Sampling: on a tiny model with an 8-token vocabulary, the exact
-//     distribution of 3-token continuations, enumerated, against tens of
-//     thousands of fixed-seed speculative runs (chi-square), with draft
-//     models that disagree with the target, n-gram drafts and every filter;
-//     and the first draft's acceptance rate against 1 - TV(p, q).
+//     distribution of 3-token continuations (4-token at k = 3, so that a
+//     step tests a third draft), enumerated, against tens of thousands of
+//     fixed-seed speculative runs (chi-square), with draft models that
+//     disagree with the target, n-gram drafts, every filter and a repetition
+//     penalty, and with the draft and the decoder made from the same params,
+//     as the CLI makes them; and the first draft's acceptance rate against
+//     1 - TV(p, q).
 //   * Stopping (eos inside an accepted run, max_tokens), the stats, the
 //     target's cache between steps, and every argument and drafter-contract
 //     check.
@@ -1253,24 +1257,29 @@ std::vector<std::int64_t> sequence_counts(SpeculativeDecoder& decoder,
   return counts;
 }
 
-/// One configuration of the end-to-end sampling test: speculative runs with
-/// `drafter` against the exact distribution of plain sampling with `params`.
-/// If `draft_model` is given, the counts must also fail against the draft's
-/// own sequence distribution under `draft_params`: the test has power.
-void check_sequences(const char* name, const SamplingParams& params, DraftSource& drafter,
-                     std::int64_t num_draft, std::span<const std::int32_t> prompt,
-                     Model* draft_model = nullptr, const SamplingParams& draft_params = {}) {
+/// One configuration of the end-to-end sampling test: `runs` speculative
+/// generations of `depth` ids with `drafter` against the exact distribution
+/// of plain sampling with `params`. If `draft_model` is given, the counts must
+/// also fail against the draft's own sequence distribution under
+/// `draft_params`: the test has power. Returns the decoder's stats.
+SpeculativeStats check_sequences(const char* name, const SamplingParams& params,
+                                 DraftSource& drafter, std::int64_t num_draft,
+                                 std::span<const std::int32_t> prompt,
+                                 Model* draft_model = nullptr,
+                                 const SamplingParams& draft_params = {}, int depth = kDepth,
+                                 std::int64_t runs = kRuns) {
   const ModelConfig cfg = small_vocab_config();
   const Weights w = spread_weights(cfg, 70);
   Model target(cfg, w, 16);
   Model reference(cfg, w, 16);
-  const std::vector<double> exact = sequence_distribution(reference, params, prompt, kDepth);
+  const std::vector<double> exact = sequence_distribution(reference, params, prompt, depth);
+  const std::string sequences = std::to_string(depth) + "-token sequences";
 
   SpeculativeDecoder decoder(target, drafter, params, SpeculativeParams{num_draft});
-  const std::vector<std::int64_t> counts = sequence_counts(decoder, prompt, kDepth, kRuns);
-  check_fits(counts, exact, std::string(name) + ": 3-token sequences against plain sampling");
+  const std::vector<std::int64_t> counts = sequence_counts(decoder, prompt, depth, runs);
+  check_fits(counts, exact, std::string(name) + ": " + sequences + " against plain sampling");
   const SpeculativeStats& st = decoder.stats();
-  check_stats_consistent(st, prompt.size() > 1 ? kRuns : 0, kRuns * kDepth);
+  check_stats_consistent(st, prompt.size() > 1 ? runs : 0, runs * depth);
   double entropy = 0.0;
   for (const double v : exact) {
     if (v > 0.0) entropy -= v * std::log(v);
@@ -1281,9 +1290,10 @@ void check_sequences(const char* name, const SamplingParams& params, DraftSource
                             << st.tokens_per_step() << " tokens per step");
   if (draft_model != nullptr) {
     const std::vector<double> drafts =
-        sequence_distribution(*draft_model, draft_params, prompt, kDepth);
-    check_rejects(counts, drafts, std::string(name) + ": against the draft's own sequences");
+        sequence_distribution(*draft_model, draft_params, prompt, depth);
+    check_rejects(counts, drafts, std::string(name) + ": against the draft's own " + sequences);
   }
+  return st;
 }
 
 }  // namespace
@@ -1323,6 +1333,23 @@ TEST_CASE("sampling: a repetition penalty, with a sampling draft model of other 
   DraftModel mild(mild_model, sampling(0.9f, 0, 1.0f, 1.3f, 19));
   check_sequences("T = 0.9, penalty 1.3, other weights, k = 2", sampling(0.9f, 0, 1.0f, 1.3f, 20),
                   mild, 2, std::vector<std::int32_t>{4, 4, 6});
+}
+
+TEST_CASE("sampling: four ids at k = 3, so that a step tests a third draft") {
+  // Every case above drafts at most two tokens per step. With four ids and
+  // k = 3 the first step drafts three, and the third is tested against its
+  // own p and q rows: 4096 sequences, twice the runs.
+  const ModelConfig cfg = small_vocab_config();
+  Model draft_model(cfg, spread_weights(cfg, 71), 16);
+  Model draft_reference(cfg, spread_weights(cfg, 71), 16);
+  const SamplingParams draft_params = sampling(1.0f, 0, 1.0f, 1.0f, 21);
+  DraftModel draft(draft_model, draft_params);
+  const SpeculativeStats st =
+      check_sequences("T = 1, other weights, k = 3, 4 ids", sampling(1.0f, 0, 1.0f, 1.0f, 22),
+                      draft, 3, std::vector<std::int32_t>{1, 5, 2}, &draft_reference,
+                      draft_params, 4, 2 * kRuns);
+  MESSAGE("third drafts tested " << st.tested_at[2] << " times, accepted " << st.accepted_at[2]);
+  CHECK(st.tested_at[2] >= kRuns / 4);
 }
 
 TEST_CASE("sampling: one-hot drafts, from n-grams and from a greedy draft model") {
