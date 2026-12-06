@@ -18,11 +18,15 @@ that is checked against PyTorch, and an optimized version that is checked
 against the reference. Nothing gets faster before it is right.
 
 ```
-include/minillm/   the frozen interfaces — nine headers, no implementation
+include/minillm/   the frozen interfaces — eleven headers, no implementation
 src/ops_ref/       naive scalar reference ops (the in-repo oracle)
 src/ops/           the optimized kernels
+src/speculative/   speculative decoding: the decoder and two drafters
+src/attention/     attention, the KV cache, and the paged KV cache
 oracle/            generate.py: the PyTorch golden data
-bench/             minillm_bench: ops:: vs ref::, prefill/decode tok/s, peak RSS
+bench/             minillm_bench: ops:: vs ref::, prefill/decode tok/s, peak RSS;
+                   minillm_bench_spec, minillm_bench_paged; results/
+design/            write-ups that are tracked: speculative decoding, paged KV
 ci/                run.sh: the whole CI pipeline as one local command
 docs/              ARCHITECTURE.md and one file per workflow
 ```
@@ -50,15 +54,37 @@ Target: SmolLM2-135M (30 layers, hidden 576, vocab 49152).
   prompts / a prose corpus / a code corpus, within its budget.
 - **Loads in 0.15 s** (bf16 weights, up to 10 threads), per the load banner
   under [Running](#running).
+- **Speculative decoding with an exact rejection rule.** Sampled output has
+  plain sampling's distribution: chi-square tests against the enumerated
+  exact distribution pass in 9 configurations, 20,000–40,000 runs each.
+  Greedy output is plain greedy decoding's, and torch's, on every oracle
+  prompt for k ∈ {1, 2, 4, 8} (up to argmax near-ties of ~1e-4). N-gram
+  drafting runs code up to **1.81x** faster (greedy, f32 weights, 2
+  threads). A q8_0 copy of the model drafting for itself gives at most 1.25x
+  with f32 weights and is slower with bf16 weights (0.47x–0.68x).
+  [Speculative decoding](#speculative-decoding).
+- **Paged KV cache with prefix sharing** (vLLM-style block tables,
+  copy-on-write, prefix caching). Its passes give the same logits as the
+  contiguous cache, bit for bit. With a shared prompt the pool needs
+  **0.21x–0.57x** the KV bytes of exact-length contiguous caches. Block size
+  16 wastes 1.46% of slots, where contiguous caches reserving 1024 positions
+  waste 46.45%. Decode runs within 2% of the contiguous cache at a short
+  context. A prefix-cache hit cuts time to first token 8.3x for a 144-token
+  request. [Paged KV cache](#paged-kv-cache).
 
 Throughput (prefill/decode tok/s, per-op speedups over the reference, peak
-RSS) is measured by `minillm_bench`; see [Benchmarks](#benchmarks).
+RSS) is measured by `minillm_bench`; see [Benchmarks](#benchmarks). The
+write-up of the last two, with diagrams, the exactness argument, the tests
+and every table, is
+[`design/spec-decoding-and-paged-kv.md`](design/spec-decoding-and-paged-kv.md).
 
 ## Tech stack
 
 - C++20, CMake presets + Ninja; warning-free under `-Wall -Wextra -Wpedantic`
 - Kernels: hand-written fp32 / bf16 / Q8_0 matmuls, RMSNorm, RoPE, attention
   with a KV cache, sampling, and a custom thread pool
+- Decoding: speculative decoding (a draft model or n-gram prompt lookup), a
+  paged KV cache with copy-on-write forks and prefix caching
 - Testing: doctest, ASan + UBSan and TSan builds, PyTorch/transformers golden
   data (`oracle/generate.py`)
 - Loading: in-repo safetensors loader and tokenizer; nlohmann/json for
@@ -134,6 +160,102 @@ the format and why `auto` chose it:
 ```
 minillm: loaded models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.15 s; bf16 weights (auto: exact in bf16), 269.1 MB; up to 10 threads, 4 for small calls
 ```
+
+## Speculative decoding
+
+`--draft` turns on speculative decoding (Leviathan et al., 2023). A drafter
+proposes up to `--num-draft` tokens. The model scores all of them in one
+forward pass, and a rejection rule keeps a prefix of them plus one token of
+the model's own.
+
+| Flag | Values | Default | Meaning |
+| --- | --- | --- | --- |
+| `--draft` | `none`, `q8_0`, `ngram` | `none` | `q8_0`: a q8_0 copy of the loaded model drafts (143 MB more). `ngram`: prompt lookup, which proposes what followed the context's last few tokens earlier in it, with no model and no extra memory |
+| `--num-draft` | 1 to 31 | 4 | draft tokens per step, k |
+| `--ngram` | ≥ 1 | 3 | with `--draft ngram`: the longest n-gram looked up first, then shorter ones down to 1 |
+
+What it guarantees:
+
+- **Sampling** (`--temperature` > 0): the output has exactly the
+  distribution plain sampling has, whatever the drafter proposes. It does
+  not reproduce a plain run's ids for the same `--seed`, because it consumes
+  the RNG differently.
+- **Greedy**: the ids are plain greedy decoding's, except where the top two
+  logits are within about 1e-4. There the verification pass, which sums in
+  a different order than a one-token pass, could pick the other one. No
+  test or benchmark run has hit such a case.
+
+A startup line names the drafter, and the run ends with its statistics.
+For example, with `--weights f32 --threads 2 --max-tokens 48 --draft ngram`
+on a 39-token Python prompt, where the continuation was byte for byte that
+of the same run without `--draft`:
+
+```
+minillm: speculative decoding: up to 4 draft tokens per step, from n-gram prompt lookup, n-grams of 3 tokens down to 1
+...
+minillm: speculative decoding: 30 of 58 draft tokens accepted (51.7%), 2.67 tokens per verification pass, 19 target passes, 0 draft passes
+```
+
+Whether it pays depends on the weights. These are end-to-end speedups over
+plain decoding, SmolLM2-135M, 2 threads, 64 tokens:
+
+| Drafter | f32 weights, greedy, k = 4 | f32, best cell of the k ∈ {1, 2, 3, 4, 6, 8} sweep | bf16 weights (the default), greedy |
+| --- | --- | --- | --- |
+| `ngram` | 1.22x prose, 1.47x code, 1.54x JSON | 1.81x (code, k = 8) | 0.63x–0.82x prose, 1.02x–1.22x code |
+| `q8_0` | 1.20x prose, 1.13x code, 1.07x JSON | 1.25x (prose, temperature 0.8, k = 3) | 0.47x–0.68x |
+
+With the default bf16 weights, `--draft ngram` pays on output that repeats
+its context, such as code or structured data. Under sampling it rarely
+matches free text, and large k gets slower than plain decoding (0.84x at
+k = 8 on prose, temperature 0.8). The q8_0 drafter pays only with f32
+weights. A draft the same size as the model is the worst case for
+speculative decoding, and checking k drafts in one pass costs more than one
+decode pass on this CPU (1.8–2.1 passes for 8 drafts with f32 weights). The
+write-up has the full tables, the exactness argument, and the tests:
+[`design/spec-decoding-and-paged-kv.md`](design/spec-decoding-and-paged-kv.md).
+
+## Paged KV cache
+
+`PagedKVCache` (`include/minillm/paged_kv_cache.h`) stores keys and values
+in fixed-size blocks drawn from one preallocated pool, as vLLM does. Each
+sequence maps its positions to blocks through a block table. It holds
+`ceil(length / block_size)` blocks instead of a `max_seq_len` reservation,
+and sequences share blocks by reference count:
+
+- `fork(seq)` shares every block and copies nothing. The first write into a
+  shared block copies it (copy-on-write).
+- With prefix caching on, full blocks are indexed by the tokens they hold.
+  `create_with_prefix(prompt)` reuses the longest cached prefix, matched
+  token for token, so its keys and values are not computed again.
+
+It is a library feature; the CLI keeps the contiguous cache. A model runs a
+pass against one sequence of the cache:
+
+```cpp
+PagedKVCache cache = PagedKVCache::for_model(model.config(), /*block_size=*/16,
+                                             /*n_blocks=*/1024, /*prefix_caching=*/true);
+const SeqId a = cache.create_with_prefix(prompt);  // starts with a cached prefix, if any
+const std::int64_t m = cache.length(a);            // positions reused
+std::span<const float> logits = model.forward(cache, a, std::span(prompt).subspan(m), m);
+const SeqId b = cache.fork(a);                     // shares a's blocks
+```
+
+A paged pass gives the same logits as the contiguous cache, bit for bit,
+because paged attention shares one kernel with `ops::attention`. Measured
+on SmolLM2-135M (memory by block accounting at 45 KiB per position; speed
+at 2 threads):
+
+| | |
+| --- | --- |
+| KV memory, 16 requests sharing a 512-token prompt | 90.0 MiB paged with prefix caching; 427.5 MiB contiguous at exact length, 1440 MiB at 2048 positions each |
+| KV memory, 32 mixed-length requests sharing a 300-token prompt | 0.54x–0.57x of exact-length contiguous (block sizes 8–32) |
+| Wasted slots, 32 sequences of 64–1024 tokens | 1.46% at block size 16; 46.45% for contiguous caches of 1024 positions |
+| Decode speed against the contiguous cache | 1.01x–1.02x at 192 positions (within noise); 0.96x at 1024 in a shorter check |
+| Time to first token with a prefix-cache hit | 8.32x faster for a 144-token request with 128 positions cached; 45.6x for 1040 with 1024 cached |
+
+The Model still allocates its own contiguous cache for `max_seq_len`
+positions. For paged-only use, construct it with a small `max_seq_len`,
+which then bounds only one pass's tokens.
 
 ## Generating the oracle
 
@@ -287,6 +409,35 @@ Names follow these patterns:
 uploads that file as an artifact on every run, so drift can be tracked over
 time.
 
+### Speculative decoding and paged KV benchmarks
+
+Two more executables print the same `BENCH` lines. They are run by hand,
+not by `ci/run.sh`, and like `minillm_bench` they refuse sanitizer and
+unoptimized builds. The machine they ran on was shared, so these are the
+commands behind the published numbers, niced and at 2 threads:
+
+```sh
+nice -n 19 ./build/release/bench/minillm_bench_spec --threads 2 --k 1,2,3,4,6,8 --prompts prose,code
+nice -n 19 ./build/release/bench/minillm_bench_spec --threads 2 --k 1,2,3,4,6,8 --prompts code --temperature 0.8 --rounds 5
+nice -n 19 ./build/release/bench/minillm_bench_spec --threads 2 --k 1,2,3,4,6,8 --prompts prose,code --target bf16
+nice -n 19 ./build/release/bench/minillm_bench_paged --threads 2 --rounds 7 --block-sizes 16,8,32
+nice -n 19 ./build/release/bench/minillm_bench_paged --memory-only   # block accounting, no model run
+```
+
+- `minillm_bench_spec` times plain decoding against speculative decoding
+  with each drafter at each k, in interleaved rounds. It reports tok/s and
+  speedup, acceptance, tokens per target pass, and the cost of a
+  verification pass and of a draft pass relative to a decode pass. It also
+  reports the memory a draft adds, and checks every greedy speculative
+  run's ids against plain decoding's.
+- `minillm_bench_paged` reports KV memory against contiguous caches,
+  fragmentation against block size, paged decode speed against the
+  model's own cache, and prefix-hit prefill.
+
+The results of 2026-12-06 are in
+[`bench/results/spec-paged-2026-12-06.md`](bench/results/spec-paged-2026-12-06.md)
+(tables, method and noise) and the `.jsonl` next to it (raw lines).
+
 ## Working on a module
 
 Each module is owned by one workflow with its own file in
@@ -308,8 +459,8 @@ it tests against, and its done criteria. These are local-only, as noted above.
 
 Three rules, in priority order:
 
-1. **`include/` is frozen.** Those nine headers are the contract between ten
-   modules developed in parallel. If one looks wrong, stop and report it
+1. **`include/` is frozen.** Those eleven headers are the contract between
+   the modules developed in parallel. If one looks wrong, stop and report it
    instead of editing it.
 2. **`src/ops_ref/` never changes.** It is the oracle every optimization is
    judged against. If a reference op is wrong, that is a bug report, not a
@@ -326,3 +477,12 @@ The forward pass is assembled. `minillm` runs SmolLM2-135M end to end, and
 its 64-token greedy generations match the PyTorch oracle's id for id; every
 hidden state and the final logits are checked against torch layer by layer
 (`tests/model/`).
+
+Speculative decoding (`--draft`) and the paged KV cache (a library API) are
+built on that pass and tested against it (`tests/speculative/`,
+`tests/paged_kv/`). The only checkpoint used so far is SmolLM2-135M, so the
+draft model is a q8_0 copy of the model itself. A smaller draft for a larger
+target, such as SmolLM2-135M drafting for SmolLM2-360M, is the next
+experiment; see
+[`design/spec-decoding-and-paged-kv.md`](design/spec-decoding-and-paged-kv.md)
+§6.
