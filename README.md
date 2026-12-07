@@ -5,8 +5,6 @@ greedy generations match PyTorch token for token on its test prompts, with
 every optimized kernel checked against a scalar reference and the reference
 against torch.**
 
-<!-- TODO(Matías): add demo GIF at media/demo.gif (docs/ is gitignored) -->
-
 GPU backend: [minillm-metal](https://github.com/MatiiiBL/minillm-metal)
 (Metal kernels for the same forward pass, benchmarked against this engine).
 
@@ -25,16 +23,7 @@ src/ops/           the optimized kernels
 oracle/            generate.py: the PyTorch golden data
 bench/             minillm_bench: ops:: vs ref::, prefill/decode tok/s, peak RSS
 ci/                run.sh: the whole CI pipeline as one local command
-docs/              ARCHITECTURE.md and one file per workflow
 ```
-
-Read `docs/ARCHITECTURE.md` before writing any code. It
-has the data flow of a forward pass, every layout convention, and the tolerance
-policy.
-
-> `docs/` is **local-only and not committed** (see `.gitignore`). If you cloned
-> this repo and `docs/` is missing, that is why — ask whoever set it up for a
-> copy.
 
 ## Results
 
@@ -44,10 +33,11 @@ Target: SmolLM2-135M (30 layers, hidden 576, vocab 49152).
   fp32 oracle id for id on all 3 oracle prompts (5, 6 and 15 tokens), with
   f32 and with bf16 weights; all 31 hidden states and the final logits are
   checked against torch layer by layer (`tests/model/`).
-- **Logits within 4.6e-5 of torch** (max abs error, worst oracle prompt;
-  9.3e-5 on prefixes of a 444-token text up to 256 tokens). Measured in the
-  `release` preset and recorded in `tests/common/tolerances.h`; the tests
-  hold the logits to 3e-4 + 1e-4 × |logit|.
+- **Logits within 4.6e-5 of torch** (max abs error, worst oracle prompt, f32
+  weights; 4.7e-5 with bf16), measured in the `release` preset, where
+  `tests/model/` prints the error per prompt. Prefixes of a 444-token text up
+  to 256 tokens peak at 9.3e-5 (`tests/common/tolerances.h`). The tests hold
+  the logits to 3e-4 + 1e-4 × |logit|.
 - **Weights in 538 → 269 → 143 MB of memory** for `f32` → `bf16` → `q8_0`.
   `bf16` is lossless for this checkpoint; `q8_0` costs a mean KL divergence
   from the fp32 engine of 7.71e-3 / 2.89e-3 / 1.86e-3 nats per position on
@@ -293,13 +283,13 @@ Names follow these patterns:
 uploads that file as an artifact on every run, so drift can be tracked over
 time.
 
-## Working on a module
+## How it was built
 
-Each module is owned by one workflow with its own file in
-`docs/workflows/` listing the files it owns, the oracle data
-it tests against, and its done criteria. These are local-only, as noted above.
+Phase 0 (`3d6ac02`) wrote the build files, the nine headers in `include/`,
+the reference ops and the test harness. Ten workflows then built the modules
+in parallel, each owning its own files:
 
-| | Workflow | Owns |
+| | Workflow | Owned |
 | --- | --- | --- |
 | 01 | loader | `src/loader/` |
 | 02 | tokenizer | `src/tokenizer/` |
@@ -312,19 +302,19 @@ it tests against, and its done criteria. These are local-only, as noted above.
 | 09 | cli | `src/cli/` |
 | 10 | bench + CI | `bench/`, `ci/`, `.github/workflows/` |
 
-Three rules, in priority order:
+While they ran, three rules held, in priority order:
 
-1. **`include/` is frozen.** Those nine headers are the contract between ten
-   modules developed in parallel. If one looks wrong, stop and report it
-   instead of editing it.
-2. **`src/ops_ref/` never changes.** It is the oracle every optimization is
-   judged against. If a reference op is wrong, that is a bug report, not a
-   patch.
-3. **No workflow edits a build file.** `CMakeLists.txt` already lists every
-   source file any workflow will own, stubs included.
+1. **`include/` was frozen.** Those nine headers were the contract between
+   ten modules developed in parallel. A header that looked wrong was
+   reported, not edited.
+2. **`src/ops_ref/` did not change.** It is the oracle every optimization is
+   judged against. A wrong reference op was a bug report, not a patch.
+3. **No workflow edited a build file.** `CMakeLists.txt` already listed every
+   source file any workflow would own, stubs included.
 
-You may freely add private headers and sources inside your own
-`src/<module>/` directory.
+The rules were for that first wave. Later PRs changed `include/` (the thread
+pool, the bf16 and Q8_0 weight formats), `src/ops_ref/` (`e5fc729`, argmax
+of a NaN) and the build files.
 
 ## Status
 
