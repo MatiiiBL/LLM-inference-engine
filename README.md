@@ -36,21 +36,24 @@ Target: SmolLM2-135M (30 layers, hidden 576, vocab 49152).
   f32 and with bf16 weights; all 31 hidden states and the final logits are
   checked against torch layer by layer (`tests/model/`).
 - **Logits within 4.6e-5 of torch** (max abs error, worst oracle prompt, f32
-  weights; 4.7e-5 with bf16), measured in the `release` preset, where
-  `tests/model/` prints the error per prompt. Prefixes of a 444-token text up
-  to 256 tokens peak at 9.3e-5 (`tests/common/tolerances.h`). The tests hold
-  the logits to 3e-4 + 1e-4 × |logit|.
+  weights; 4.7e-5 with bf16), measured in the `release` preset on arm64
+  (AppleClang 21), where `tests/model/` prints the error per prompt.
+  Prefixes of a 444-token text up to 256 tokens peak at 9.3e-5
+  (`tests/common/tolerances.h`). The tests hold the logits to
+  3e-4 + 1e-4 × |logit|.
 - **Weights in 538 → 269 → 143 MB of memory** for `f32` → `bf16` → `q8_0`.
   `bf16` is lossless for this checkpoint; `q8_0` costs a mean KL divergence
   from the fp32 engine of 7.71e-3 / 2.89e-3 / 1.86e-3 nats per position on
-  the oracle prompts / a prose corpus / a code corpus (218 / 1060 / 2748
-  positions, top-1 agreement 97.7 / 97.2 / 98.6 %). CI fails a run above
-  1.3-1.4x those values: a regression gate set from these measurements, not
-  an independent quality bar.
+  the oracle prompts plus their 64-token greedy continuations / a prose
+  corpus / a code corpus (218 / 1060 / 2748 positions, top-1 agreement
+  97.7 / 97.2 / 98.6%). CI fails a run above 1.3-1.4x those values: a
+  regression gate set from these measurements, not an independent quality
+  bar.
 
 Throughput (prefill/decode tok/s, per-op speedups over the reference, peak
 RSS) is measured by `minillm_bench`; see [Benchmarks](#benchmarks). No
-numbers are quoted here yet; CI writes each run's to its job summary.
+numbers are quoted here yet; CI writes each run's numbers to its job
+summary.
 
 ## Tech stack
 
