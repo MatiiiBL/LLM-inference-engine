@@ -264,6 +264,10 @@ std::int64_t Tensor::stride(int i) const {
 }
 
 bool Tensor::is_contiguous() const {
+  // An empty tensor reaches no address, so no stride can make it strided.
+  // Without this, slice(1, 0, 0) of a [3, 4] tensor (strides {4, 1}, packed
+  // {0, 1}) would be refused by reshape and by every contiguous-only op.
+  if (shape_.ndim() > 0 && shape_.numel() == 0) return true;
   const std::array<std::int64_t, kMaxDims> packed = packed_strides(shape_);
   for (int i = 0; i < shape_.ndim(); ++i) {
     // A dimension of extent 1 can carry any stride without changing the

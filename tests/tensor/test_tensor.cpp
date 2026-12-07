@@ -542,3 +542,15 @@ TEST_CASE("reshape refuses a strided view, copy_contiguous is the way back") {
   CHECK_THROWS_AS(s.reshape({12}), std::invalid_argument);
   CHECK(s.copy_contiguous().reshape({12}).shape() == Shape{12});
 }
+
+TEST_CASE("an empty view is contiguous whatever its strides") {
+  // slice(1, 0, 0) of a [3, 4] tensor keeps stride 4 on dimension 0, while
+  // the packed strides of [3, 0] are {0, 1}. No address is reachable, so the
+  // view is as contiguous as any empty tensor and must reshape like one.
+  const Tensor t = Tensor::zeros({3, 4});
+  const Tensor e = t.slice(1, 0, 0);
+  REQUIRE(e.shape() == Shape{3, 0});
+  CHECK(e.is_contiguous());
+  CHECK(e.reshape({0}).shape() == Shape{0});
+  CHECK(e.reshape({0, 5}).numel() == 0);
+}
