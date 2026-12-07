@@ -368,6 +368,10 @@ struct TinyTokenizer {
   std::string byte_fallback = "false";
   std::string ignore_merges = "false";
   std::string lstrip = "false";
+  std::string model_type = R"("BPE")";
+  std::string dropout = "null";
+  std::string continuing_subword_prefix = "null";
+  std::string end_of_word_suffix = "null";
   // "b c" outranks "a b", so "abc" is a + bc; "ab c" is reachable only when
   // "a b" goes first. The rest can only fire inside one pre-token, so each
   // shows where the pre-tokenizer cuts: "Ġ 1" (space, digit), "ĉ a" (tab,
@@ -398,8 +402,9 @@ struct TinyTokenizer {
            added(kXY, "<x>y", false, false) + ", " + added(kZZ, "zz", false, true) + "]," +
            R"( "normalizer": )" + normalizer + R"(, "pre_tokenizer": )" + pre_tokenizer +
            R"(, "post_processor": )" + post_processor + R"(, "decoder": )" + decoder +
-           R"(, "model": {"type": "BPE", "dropout": null, "unk_token": null,)" +
-           R"( "continuing_subword_prefix": null, "end_of_word_suffix": null, "fuse_unk": false,)" +
+           R"(, "model": {"type": )" + model_type + R"(, "dropout": )" + dropout +
+           R"(, "unk_token": null, "continuing_subword_prefix": )" + continuing_subword_prefix +
+           R"(, "end_of_word_suffix": )" + end_of_word_suffix + R"(, "fuse_unk": false,)" +
            R"( "byte_fallback": )" + byte_fallback + R"(, "ignore_merges": )" + ignore_merges +
            R"(, "vocab": {)" + vocab + R"(}, "merges": [)" + merge_list + "]}}";
   }
@@ -734,6 +739,13 @@ TEST_CASE("from_dir takes bos and eos from tokenizer_config.json when present") 
 
 TEST_CASE("from_file throws on anything it does not implement") {
   CHECK_NOTHROW(load_tiny());
+  {
+    // HF writes "" as well as null for "no prefix/suffix"; both must load.
+    TinyTokenizer empty_affixes;
+    empty_affixes.continuing_subword_prefix = R"("")";
+    empty_affixes.end_of_word_suffix = R"("")";
+    CHECK_NOTHROW(load_tiny(empty_affixes));
+  }
 
   std::vector<std::pair<std::string, TinyTokenizer>> variants;
   const auto variant = [&](const std::string& what, auto&& edit) {
@@ -763,6 +775,13 @@ TEST_CASE("from_file throws on anything it does not implement") {
   });
   variant("byte_fallback", [](TinyTokenizer& t) { t.byte_fallback = "true"; });
   variant("ignore_merges", [](TinyTokenizer& t) { t.ignore_merges = "true"; });
+  variant("a WordPiece model", [](TinyTokenizer& t) { t.model_type = R"("WordPiece")"; });
+  variant("a model without a type", [](TinyTokenizer& t) { t.model_type = "null"; });
+  variant("BPE dropout", [](TinyTokenizer& t) { t.dropout = "0.1"; });
+  variant("a continuing_subword_prefix", [](TinyTokenizer& t) {
+    t.continuing_subword_prefix = R"("##")";
+  });
+  variant("an end_of_word_suffix", [](TinyTokenizer& t) { t.end_of_word_suffix = R"("</w>")"; });
   variant("an lstrip added token", [](TinyTokenizer& t) { t.lstrip = "true"; });
   variant("a merge into an unknown token", [](TinyTokenizer& t) { t.merges.push_back("a d"); });
   variant("a malformed merge", [](TinyTokenizer& t) { t.merges.push_back("a b c"); });
