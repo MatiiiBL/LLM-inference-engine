@@ -196,6 +196,8 @@ A run fails on:
   workflow's module are listed but not counted; they are an explicit list,
   `PENDING_SKIPS` in `ci/run.sh`, and every other skip fails the run however
   it is worded. `MINILLM_ALLOW_ORACLE_SKIPS=1` turns the failure into a report.
+- The Q8_0 KL gate going over its budget, or skipping. The bench stage runs
+  it from the `release` build before the benchmark.
 - The benchmark exiting non-zero.
 
 A second job, `fresh clone, no oracle`, runs the three commands from
