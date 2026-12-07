@@ -74,10 +74,11 @@
 // TSan skips the sampling cases on the tiny model (kTsan): tens of thousands
 // of generations on a model so small that every kernel call runs inline on
 // the calling thread, so there is no race in them to find, and they are most
-// of TSan's time, 240 s of 268 on an M-series Mac. Under ASan the Linux
-// runner takes 4 times as long as a Mac over the cases that need no
-// checkpoint (156 s against 37); at that ratio TSan would run past ctest's
-// 600 s limit. ASan, debug and release builds run them.
+// of TSan's time: on an M-series Mac, 240 s of the 268 that the cases needing
+// no checkpoint take (macOS CI's TSan run of the whole suite took 287 s).
+// Under ASan the Linux runner takes 4 times as long as a Mac over the cases
+// that need no checkpoint (156 s against 37); at that ratio TSan would run
+// past ctest's 600 s limit. ASan, debug and release builds run them.
 
 #include <doctest/doctest.h>
 
