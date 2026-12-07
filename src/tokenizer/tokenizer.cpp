@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -424,20 +425,31 @@ std::shared_ptr<const Tokenizer::Vocab> Tokenizer::Vocab::load(const json& root,
 
   // Ids, from the model vocab and the added tokens together.
   std::vector<std::string> tokens;  // id -> token string
-  const auto claim = [&](std::int64_t id, const char* what) {
-    if (id < 0 || id > kMaxId) {
-      fail(where, std::string(what) + " id out of range: " + std::to_string(id));
+  // Ids must be 0..n-1 without gaps, and n is at most the number of entries,
+  // so any id at or past that count is an error. Checking it here, before
+  // resizing, keeps a hostile id like 2^31-2 from allocating 2^31 strings.
+  const json& vocab = root.at("model").at("vocab");
+  if (!vocab.is_object()) fail(where, "model.vocab is not an object");
+  const std::size_t n_entries =
+      vocab.size() + (root.contains("added_tokens") ? root.at("added_tokens").size() : 0);
+  const auto claim = [&](const json& id_json, const char* what) {
+    // get<int64_t>() would truncate 0.5 to 0 and is undefined for 1e300.
+    if (!id_json.is_number_integer()) {
+      fail(where, std::string(what) + " id is not an integer: " + id_json.dump());
+    }
+    const std::int64_t id = id_json.get<std::int64_t>();
+    if (id < 0 || id > kMaxId || static_cast<std::uint64_t>(id) >= n_entries) {
+      fail(where, std::string(what) + " id out of range: " + std::to_string(id) + " (" +
+                      std::to_string(n_entries) + " entries)");
     }
     const auto i = static_cast<std::size_t>(id);
     if (i >= tokens.size()) tokens.resize(i + 1);
     return i;
   };
 
-  const json& vocab = root.at("model").at("vocab");
-  if (!vocab.is_object()) fail(where, "model.vocab is not an object");
   std::vector<bool> taken;
   for (const auto& [token, id_json] : vocab.items()) {
-    const std::size_t id = claim(id_json.get<std::int64_t>(), "model.vocab");
+    const std::size_t id = claim(id_json, "model.vocab");
     if (id >= taken.size()) taken.resize(id + 1);
     if (taken[id]) fail(where, "model.vocab assigns id " + std::to_string(id) + " twice");
     taken[id] = true;
@@ -450,7 +462,7 @@ std::shared_ptr<const Tokenizer::Vocab> Tokenizer::Vocab::load(const json& root,
   if (root.contains("added_tokens")) {
     for (const json& t : root.at("added_tokens")) {
       const std::string content = t.at("content").get<std::string>();
-      const std::size_t id = claim(t.at("id").get<std::int64_t>(), "added_tokens");
+      const std::size_t id = claim(t.at("id"), "added_tokens");
       if (content.empty()) fail(where, "added token " + std::to_string(id) + " is empty");
       for (const char* flag : {"single_word", "lstrip", "rstrip"}) {
         if (t.value(flag, false)) {

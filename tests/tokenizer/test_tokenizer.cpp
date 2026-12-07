@@ -797,3 +797,31 @@ TEST_CASE("from_file throws on anything it does not implement") {
   CHECK_THROWS_AS(Tokenizer::from_file(dir.write("list.json", "[]")), std::runtime_error);
   CHECK_THROWS_AS(Tokenizer::from_dir(dir.path()), std::runtime_error);
 }
+
+TEST_CASE("from_file rejects hostile or non-integer ids before allocating for them") {
+  // The tiny vocab ends with "zz": 268, and the added token zz has "id": 268.
+  const std::string good = TinyTokenizer{}.json();
+  const auto with = [&](const std::string& from, const std::string& to) {
+    const std::size_t at = good.find(from);
+    REQUIRE(at != std::string::npos);
+    std::string s = good;
+    s.replace(at, from.size(), to);
+    return s;
+  };
+  const TempDir dir;
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      // 2^31 - 2 passed the old range check and resized the id table to
+      // 2^31 strings (about 64 GB) before the gap check could reject it.
+      {"huge vocab id", with(R"("zz": 268)", R"("zz": 2147483646)")},
+      {"huge added id", with(R"({"id": 268,)", R"({"id": 2147483646,)")},
+      {"id one past the entries", with(R"("zz": 268)", R"("zz": 272)")},
+      // nlohmann would truncate 268.5 to 268 and load it.
+      {"fractional vocab id", with(R"("zz": 268)", R"("zz": 268.5)")},
+      {"float added id", with(R"({"id": 268,)", R"({"id": 1e300,)")},
+      {"string vocab id", with(R"("zz": 268)", R"("zz": "268")")},
+  };
+  for (const auto& [what, text] : cases) {
+    INFO(what);
+    CHECK_THROWS_AS(Tokenizer::from_file(dir.write("tokenizer.json", text)), std::runtime_error);
+  }
+}
