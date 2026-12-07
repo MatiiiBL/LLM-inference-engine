@@ -603,13 +603,28 @@ bench compares:
 
 ## 4. Tests: what each suite proves
 
-All tests are deterministic, with fixed seeds. Every statistical check in
-`tests/speculative` is Pearson's chi-square (or a binomial bound) at a
-false-failure probability of 1e-6 for a correct implementation. Each check
-also shows it has power: the same counts fail against the wrong distribution
-(the draft's own `q` instead of `p`). No test adds a skip. The SmolLM2 cases use the existing
+All tests are deterministic. Their seeds are fixed, except for the prompts of
+the greedy repetition-penalty case, which it searches for from fixed seeds:
+libc++ and libstdc++ draw different inputs from one seed
+(`tests/common/random.h`), and fixed prompts held the case's premise on one
+only. The search finds the same seeds on every run on a given platform. Every
+statistical check in `tests/speculative` is Pearson's chi-square (or a
+binomial bound) at a false-failure probability of 1e-6 for a correct
+implementation. Each check also shows it has power: the same counts fail
+against the wrong distribution (the draft's own `q` instead of `p`).
+
+Under TSan, `test_speculative` skips eight cases (`doctest::skip(kTsan)`): the
+end-to-end sampling cases on the tiny model, the nine configurations of §4.1
+and the 1 - TV case. Every kernel call in them runs inline on the calling
+thread, so TSan has no race in them to find, and they are most of its time: on
+an M-series Mac, 240 s of the 268 that the cases needing no checkpoint take.
+Under ASan the Linux runner takes 4 times as long as a Mac over those cases,
+which would put its TSan run past ctest's 600 s limit. Three new cases skip
+TSan the same way, as cases on main already do: `test_cli`'s
+`--kv-cache bf16` and `--draft` end-to-end runs and `test_model`'s BF16 KV
+budget. No test adds any other skip. The SmolLM2 cases use the existing
 `MINILLM_SKIP_WITHOUT_ORACLE` paths, which CI provides, so `ci/run.sh`'s
-no-skip rule still holds.
+no-skip rule still holds: it counts only the skips those paths report.
 
 Status on this branch (release build, all with the checkpoint and oracle):
 
