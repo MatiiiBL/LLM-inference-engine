@@ -131,7 +131,8 @@ bf16, as it is for any checkpoint stored in bf16, SmolLM2-135M's included.
 Otherwise it keeps f32, for example for a checkpoint stored in f32. Either
 way no weight changes, so the results match `f32` up to the order of the
 additions, and the greedy tokens are the fp32 oracle's. The load banner names
-the format and why `auto` chose it:
+the format and why `auto` chose it. This one is from a single run on an M4;
+the load time and the thread counts depend on the machine:
 
 ```
 minillm: loaded models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.15 s; bf16 weights (auto: exact in bf16), 269.1 MB; up to 10 threads, 4 for small calls
