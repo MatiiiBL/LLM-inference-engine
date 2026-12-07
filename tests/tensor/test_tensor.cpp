@@ -506,3 +506,39 @@ TEST_CASE("f32_to_f16 matches the hardware conversion on every non-negative floa
   // negative half (every 997th pattern) confirms it.
   CHECK(count_f32_to_f16_mismatches(0x80000000u, 0xffffffffu, 997) == 0);
 }
+
+TEST_CASE("the factories, wrap and Shape reject malformed input") {
+  CHECK_THROWS_AS(Tensor::zeros({2, -1}), std::invalid_argument);
+  CHECK_THROWS_AS(Tensor::empty({-3}), std::invalid_argument);
+
+  const std::int64_t dims[1] = {4};
+  CHECK_THROWS_AS(Shape(dims, -1), std::invalid_argument);
+  CHECK_THROWS_AS(Shape(dims, kMaxDims + 1), std::invalid_argument);
+  CHECK_THROWS_AS(Shape(nullptr, 2), std::invalid_argument);
+  CHECK(Shape(nullptr, 0).ndim() == 0);
+
+  Shape s{2, 3};
+  s[1] = 7;  // the mutable accessor writes through
+  CHECK(s == Shape{2, 7});
+  CHECK_THROWS_AS(s[2] = 1, std::out_of_range);
+  CHECK_THROWS_AS(s[-1] = 1, std::out_of_range);
+
+  CHECK_THROWS_AS(Tensor::wrap(nullptr, {2, 2}, DType::F32), std::invalid_argument);
+  const Tensor null_empty = Tensor::wrap(nullptr, {0, 4}, DType::F32);
+  CHECK(null_empty.numel() == 0);
+}
+
+TEST_CASE("f32() refuses a tensor of another dtype") {
+  Tensor b = Tensor::zeros({4}, DType::BF16);
+  const Tensor& cb = b;
+  CHECK_THROWS_AS(b.f32(), std::invalid_argument);
+  CHECK_THROWS_AS(cb.f32(), std::invalid_argument);
+}
+
+TEST_CASE("reshape refuses a strided view, copy_contiguous is the way back") {
+  const Tensor t = Tensor::zeros({4, 6});
+  const Tensor s = t.slice(1, 2, 3);
+  REQUIRE_FALSE(s.is_contiguous());
+  CHECK_THROWS_AS(s.reshape({12}), std::invalid_argument);
+  CHECK(s.copy_contiguous().reshape({12}).shape() == Shape{12});
+}
