@@ -22,6 +22,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -368,6 +369,10 @@ struct TinyTokenizer {
   std::string byte_fallback = "false";
   std::string ignore_merges = "false";
   std::string lstrip = "false";
+  std::string model_type = R"("BPE")";
+  std::string dropout = "null";
+  std::string continuing_subword_prefix = "null";
+  std::string end_of_word_suffix = "null";
   // "b c" outranks "a b", so "abc" is a + bc; "ab c" is reachable only when
   // "a b" goes first. The rest can only fire inside one pre-token, so each
   // shows where the pre-tokenizer cuts: "Ġ 1" (space, digit), "ĉ a" (tab,
@@ -398,8 +403,9 @@ struct TinyTokenizer {
            added(kXY, "<x>y", false, false) + ", " + added(kZZ, "zz", false, true) + "]," +
            R"( "normalizer": )" + normalizer + R"(, "pre_tokenizer": )" + pre_tokenizer +
            R"(, "post_processor": )" + post_processor + R"(, "decoder": )" + decoder +
-           R"(, "model": {"type": "BPE", "dropout": null, "unk_token": null,)" +
-           R"( "continuing_subword_prefix": null, "end_of_word_suffix": null, "fuse_unk": false,)" +
+           R"(, "model": {"type": )" + model_type + R"(, "dropout": )" + dropout +
+           R"(, "unk_token": null, "continuing_subword_prefix": )" + continuing_subword_prefix +
+           R"(, "end_of_word_suffix": )" + end_of_word_suffix + R"(, "fuse_unk": false,)" +
            R"( "byte_fallback": )" + byte_fallback + R"(, "ignore_merges": )" + ignore_merges +
            R"(, "vocab": {)" + vocab + R"(}, "merges": [)" + merge_list + "]}}";
   }
@@ -734,6 +740,13 @@ TEST_CASE("from_dir takes bos and eos from tokenizer_config.json when present") 
 
 TEST_CASE("from_file throws on anything it does not implement") {
   CHECK_NOTHROW(load_tiny());
+  {
+    // HF writes "" as well as null for "no prefix/suffix"; both must load.
+    TinyTokenizer empty_affixes;
+    empty_affixes.continuing_subword_prefix = R"("")";
+    empty_affixes.end_of_word_suffix = R"("")";
+    CHECK_NOTHROW(load_tiny(empty_affixes));
+  }
 
   std::vector<std::pair<std::string, TinyTokenizer>> variants;
   const auto variant = [&](const std::string& what, auto&& edit) {
@@ -763,6 +776,13 @@ TEST_CASE("from_file throws on anything it does not implement") {
   });
   variant("byte_fallback", [](TinyTokenizer& t) { t.byte_fallback = "true"; });
   variant("ignore_merges", [](TinyTokenizer& t) { t.ignore_merges = "true"; });
+  variant("a WordPiece model", [](TinyTokenizer& t) { t.model_type = R"("WordPiece")"; });
+  variant("a model without a type", [](TinyTokenizer& t) { t.model_type = "null"; });
+  variant("BPE dropout", [](TinyTokenizer& t) { t.dropout = "0.1"; });
+  variant("a continuing_subword_prefix", [](TinyTokenizer& t) {
+    t.continuing_subword_prefix = R"("##")";
+  });
+  variant("an end_of_word_suffix", [](TinyTokenizer& t) { t.end_of_word_suffix = R"("</w>")"; });
   variant("an lstrip added token", [](TinyTokenizer& t) { t.lstrip = "true"; });
   variant("a merge into an unknown token", [](TinyTokenizer& t) { t.merges.push_back("a d"); });
   variant("a malformed merge", [](TinyTokenizer& t) { t.merges.push_back("a b c"); });
@@ -777,4 +797,40 @@ TEST_CASE("from_file throws on anything it does not implement") {
   CHECK_THROWS_AS(Tokenizer::from_file(dir.write("bad.json", "{\"model\": ")), std::runtime_error);
   CHECK_THROWS_AS(Tokenizer::from_file(dir.write("list.json", "[]")), std::runtime_error);
   CHECK_THROWS_AS(Tokenizer::from_dir(dir.path()), std::runtime_error);
+}
+
+TEST_CASE("from_file rejects hostile or non-integer ids before allocating for them") {
+  // The tiny vocab ends with "zz": 268, and the added token zz has "id": 268.
+  const std::string good = TinyTokenizer{}.json();
+  const auto with = [&](const std::string& from, const std::string& to) {
+    const std::size_t at = good.find(from);
+    REQUIRE(at != std::string::npos);
+    std::string s = good;
+    s.replace(at, from.size(), to);
+    return s;
+  };
+  const TempDir dir;
+  // The message is part of the check: the gap check further on would also
+  // reject most of these, but only after allocating for the largest id.
+  const std::vector<std::tuple<std::string, std::string, const char*>> cases = {
+      // 2^31 - 2 passed the old range check and resized the id table to
+      // 2^31 strings (about 64 GB) before the gap check could reject it.
+      {"huge vocab id", with(R"("zz": 268)", R"("zz": 2147483646)"), "id out of range"},
+      {"huge added id", with(R"({"id": 268,)", R"({"id": 2147483646,)"), "id out of range"},
+      // 269 vocab entries + 3 added tokens: 272 is the first id that cannot fit.
+      {"id one past the entries", with(R"("zz": 268)", R"("zz": 272)"), "(272 entries)"},
+      // nlohmann would truncate 268.5 to 268 and load it.
+      {"fractional vocab id", with(R"("zz": 268)", R"("zz": 268.5)"), "not an integer"},
+      {"float added id", with(R"({"id": 268,)", R"({"id": 1e300,)"), "not an integer"},
+      {"string vocab id", with(R"("zz": 268)", R"("zz": "268")"), "not an integer"},
+  };
+  for (const auto& [what, text, message] : cases) {
+    INFO(what);
+    CHECK_THROWS_WITH_AS(Tokenizer::from_file(dir.write("tokenizer.json", text)),
+                         doctest::Contains(message), std::runtime_error);
+  }
+  // 271 is the largest id the bound lets through; the gap check rejects it.
+  CHECK_THROWS_WITH_AS(
+      Tokenizer::from_file(dir.write("tokenizer.json", with(R"("zz": 268)", R"("zz": 271)"))),
+      doctest::Contains("without gaps"), std::runtime_error);
 }

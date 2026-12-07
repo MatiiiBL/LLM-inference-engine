@@ -1,5 +1,7 @@
 # minillm
 
+[![ci](https://github.com/MatiiiBL/LLM-inference-engine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MatiiiBL/LLM-inference-engine/actions/workflows/ci.yml)
+
 **A from-scratch Llama-architecture LLM inference engine in C++20 whose
 greedy generations match PyTorch token for token on its test prompts, with
 every optimized kernel checked against a scalar reference and the reference
