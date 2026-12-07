@@ -556,9 +556,14 @@ pairs, sharing each K/V load, and a row of 512 keys or more is computed in
 splits of 256 keys whose partials are folded in order (split-K), spread over
 the threads when a pass has fewer (row pair, KV head) units than threads.
 Where the splits fall depends only on the row's key count, and every score
-and output element is summed in an order fixed by the row alone. So a row is
-the same bits paired or not, split on one thread or many, and paged or
-contiguous; the split-row cases of §4.2 check it through the paged cache.
+and output element is summed in an order fixed by the row alone, and
+rounded the same way: no sum is left as a loop the compiler can vectorize as
+a reduction. (One was: the outputs past the last whole 4-float vector of
+`head_dim`. With one KV head of `head_dim` 1, release Clang on arm64 fused
+some of its multiply-adds and not others depending on the length of the run,
+so pairing and paging changed a few ulps there until review found it.) So a
+row is the same bits paired or not, split on one thread or many, and paged
+or contiguous; the split-row cases of §4.2 check it through the paged cache.
 The model's own cache may also store K/V as BF16 (opt-in, `--kv-cache
 bf16`); the paged cache stays F32.
 
@@ -673,7 +678,7 @@ of 480. A build that read the wrong `q` row failed at 1591 against 1328.
 | `paged_attention is ops::attention on gather()'s copy, bit for bit` | Bit for bit against `ops::attention`, within `tol::kAttention` of `ref::attention`, thread-invariant. Block sizes do and do not divide the length, and the block tables are **shuffled**, because a fresh cache's FIFO would make every table the identity. A kernel that ignores the table fails 250 assertions (as reported by the review) |
 | `PagedKeys: ...` (2 cases) | The key source hands the kernel one run per stretch of blocks consecutive in the pool, and no longer: hand-checked runs over contiguous, partly contiguous, descending and gapped tables, and every key range of five table layouts (contiguous, contiguous from block 3, partly contiguous, descending, strided) at block sizes 1, 3, 4 and 7 against the runs worked out key by key. The result is bit-exact whether or not runs merge, so only these cases see a lost merge |
 | `paged_attention over contiguous, partly and non-contiguous tables` | The same bit-for-bit, thread-invariant and `ref::attention` checks over the five layouts, 300 keys, block sizes 1, 5 and 16. Merging across a one-block gap (a deliberately broken build, not committed) fails it, and every case above |
-| `paged_attention splits long rows as ops::attention does, at any thread count` | At 2048 keys, where rows are computed in splits of 256 keys (split-K) and, with fewer (row pair, KV head) units than threads, the splits are spread over the threads: paged and contiguous are each thread-invariant and bit for bit equal, at block sizes 16 and 130 (which does not divide a split), over shuffled tables |
+| `paged_attention splits long rows as ops::attention does, at any thread count` | At 2048 keys, where rows are computed in splits of 256 keys (split-K) and, with fewer (row pair, KV head) units than threads, the splits are spread over the threads: paged and contiguous are each thread-invariant and bit for bit equal, at block sizes 16 and 130 (which does not divide a split), over shuffled tables, for SmolLM2's heads and for one KV head of `head_dim` 1 |
 | `tiny model: ...` (9 cases) | Paged passes give the own cache's logits and hidden states bit for bit, at block sizes 1, 7 and 16, for prefill, decode and rewinds, over the five table layouts at block sizes 1, 3 and 7, and past a 600-token prompt, where every row is split, at 1, 4 and 10 threads (the logits also thread-invariant). Two forks diverging after a shared prompt each equal their own unshared run, and a prefix hit changes no bit. A sequence may outgrow `max_seq_len`. A pass that throws midway leaves the sequence at `start_pos` with nothing cached. Every argument is checked before anything is written |
 | `SmolLM2: greedy through the paged cache ...` | The oracle's 64 greedy ids through the paged cache at block size 16 on all 3 prompts (and 16 ids at block sizes 7 and 1 on one prompt), with logits bitwise equal to the own cache's at every step |
 | `SmolLM2: two forks ..., and a prefix-cache hit, change no bit` | Two forks diverge after a shared prompt (one CoW copy) and stay bitwise equal to their own-cache runs. A later request hits the cached block and gets bitwise the same logits |

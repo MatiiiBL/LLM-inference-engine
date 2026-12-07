@@ -64,12 +64,16 @@
 // partial sum (part), then one horizontal sum, then the head_dim % 4
 // trailing products; each output element is one chain over the keys in
 // order. Neither depends on the slice width, on the number of heads or rows
-// in the tile, or on which rows were paired. So a prefill row is bit for bit
-// the one-row decode at its position, and an odd row count, which leaves
-// one row unpaired, changes nothing. A pair of split rows goes through each
-// split together (attend_split()): the rows' splits are the same keys but
-// for the second row's edge key, which ends its last split or is a split of
-// its own.
+// in the tile, or on which rows were paired. Every chain is written on f32x4
+// or written out, so the auto-vectorizer finds no reduction to take on: it
+// turns one into an in-order reduction whose vector part rounds each product
+// but whose scalar remainder fuses the multiply-add, which made the trailing
+// output elements depend on the lengths of the runs (run_weighted_sum()).
+// So a prefill row is bit for bit the one-row decode at its position, and
+// an odd row count, which leaves one row unpaired, changes nothing. A pair
+// of split rows goes through each split together (attend_split()): the
+// rows' splits are the same keys but for the second row's edge key, which
+// ends its last split or is a split of its own.
 //
 // Where the keys live is the one other thing the two callers differ in, so
 // the kernel reads them through a key source (see attend_keys()): a
@@ -367,26 +371,54 @@ void run_scores(const float* q, std::int64_t row_stride, std::int64_t head_dim, 
     }
   });
 
+  // The at most 3 trailing products, written out. As a loop over them they
+  // are a reduction, which release Clang vectorizes as run_weighted_sum()
+  // describes, a vector part that only the loop's length keeps from running.
   const std::int64_t d0 = 4 * n_vecs;
-  if (d0 == head_dim) return;
+  const std::int64_t n_tail = head_dim - d0;
+  if (n_tail == 0) return;
   for (std::int64_t r = 0; r < kRows; ++r) {
     for (std::int64_t h = 0; h < kHeads; ++h) {
-      const float* qx = q + r * row_stride + h * head_dim;
+      const float* qx = q + r * row_stride + h * head_dim + d0;
       float* sx = s + (r * kHeads + h) * kKeyBlock + j0;
       for (std::int64_t j = 0; j < n; ++j) {
-        const T* kj = k + j * k_stride;
+        const T* kj = k + j * k_stride + d0;
         float acc = n_vecs == 0 ? 0.0f : sx[j];
-        for (std::int64_t d = d0; d < head_dim; ++d) acc += qx[d] * load1(kj + d);
+        acc += qx[0] * load1(kj);
+        if (n_tail > 1) acc += qx[1] * load1(kj + 1);
+        if (n_tail > 2) acc += qx[2] * load1(kj + 2);
         sx[j] = acc;
       }
     }
   }
 }
 
+/// Elements [0, n) of p, n < 4, widened as load1() widens them, in the low
+/// lanes of a vector whose other lanes are 0.
+template <class T>
+f32x4 load_partial(const T* p, std::int64_t n) {
+  f32x4 x = splat4(0.0f);
+  for (std::int64_t l = 0; l < n; ++l) x[l] = load1(p + l);
+  return x;
+}
+
 /// out_x += sum over j of p[x][j0 + j] * v_j for each query vector x of the
 /// tile and each of the run's n values, v_j being j * v_stride elements past
 /// v. Each output element is one chain over the keys in order, whatever the
 /// slices.
+///
+/// The head_dim % 4 trailing elements too: they are one partial vector,
+/// summed over the keys like a slice of one vector. As a scalar loop over
+/// the keys, each element's sum was a reduction over v_j's elements v_stride
+/// apart, which release Clang on arm64 vectorizes when v_stride is 1 (one KV
+/// head of head_dim 1) as an in-order reduction: there it rounds each
+/// product before adding it, while the loop's scalar remainder fuses the
+/// multiply-add. Which keys were fused then depended on where the runs
+/// ended, so a pair's second row (whose edge key is a run of its own)
+/// missed its one-row decode by an ulp or a few, and a paged pass missed
+/// ops::attention on the same keys gathered. A loop over vectors is not
+/// vectorized again: every key's term is one multiply-add, fused wherever
+/// the slices' are.
 template <std::int64_t kRows, std::int64_t kHeads, class T>
 void run_weighted_sum(const float* p, std::int64_t j0, const T* v, std::int64_t v_stride,
                       std::int64_t n, float* out, std::int64_t row_stride,
@@ -398,15 +430,18 @@ void run_weighted_sum(const float* p, std::int64_t j0, const T* v, std::int64_t 
                                                  row_stride, head_dim);
   });
 
+  const std::int64_t d0 = 4 * n_vecs;
+  const std::int64_t n_tail = head_dim - d0;
+  if (n_tail == 0) return;
   for (std::int64_t r = 0; r < kRows; ++r) {
     for (std::int64_t h = 0; h < kHeads; ++h) {
       const float* px = p + (r * kHeads + h) * kKeyBlock + j0;
-      float* ox = out + r * row_stride + h * head_dim;
-      for (std::int64_t d = 4 * n_vecs; d < head_dim; ++d) {
-        float acc = ox[d];
-        for (std::int64_t j = 0; j < n; ++j) acc += px[j] * load1(v + j * v_stride + d);
-        ox[d] = acc;
+      float* ox = out + r * row_stride + h * head_dim + d0;
+      f32x4 acc = load_partial(ox, n_tail);
+      for (std::int64_t j = 0; j < n; ++j) {
+        acc += splat4(px[j]) * load_partial(v + j * v_stride + d0, n_tail);
       }
+      for (std::int64_t l = 0; l < n_tail; ++l) ox[l] = acc[l];
     }
   }
 }
@@ -806,11 +841,12 @@ inline Unit unit_at(std::int64_t u, std::int64_t n_tokens, std::int64_t n_kv_hea
 ///   2. Each split unit's partials are folded, row by row, in split order
 ///      (merge_split()) and normalized, as attend() folds them.
 ///
-/// Arguments as run() has them; n_tokens > 0.
+/// Arguments as run() has them; n_tokens > 0. Returns the number of work
+/// items of pass 1.
 template <class KeysFor>
-void run_split(const float* q, float* out, std::int64_t n_tokens, std::int64_t n_q_heads,
-               std::int64_t n_kv_heads, std::int64_t head_dim, std::int64_t start_pos,
-               float scale, const KeysFor& keys_for) {
+std::int64_t run_split(const float* q, float* out, std::int64_t n_tokens,
+                       std::int64_t n_q_heads, std::int64_t n_kv_heads, std::int64_t head_dim,
+                       std::int64_t start_pos, float scale, const KeysFor& keys_for) {
   const std::int64_t group = n_q_heads / n_kv_heads;
   const std::int64_t row_stride = n_q_heads * head_dim;
   const std::int64_t units = (n_tokens + 1) / 2 * n_kv_heads;
@@ -915,6 +951,7 @@ void run_split(const float* q, float* out, std::int64_t n_tokens, std::int64_t n
       std::max<std::int64_t>(1, 2 * kMaxRows * group * head_dim * most_splits);
   kernel_parallel_for(units, (kMinChunkMacs + fold_macs - 1) / fold_macs, fold_macs * units,
                       std::ref(fold));
+  return items;
 }
 
 /// The whole call, once the caller has validated it: out = attention of q
@@ -922,24 +959,30 @@ void run_split(const float* q, float* out, std::int64_t n_tokens, std::int64_t n
 ///
 ///   q, out    [n_tokens, n_q_heads, head_dim] F32, contiguous
 ///   keys_for  keys_for(g) is KV head g's key source (see ContiguousKeys)
+///
+/// Returns the number of work items the call was divided into over the
+/// threads: its units, or, with fewer units than threads and a split row,
+/// their splits (run_split()). Which it is changes no bit of out; the
+/// callers ignore it, and tests read it to see that split rows are split
+/// and spread over the threads, which the results alone cannot show.
 template <class KeysFor>
-void run(const float* q, float* out, std::int64_t n_tokens, std::int64_t n_q_heads,
-         std::int64_t n_kv_heads, std::int64_t head_dim, std::int64_t start_pos, float scale,
-         const KeysFor& keys_for) {
+std::int64_t run(const float* q, float* out, std::int64_t n_tokens, std::int64_t n_q_heads,
+                 std::int64_t n_kv_heads, std::int64_t head_dim, std::int64_t start_pos,
+                 float scale, const KeysFor& keys_for) {
   static_assert(kMaxRows == 2, "the units pair rows (unit_at())");
   const std::int64_t group = n_q_heads / n_kv_heads;
   const std::int64_t row_stride = n_q_heads * head_dim;
   const std::int64_t n_pairs = (n_tokens + 1) / 2;
   const std::int64_t units = n_pairs * n_kv_heads;
-  if (units == 0) return;
+  if (units == 0) return 0;
 
   // Fewer units than threads leaves threads idle, unless the long rows are
   // spread over them split by split. Which path runs changes nothing in the
   // result (see the top of this file), so it may depend on the thread count.
   // The last row has the most keys.
   if (units < num_threads() && n_splits(start_pos + n_tokens) > 1) {
-    run_split(q, out, n_tokens, n_q_heads, n_kv_heads, head_dim, start_pos, scale, keys_for);
-    return;
+    return run_split(q, out, n_tokens, n_q_heads, n_kv_heads, head_dim, start_pos, scale,
+                     keys_for);
   }
 
   // Unit u is a row pair (or row 0 alone) and every query head of one KV
@@ -971,6 +1014,7 @@ void run(const float* q, float* out, std::int64_t n_tokens, std::int64_t n_q_hea
       1, 2 * rows * group * head_dim * (start_pos + (n_tokens + 1) / 2));
   kernel_parallel_for(units, (kMinChunkMacs + unit_macs - 1) / unit_macs, unit_macs * units,
                       std::ref(body));
+  return units;
 }
 
 }  // namespace minillm::attention_detail

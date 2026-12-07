@@ -12,6 +12,11 @@
 //   * on BF16 K/V (a BF16 KVCache's views): bit for bit what it computes on
 //     their widened F32 copies, across the same layouts, at every thread
 //     count, and through a BF16 KVCache.
+//
+// Two cases look inside the kernel (src/attention/attention_kernel.h, as
+// tests/paged_kv looks at PagedKeys): that long rows are split, and that
+// their splits are spread over the threads, which comparing ops::attention's
+// paths with each other cannot show.
 
 #include <doctest/doctest.h>
 
@@ -30,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../src/attention/attention_kernel.h"
 #include "common/allclose.h"
 #include "common/oracle.h"
 #include "common/random.h"
@@ -363,6 +369,174 @@ TEST_CASE("ops::attention: a row of a long pass is bitwise the one-token decode 
       CHECK_MESSAGE(std::memcmp(decode.f32(), row, sizeof(float) * 9 * 64) == 0,
                     "row " << t << " (" << start_pos + t + 1 << " keys) differs from the decode");
     }
+  }
+}
+
+// The split-K cases above compare paths that all ask n_splits() where a
+// row's splits are and all fold them with merge_split(): with split-K off,
+// or run_split() never taken, they would agree just as well. The two below
+// look inside the kernel.
+
+namespace {
+
+namespace ad = minillm::attention_detail;
+
+/// Attention of the one query row q_row ([1, n_q_heads, head_dim]) over keys
+/// [0, bounds.back()) of k and v ([n, n_kv_heads, head_dim]), all
+/// contiguous, put together by hand from the kernel's pieces: attend_keys()
+/// over each range [bounds[c], bounds[c + 1]) a head at a time, the
+/// partials folded in order by merge_split() and normalized. bounds
+/// {0, n_keys} is the unsplit kernel.
+Tensor fold_by_hand(const Tensor& q_row, const Tensor& k, const Tensor& v,
+                    const std::vector<std::int64_t>& bounds, float scale) {
+  const std::int64_t n_q_heads = q_row.dim(1);
+  const std::int64_t head_dim = q_row.dim(2);
+  const std::int64_t n_kv_heads = k.dim(1);
+  const std::int64_t group = n_q_heads / n_kv_heads;
+  const std::int64_t stride = n_kv_heads * head_dim;
+  Tensor out = nan_filled(q_row.shape());
+  std::vector<float> part(static_cast<std::size_t>(head_dim));
+  for (std::int64_t h = 0; h < n_q_heads; ++h) {
+    const std::int64_t g = h / group;
+    const ad::ContiguousKeys<float> keys{k.f32() + g * head_dim, stride, v.f32() + g * head_dim,
+                                         stride};
+    const float* q = q_row.f32() + h * head_dim;
+    float* o = out.f32() + h * head_dim;
+    float max = 0.0f;
+    float sum = 0.0f;
+    ad::attend_keys<1, 1>(q, 0, keys, bounds[0], bounds[1], false, head_dim, scale,
+                          ad::Partial{o, 0, &max, &sum, 0});
+    for (std::size_t c = 1; c + 1 < bounds.size(); ++c) {
+      float part_max = 0.0f;
+      float part_sum = 0.0f;
+      ad::attend_keys<1, 1>(q, 0, keys, bounds[c], bounds[c + 1], false, head_dim, scale,
+                            ad::Partial{part.data(), 0, &part_max, &part_sum, 0});
+      ad::merge_split(max, sum, o, part_max, part_sum, part.data(), head_dim);
+    }
+    ad::normalize(o, sum, head_dim);
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("split-K: a row of 512 keys or more is the fold of its 256-key splits, on both paths") {
+  // Each row of each pass must be, bit for bit, the hand fold of keys
+  // [0, 256), [256, 512), ... up to its key count, or under 512 keys the
+  // unsplit kernel, at every thread count: from 1 thread every unit's
+  // splits are computed in turn (attend()), at 10 they are spread over the
+  // threads (run_split(), which the case after this one checks is taken).
+  // And a split row must differ from the unsplit kernel, which a kernel
+  // that stopped splitting would give: the split changes the order of the
+  // additions, and over 9 heads of 64 outputs that shows.
+  //
+  // The geometry is written out rather than read from kSplitKeys and
+  // kSplitMinKeys: retuning them changes which rows' bits change, which has
+  // to be measured against ref::attention again (tol::kAttention), and this
+  // case fails until it is updated with them.
+  struct Pass {
+    const char* name;
+    std::int64_t n_tokens;
+    std::int64_t start_pos;
+  };
+  const Pass passes[] = {
+      {"decode at 511 keys, unsplit", 1, 510},
+      {"decode at 512 keys, two splits", 1, 511},
+      {"decode at 513 keys, the last split one key", 1, 512},
+      {"decode at 2001 keys, the last split 209", 1, 2000},
+      {"decode at 2048 keys, eight splits", 1, 2047},
+      {"rows of 511 to 513 keys", 3, 510},
+      // The pair (1024, 1025): its second row's edge key is a split of its own.
+      {"rows of 1024 to 1027 keys", 4, 1023},
+  };
+  const float scale = 0.125f;
+  std::uint64_t seed = 1200;
+  for (const Pass& p : passes) {
+    const std::int64_t n_kv = p.start_pos + p.n_tokens;
+    const Tensor q = random_tensor({p.n_tokens, 9, 64}, seed++);
+    const Tensor k = random_tensor({n_kv, 3, 64}, seed++);
+    const Tensor v = random_tensor({n_kv, 3, 64}, seed++);
+    const Tensor out = check_thread_invariant(p.name, [&] {
+      Tensor o = nan_filled(q.shape());
+      ops::attention(q, k, v, p.start_pos, scale, o);
+      return o;
+    });
+    for (std::int64_t t = 0; t < p.n_tokens; ++t) {
+      const std::int64_t n_keys = p.start_pos + t + 1;
+      const std::string label = std::string(p.name) + ": row " + std::to_string(t) + " (" +
+                                std::to_string(n_keys) + " keys)";
+      std::vector<std::int64_t> bounds{0};
+      if (n_keys >= 512) {
+        for (std::int64_t b = 256; b < n_keys; b += 256) bounds.push_back(b);
+      }
+      bounds.push_back(n_keys);
+      const Tensor row = out.slice(0, t, 1);
+      check_same_bits(row, fold_by_hand(q.slice(0, t, 1), k, v, bounds, scale),
+                      label + " vs its splits folded by hand");
+      if (bounds.size() > 2) {
+        const Tensor unsplit = fold_by_hand(q.slice(0, t, 1), k, v, {0, n_keys}, scale);
+        CHECK_MESSAGE(std::memcmp(row.f32(), unsplit.f32(), sizeof(float) * 9 * 64) != 0,
+                      label << " is the unsplit kernel's, bit for bit");
+      }
+    }
+  }
+}
+
+TEST_CASE("split-K: long rows are spread over the threads split by split when units are few") {
+  // run() hands the pool its (row pair, KV head) units, or, when they are
+  // fewer than the threads and a row has 512 keys or more, every unit's
+  // splits of 256 keys (run_split()). It returns how many work items it
+  // made. Whichever it is, the output is the same bits.
+  struct Case {
+    const char* name;
+    std::int64_t n_tokens;
+    std::int64_t n_kv_heads;  // a group of 3 query heads each
+    std::int64_t start_pos;
+    int threads;
+    std::int64_t items;
+  };
+  const Case cases[] = {
+      // A decode step is one unit per KV head.
+      {"decode at 2048 keys, 1 thread", 1, 3, 2047, 1, 3},
+      {"decode at 2048 keys, 3 threads", 1, 3, 2047, 3, 3},  // as many units as threads
+      {"decode at 2048 keys, 4 threads", 1, 3, 2047, 4, 3 * 8},
+      {"decode at 2048 keys, 10 threads", 1, 3, 2047, 10, 3 * 8},
+      {"decode at 511 keys, 10 threads", 1, 3, 510, 10, 3},  // no row is split
+      {"decode at 512 keys, 10 threads", 1, 3, 511, 10, 3 * 2},
+      {"decode at 513 keys, 10 threads", 1, 3, 512, 10, 3 * 3},
+      // Units: the pair (512, 513), in 3 splits; row 0 (511) alone, 1 item.
+      {"rows of 511 to 513 keys, one KV head, 4 threads", 3, 1, 510, 4, 3 + 1},
+      // Units: the pairs (1026, 1027) and (1024, 1025), 5 splits each.
+      {"rows of 1024 to 1027 keys, one KV head, 4 threads", 4, 1, 1023, 4, 5 + 5},
+      {"rows of 1024 to 1027 keys, one KV head, 2 threads", 4, 1, 1023, 2, 2},
+  };
+  struct Restore {
+    int threads;
+    ~Restore() { set_num_threads(threads); }
+  } restore{num_threads()};
+  const std::int64_t head_dim = 64;
+  std::uint64_t seed = 1300;
+  for (const Case& c : cases) {
+    const std::int64_t n_q_heads = 3 * c.n_kv_heads;
+    const std::int64_t n_kv = c.start_pos + c.n_tokens;
+    const Tensor q = random_tensor({c.n_tokens, n_q_heads, head_dim}, seed++);
+    const Tensor k = random_tensor({n_kv, c.n_kv_heads, head_dim}, seed++);
+    const Tensor v = random_tensor({n_kv, c.n_kv_heads, head_dim}, seed++);
+    const std::int64_t stride = c.n_kv_heads * head_dim;
+    const auto keys_for = [&](std::int64_t g) {
+      return ad::ContiguousKeys<float>{k.f32() + g * head_dim, stride, v.f32() + g * head_dim,
+                                       stride};
+    };
+    set_num_threads(c.threads);
+    Tensor out = nan_filled(q.shape());
+    const std::int64_t items = ad::run(q.f32(), out.f32(), c.n_tokens, n_q_heads, c.n_kv_heads,
+                                       head_dim, c.start_pos, 0.125f, keys_for);
+    CHECK_MESSAGE(items == c.items,
+                  c.name << ": " << items << " work items, expected " << c.items);
+    set_num_threads(1);
+    Tensor expected = nan_filled(q.shape());
+    ops::attention(q, k, v, c.start_pos, 0.125f, expected);
+    check_same_bits(out, expected, std::string(c.name) + " vs ops::attention at 1 thread");
   }
 }
 
@@ -972,6 +1146,76 @@ TEST_CASE("ops::attention through a BF16 KVCache reads what store() rounded, exa
   for (int i = 0; i < 5; ++i) run_pass(1, "decode");
   run_pass(4, "continuation");
   CHECK(cache.seq_len() == 16);
+}
+
+TEST_CASE("ops::attention: head_dim 1 over one KV head, values adjacent, keeps every row's bits") {
+  // With one KV head of head_dim 1, consecutive keys' values are adjacent
+  // floats (or bf16s), and each output is a sum over the keys of one
+  // contiguous array: the one layout in which the compiler sees a plain
+  // dot product there.
+  //
+  // BUG found in review, fixed in run_weighted_sum (attention_kernel.h): the
+  // head_dim % 4 trailing outputs were a scalar loop over the keys, which
+  // release Clang on arm64 vectorizes for that layout as an in-order
+  // reduction that rounds each product before adding it, while the loop's
+  // scalar remainder fused the multiply-add. Which keys were fused depended
+  // on the run's length, so a pair's second row, whose edge key is a run of
+  // its own, missed its one-token decode by an ulp or a few (and a paged
+  // pass, whose runs end where the block table jumps, missed ops::attention
+  // on gather()'s copy: tests/paged_kv). Only release builds vectorize it.
+  //
+  // Rows from 11 to 1543 keys: unsplit, around the first split (512), and
+  // split rows whose pairs end anywhere in a 128-key block; groups of one
+  // and three query heads; F32 and BF16 values, which must also stay the
+  // F32 kernel on their widened values.
+  struct Restore {
+    int threads;
+    ~Restore() { set_num_threads(threads); }
+  } restore{num_threads()};
+
+  const std::int64_t n_tokens = 17;  // row 0 alone, then eight pairs
+  std::uint64_t seed = 1100;
+  for (const std::int64_t group : {1, 3}) {
+    for (const std::int64_t start_pos : {10, 120, 249, 505, 1015, 1270, 1534}) {
+      const std::int64_t n_kv = start_pos + n_tokens;
+      const Tensor q = random_tensor({n_tokens, group, 1}, seed++);
+      const Tensor k32 = random_tensor({n_kv, 1, 1}, seed++);
+      const Tensor v32 = random_tensor({n_kv, 1, 1}, seed++);
+      const Tensor k16 = to_bf16(k32);
+      const Tensor v16 = to_bf16(v32);
+      const std::string where = std::to_string(group) + " query heads, " +
+                                std::to_string(n_tokens) + " rows after " +
+                                std::to_string(start_pos);
+      struct Kv {
+        const Tensor* k;
+        const Tensor* v;
+        const char* name;
+      };
+      std::vector<Tensor> passes;
+      for (const Kv& kv : {Kv{&k32, &v32, "f32"}, Kv{&k16, &v16, "bf16"}}) {
+        const std::string label = std::string(kv.name) + " kv, " + where;
+        const Tensor pass = check_thread_invariant(label, [&] {
+          Tensor out = nan_filled(q.shape());
+          ops::attention(q, *kv.k, *kv.v, start_pos, 1.0f, out);
+          return out;
+        });
+        set_num_threads(1);
+        for (std::int64_t t = 0; t < n_tokens; ++t) {
+          Tensor decode = nan_filled({1, group, 1});
+          ops::attention(q.slice(0, t, 1), *kv.k, *kv.v, start_pos + t, 1.0f, decode);
+          check_same_bits(pass.slice(0, t, 1), decode,
+                          label + ": row " + std::to_string(t) + " vs its decode");
+        }
+        passes.push_back(pass);
+      }
+      Tensor widened_pass = nan_filled(q.shape());
+      ops::attention(q, widened(k16), widened(v16), start_pos, 1.0f, widened_pass);
+      check_same_bits(passes[1], widened_pass, "bf16 kv, " + where + " vs the f32 kernel");
+      Tensor expected = Tensor::zeros(q.shape());
+      ref::attention(q, k32, v32, start_pos, 1.0f, expected);
+      assert_allclose(passes[0], expected, tol::kAttention, "f32 kv, " + where + " vs ref");
+    }
+  }
 }
 
 TEST_CASE("ops::attention matches torch") {

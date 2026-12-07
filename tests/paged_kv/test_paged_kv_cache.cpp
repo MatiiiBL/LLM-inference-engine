@@ -1606,13 +1606,21 @@ TEST_CASE("paged_attention pairs prefill rows exactly as ops::attention does") {
   // over a scrambled table makes nearly every key its own run (PagedKeys
   // merges only where the table happens to continue in the pool), and the
   // start positions put some pair's edge key first in a 128-key block
-  // (start + t0 + 1 = 128) or first in a cache block. GQA groups 1 to 4, odd and even row counts. The paged pass
-  // must stay bit for bit ops::attention on gather()'s copy, close to ref,
-  // and every row of it bit for bit the one-row paged pass at its position.
+  // (start + t0 + 1 = 128) or first in a cache block. GQA groups 1 to 4,
+  // odd and even row counts. The paged pass must stay bit for bit
+  // ops::attention on gather()'s copy, close to ref, and every row of it bit
+  // for bit the one-row paged pass at its position.
+  //
+  // One KV head of head_dim 1 puts consecutive slots' values one float
+  // apart, the layout in which run_weighted_sum's trailing elements were
+  // vectorized with a rounding that depended on the run's length, so that
+  // the runs' ends showed in the result (test_attention.cpp has the BUG
+  // note). Those cases failed in release before the fix.
   struct Case {
     std::int64_t n_q_heads, n_kv_heads, head_dim;
   };
-  const Case cases[] = {{2, 2, 64}, {4, 2, 64}, {9, 3, 64}, {8, 2, 64}, {8, 2, 17}};
+  const Case cases[] = {{2, 2, 64}, {4, 2, 64}, {9, 3, 64}, {8, 2, 64},
+                        {8, 2, 17}, {1, 1, 1},  {3, 1, 1}};
   struct Pass {
     std::int64_t n_tokens, start_pos;
   };
@@ -1671,47 +1679,54 @@ TEST_CASE("paged_attention pairs prefill rows exactly as ops::attention does") {
 TEST_CASE("paged_attention splits long rows as ops::attention does, at any thread count") {
   // At 2048 keys a row is computed in splits of 256 keys, spread over the
   // threads when the pass has fewer (row pair, KV head) units than threads
-  // (3 and 6 here). A split starts at a multiple of 256 keys whatever the block
-  // size, so paged and contiguous fold the same partials: bit for bit, with
-  // both thread-invariant. Block sizes 16 (which divides a split) and 130
-  // (which does not, so splits start and end mid block), over shuffled
-  // tables.
+  // (3 and 6 here with SmolLM2's three KV heads, 1 and 2 with one). A split
+  // starts at a multiple of 256 keys whatever the block size, so paged and
+  // contiguous fold the same partials: bit for bit, with both
+  // thread-invariant. Block sizes 16 (which divides a split) and 130 (which
+  // does not, so splits start and end mid block), over shuffled tables.
+  // SmolLM2's heads, and one KV head of head_dim 1 (see the case above).
+  struct Case {
+    std::int64_t n_q_heads, n_kv_heads, head_dim;
+  };
   const std::int64_t len = 2048;
   std::uint64_t seed = 200;
-  for (const std::int64_t bs : {16, 130}) {
-    for (const std::int64_t n_tokens : {1, 3}) {
-      const std::int64_t start_pos = len - n_tokens;
-      PagedKVCache cache(2, 3, 64, bs, ceil_div(len, bs) + 1);
-      scramble_free_list(cache, ++seed);
-      const SeqId s = random_sequence(cache, len, ++seed);
-      const Tensor q = random_tensor(Shape{n_tokens, 9, 64}, ++seed);
-      const std::string label = "block_size " + std::to_string(bs) + ", " +
-                                std::to_string(n_tokens) + " rows ending at " +
-                                std::to_string(len) + " keys";
+  for (const Case& c : {Case{9, 3, 64}, Case{3, 1, 1}}) {
+    for (const std::int64_t bs : {16, 130}) {
+      for (const std::int64_t n_tokens : {1, 3}) {
+        const std::int64_t start_pos = len - n_tokens;
+        PagedKVCache cache(2, c.n_kv_heads, c.head_dim, bs, ceil_div(len, bs) + 1);
+        scramble_free_list(cache, ++seed);
+        const SeqId s = random_sequence(cache, len, ++seed);
+        const Tensor q = random_tensor(Shape{n_tokens, c.n_q_heads, c.head_dim}, ++seed);
+        const std::string label = "kv heads " + std::to_string(c.n_kv_heads) + ", head_dim " +
+                                  std::to_string(c.head_dim) + ", block_size " +
+                                  std::to_string(bs) + ", " + std::to_string(n_tokens) +
+                                  " rows ending at " + std::to_string(len) + " keys";
 
-      Tensor k = Tensor::empty(Shape{len, 3, 64});
-      Tensor v = Tensor::empty(Shape{len, 3, 64});
-      cache.gather(s, 1, k, v);
-      const auto nan_filled = [&] {
-        Tensor out = Tensor::empty(q.shape());
-        std::fill_n(out.f32(), out.numel(), std::numeric_limits<float>::quiet_NaN());
-        return out;
-      };
-      const Tensor contiguous = check_thread_invariant(label + ", ops::attention", [&] {
-        Tensor out = nan_filled();
-        ops::attention(q, k, v, start_pos, 0.125f, out);
-        return out;
-      });
-      const Tensor paged = check_thread_invariant(label + ", paged_attention", [&] {
-        Tensor out = nan_filled();
-        paged_attention(q, cache, s, 1, start_pos, 0.125f, out);
-        return out;
-      });
-      const std::span<const float> got(paged.f32(), static_cast<std::size_t>(paged.numel()));
-      check_bitwise(got, {contiguous.f32(), got.size()}, label + ": paged vs ops::attention");
-      Tensor reference = Tensor::zeros(q.shape());
-      ref::attention(q, k, v, start_pos, 0.125f, reference);
-      assert_allclose(paged, reference, tol::kAttention, label + ": paged vs ref::attention");
+        Tensor k = Tensor::empty(Shape{len, c.n_kv_heads, c.head_dim});
+        Tensor v = Tensor::empty(Shape{len, c.n_kv_heads, c.head_dim});
+        cache.gather(s, 1, k, v);
+        const auto nan_filled = [&] {
+          Tensor out = Tensor::empty(q.shape());
+          std::fill_n(out.f32(), out.numel(), std::numeric_limits<float>::quiet_NaN());
+          return out;
+        };
+        const Tensor contiguous = check_thread_invariant(label + ", ops::attention", [&] {
+          Tensor out = nan_filled();
+          ops::attention(q, k, v, start_pos, 0.125f, out);
+          return out;
+        });
+        const Tensor paged = check_thread_invariant(label + ", paged_attention", [&] {
+          Tensor out = nan_filled();
+          paged_attention(q, cache, s, 1, start_pos, 0.125f, out);
+          return out;
+        });
+        const std::span<const float> got(paged.f32(), static_cast<std::size_t>(paged.numel()));
+        check_bitwise(got, {contiguous.f32(), got.size()}, label + ": paged vs ops::attention");
+        Tensor reference = Tensor::zeros(q.shape());
+        ref::attention(q, k, v, start_pos, 0.125f, reference);
+        assert_allclose(paged, reference, tol::kAttention, label + ": paged vs ref::attention");
+      }
     }
   }
 }

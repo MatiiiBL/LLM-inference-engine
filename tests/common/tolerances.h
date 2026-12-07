@@ -179,11 +179,17 @@ inline constexpr KlBudget kQ8_0KlMean{1.0e-2, 4.0e-3, 2.5e-3};
 /// oracle set measured KL mean 1.04e-5 (80% of kl_mean), top-1 218 of 218,
 /// and the same greedy ids.
 ///
+/// Measured on x86-64 (the vector-extension fallback that CI's GCC job runs;
+/// release with AppleClang under Rosetta, and the same under ASan), with
+/// that kernel: KL mean 9.43e-6 (73%), top-1 217 of 218, max abs logit
+/// difference 0.48. p0 and p1 keep all 64 free-running greedy ids; p2 parts
+/// from fp32's after 60.
+///
 ///   kl_mean    1.3e-5: 1.4x the first measured mean (71% used), so
 ///              truncation is 2.8x over it.
 ///   top1_rate  0.99: at most 2 of the 218 positions may change their
-///              argmax. None does; at the code corpus's near-tie rate 0.7
-///              would.
+///              argmax. None does on arm64, one does on x86-64; at the code
+///              corpus's near-tie rate 0.7 would.
 ///   kl_pass    Two bf16-cache passes over one position whose f32 keys came
 ///              from different kernels (a decode step's m = 1 matmuls against
 ///              a prefill's or forward_all()'s) can round a few keys or
