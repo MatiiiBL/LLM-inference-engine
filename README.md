@@ -320,8 +320,8 @@ While they ran, three rules held, in priority order:
    source file any workflow would own, stubs included.
 
 The rules were for that first wave. Later PRs changed `include/` (the thread
-pool, the bf16 and Q8_0 weight formats), `src/ops_ref/` (`e5fc729`, argmax
-of a NaN) and the build files.
+pool, the bf16 and Q8_0 weight formats, and a few contract fixes),
+`src/ops_ref/` (`e5fc729`, argmax of a NaN) and the build files.
 
 ## Status
 
