@@ -17,7 +17,7 @@ that is checked against PyTorch, and an optimized version that is checked
 against the reference. Nothing gets faster before it is right.
 
 ```
-include/minillm/   the frozen interfaces — nine headers, no implementation
+include/minillm/   the interfaces — nine headers, no implementation
 src/ops_ref/       naive scalar reference ops (the in-repo oracle)
 src/ops/           the optimized kernels
 oracle/            generate.py: the PyTorch golden data
@@ -63,7 +63,8 @@ numbers are quoted here yet; CI writes each run's to its job summary.
 
 ## Requirements
 
-- CMake >= 3.24, Ninja, a C++20 compiler (AppleClang 21 / Clang 16 / GCC 13+)
+- CMake >= 3.24, Ninja, a C++20 compiler (CI builds with GCC 13 and
+  AppleClang 17; developed on AppleClang 21)
 - Python 3.10+ for the oracle generator
 - `ccache` is used automatically if it is on `PATH`
 
@@ -146,7 +147,7 @@ oracle/.venv/bin/python oracle/generate.py
 
 One command, idempotent, fixed seeds. It downloads the checkpoint (~270 MB)
 into `models/SmolLM2-135M/`, loads it with transformers in float32 with
-`attn_implementation="eager"`, and writes ~215 files into `oracle/data/`:
+`attn_implementation="eager"`, and writes ~320 files into `oracle/data/`:
 
 | Directory | What |
 | --- | --- |
@@ -155,6 +156,7 @@ into `models/SmolLM2-135M/`, loads it with transformers in float32 with
 | `weights/` | per-layer-type samples: shape, stored dtype, first 16 values, fp32 sum |
 | `attention/` | layers 0 and 15 stage by stage: q/k/v projections, post-RoPE q/k, attention output, o_proj |
 | `model/` | 3 prompts: input ids, all 31 hidden states, logits, 64-token greedy generation |
+| `model_q8_0/` | the same, on Q8_0-rounded weights, plus the SHA-256 of every Q8_0 tensor's blocks |
 | `manifest.json` | every file with its shape, dtype and description, plus the versions used |
 
 Use `--skip-download` to regenerate from an already-downloaded checkpoint
@@ -243,11 +245,9 @@ runs it with:
 | `speedup` | `ref::` / `ops::`, measured on interleaved pairs of samples, median over the pairs; > 1 means `ops::` is faster |
 | `scaling` | with several `--threads` counts: `ops::` at the first count / `ops::` at `thr`, over the same interleaved samples |
 
-Read every speedup together with its `+/-`. An op that has not been optimized
-yet forwards `ops::` to `ref::`, so its true speedup is exactly 1.00x. Whatever
-its row shows is therefore the noise floor: about ±1% on a quiet machine, and a
-lot more while other jobs are running. An optimization that does not clear the
-noise floor has not been measured.
+Read every speedup together with its `+/-`, which grows a lot while other
+jobs are running. An optimization that does not clear that noise has not been
+measured.
 
 **Runtime** times the thread pool itself: one `kernel_parallel_for` over 1024
 items with a trivial body, at each `--threads` count. `runtime.parallel_for.hot`
