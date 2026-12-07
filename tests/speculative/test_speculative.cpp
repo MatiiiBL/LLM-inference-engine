@@ -450,6 +450,36 @@ std::vector<std::int32_t> plain_greedy(Model& model, std::span<const std::int32_
   return ids;
 }
 
+/// Whether the history a row is chosen with decides ids of `ids`, the
+/// plain_greedy continuation of `prompt` under `params`: some id changes
+/// with the id before it left out of its history, as a row verified with its
+/// step's starting context has it, and some id changes with itself put in,
+/// as a row verified with every draft of its step has it.
+bool history_decides(Model& model, std::span<const std::int32_t> prompt,
+                     std::span<const std::int32_t> ids, const SamplingParams& params) {
+  Sampler greedy(params);
+  model.reset();
+  std::span<const float> logits = model.forward(prompt, 0);
+  std::vector<std::int32_t> history(prompt.begin(), prompt.end());
+  std::vector<float> scratch;
+  const auto choose = [&](std::span<const std::int32_t> h) {
+    scratch.assign(logits.begin(), logits.end());
+    return greedy.sample(scratch, h);
+  };
+  bool without_previous = false;
+  bool with_itself = false;
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    REQUIRE(choose(history) == ids[i]);
+    if (i > 0 && choose(std::span(history).first(history.size() - 1)) != ids[i]) {
+      without_previous = true;
+    }
+    history.push_back(ids[i]);
+    if (choose(history) != ids[i]) with_itself = true;
+    if (i + 1 < ids.size()) logits = model.forward(ids.subspan(i, 1), model.kv_cache().seq_len());
+  }
+  return without_previous && with_itself;
+}
+
 /// The exact joint distribution of the first `depth` ids plain sampling
 /// draws after `prompt`, as [vocab^depth] with x_1 most significant: each
 /// factor is Sampler::distribution of a one-shot pass over the prompt and
@@ -1087,6 +1117,14 @@ TEST_CASE("greedy with a repetition penalty: each row's history holds the drafts
   // with: the context plus exactly the drafts accepted before that row.
   // Verifying with the step's starting context, or with every draft of the
   // step, changes ids here.
+  //
+  // Whether it does depends on the prompt, so the prompts are searched for:
+  // the first of 5 ids from seed 62 on, and of 9 from seed 63 on, in steps of
+  // 2, for which unpenalized greedy goes elsewhere and the history decides
+  // ids (history_decides). Fixed seeds would hold on one standard library
+  // only: the weights and prompts come from std:: distributions, which libc++
+  // and libstdc++ draw differently from the same engine. Seeds 62 and 63 are
+  // the ones found on libc++; on libstdc++, penalty 1.3 changes no id there.
   ModelConfig cfg = tiny_config();
   cfg.max_position_embeddings = 64;
   const Weights w = spread_weights(cfg, 60);
@@ -1095,14 +1133,33 @@ TEST_CASE("greedy with a repetition penalty: each row's history holds the drafts
   Model same(cfg, w, 64);
   Model other(cfg, spread_weights(cfg, 61), 64);
   constexpr std::int64_t kTokens = 40;
+  // Prompt lengths, and the seeds the search starts from.
+  constexpr std::pair<std::size_t, std::uint64_t> kPrompts[] = {{5, 62}, {9, 63}};
+
+  // The first seed of `first`, `first + 2`, ... whose prompt of `length` ids
+  // the penalty in `params` matters for, as above.
+  const auto prompt_seed = [&](std::size_t length, std::uint64_t first,
+                               const SamplingParams& params) {
+    for (std::uint64_t seed = first; seed < first + 64; seed += 2) {
+      const std::vector<std::int32_t> prompt = random_ids(length, 40, seed);
+      const std::vector<std::int32_t> ids = plain_greedy(reference, prompt, kTokens, params);
+      if (ids != plain_greedy(reference, prompt, kTokens) &&
+          history_decides(reference, prompt, ids, params)) {
+        return seed;
+      }
+    }
+    FAIL("no prompt of " << length << " ids from seed " << first << " on that penalty "
+                         << params.repetition_penalty << " matters for");
+    return first;
+  };
 
   for (const float penalty : {1.3f, 2.0f}) {
     SamplingParams params;
     params.repetition_penalty = penalty;
-    for (const std::vector<std::int32_t>& prompt : {random_ids(5, 40, 62), random_ids(9, 40, 63)}) {
+    for (const auto& [length, first] : kPrompts) {
+      const std::uint64_t seed = prompt_seed(length, first, params);
+      const std::vector<std::int32_t> prompt = random_ids(length, 40, seed);
       const std::vector<std::int32_t> expected = plain_greedy(reference, prompt, kTokens, params);
-      // The penalty must matter: unpenalized greedy goes elsewhere.
-      CHECK(expected != plain_greedy(reference, prompt, kTokens));
       std::vector<std::int32_t> script = prompt;
       script.insert(script.end(), expected.begin(), expected.end());
       for (const std::int64_t k : {1, 2, 4, 8}) {
@@ -1120,7 +1177,8 @@ TEST_CASE("greedy with a repetition penalty: each row's history holds the drafts
         for (const auto& [name, drafter] : drafters) {
           const std::string label = std::string(name) + ", penalty " + std::to_string(penalty) +
                                     ", k = " + std::to_string(k) + ", prompt of " +
-                                    std::to_string(prompt.size());
+                                    std::to_string(prompt.size()) + " (seed " +
+                                    std::to_string(seed) + ")";
           CAPTURE(label);
           SpeculativeDecoder decoder(target, *drafter, params, SpeculativeParams{k});
           assert_equal(decoder.generate(prompt, kTokens, -1).ids, expected, label);

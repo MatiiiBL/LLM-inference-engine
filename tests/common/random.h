@@ -3,6 +3,13 @@
 // Header-only on purpose. Every generator takes an explicit seed so a failure
 // is reproducible from the test output alone — never use a clock or a global
 // RNG in a test.
+//
+// Reproducible on one standard library, that is: mt19937_64 is specified bit
+// for bit, but the std:: distributions are not, and libc++ (AppleClang) and
+// libstdc++ (GCC) draw different values from the same seed. A test that needs
+// its inputs to have some property (a penalty that changes ids, a draft that
+// disagrees) checks that they do, or searches for ones that do, on every
+// platform; a seed that has it on one may not on the other.
 
 #ifndef MINILLM_TESTS_COMMON_RANDOM_H
 #define MINILLM_TESTS_COMMON_RANDOM_H
