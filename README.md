@@ -1,8 +1,9 @@
 # minillm
 
 **A from-scratch Llama-architecture LLM inference engine in C++20 whose
-greedy generations match PyTorch token for token, with every optimized
-kernel checked against a scalar reference and the reference against torch.**
+greedy generations match PyTorch token for token on its test prompts, with
+every optimized kernel checked against a scalar reference and the reference
+against torch.**
 
 <!-- TODO(Matías): add demo GIF at media/demo.gif (docs/ is gitignored) -->
 
@@ -18,41 +19,41 @@ that is checked against PyTorch, and an optimized version that is checked
 against the reference. Nothing gets faster before it is right.
 
 ```
-include/minillm/   the frozen interfaces — nine headers, no implementation
+include/minillm/   the interfaces — nine headers, no implementation
 src/ops_ref/       naive scalar reference ops (the in-repo oracle)
 src/ops/           the optimized kernels
 oracle/            generate.py: the PyTorch golden data
 bench/             minillm_bench: ops:: vs ref::, prefill/decode tok/s, peak RSS
 ci/                run.sh: the whole CI pipeline as one local command
-docs/              ARCHITECTURE.md and one file per workflow
 ```
-
-Read `docs/ARCHITECTURE.md` before writing any code. It
-has the data flow of a forward pass, every layout convention, and the tolerance
-policy.
-
-> `docs/` is **local-only and not committed** (see `.gitignore`). If you cloned
-> this repo and `docs/` is missing, that is why — ask whoever set it up for a
-> copy.
 
 ## Results
 
 Target: SmolLM2-135M (30 layers, hidden 576, vocab 49152).
 
 - **Exact greedy decoding.** 64-token greedy generations match the PyTorch
-  fp32 oracle id for id on all 3 oracle prompts; all 31 hidden states and the
-  final logits are checked against torch layer by layer (`tests/model/`).
-- **Logits within 5.1e-5 of torch** (max abs error, worst prompt; measured in
-  the `release` preset, `tests/common/tolerances.h`).
-- **Weights in 538 → 269 → 143 MB** for `f32` → `bf16` → `q8_0`. `bf16` is
-  lossless for this checkpoint; `q8_0` costs a mean KL divergence from the
-  fp32 engine of 7.71e-3 / 2.89e-3 / 1.86e-3 nats per position on the oracle
-  prompts / a prose corpus / a code corpus, within its budget.
-- **Loads in 0.15 s** (bf16 weights, up to 10 threads), per the load banner
-  under [Running](#running).
+  fp32 oracle id for id on all 3 oracle prompts (5, 6 and 15 tokens), with
+  f32 and with bf16 weights; all 31 hidden states and the final logits are
+  checked against torch layer by layer (`tests/model/`).
+- **Logits within 4.6e-5 of torch** (max abs error, worst oracle prompt, f32
+  weights; 4.7e-5 with bf16), measured in the `release` preset on arm64
+  (AppleClang 21), where `tests/model/` prints the error per prompt.
+  Prefixes of a 444-token text up to 256 tokens peak at 9.3e-5
+  (`tests/common/tolerances.h`). The tests hold the logits to
+  3e-4 + 1e-4 × |logit|.
+- **Weights in 538 → 269 → 143 MB of memory** for `f32` → `bf16` → `q8_0`.
+  `bf16` is lossless for this checkpoint; `q8_0` costs a mean KL divergence
+  from the fp32 engine of 7.71e-3 / 2.89e-3 / 1.86e-3 nats per position on
+  the oracle prompts plus their 64-token greedy continuations / a prose
+  corpus / a code corpus (218 / 1060 / 2748 positions, top-1 agreement
+  97.7 / 97.2 / 98.6%). CI fails a run above 1.3-1.4x those values: a
+  regression gate set from these measurements, not an independent quality
+  bar.
 
 Throughput (prefill/decode tok/s, per-op speedups over the reference, peak
-RSS) is measured by `minillm_bench`; see [Benchmarks](#benchmarks).
+RSS) is measured by `minillm_bench`; see [Benchmarks](#benchmarks). No
+numbers are quoted here yet; CI writes each run's numbers to its job
+summary.
 
 ## Tech stack
 
@@ -67,7 +68,8 @@ RSS) is measured by `minillm_bench`; see [Benchmarks](#benchmarks).
 
 ## Requirements
 
-- CMake >= 3.24, Ninja, a C++20 compiler (AppleClang 21 / Clang 16 / GCC 13+)
+- CMake >= 3.24, Ninja, a C++20 compiler (CI builds with GCC 13 and
+  AppleClang 17; developed on AppleClang 21)
 - Python 3.10+ for the oracle generator
 - `ccache` is used automatically if it is on `PATH`
 
@@ -129,7 +131,8 @@ bf16, as it is for any checkpoint stored in bf16, SmolLM2-135M's included.
 Otherwise it keeps f32, for example for a checkpoint stored in f32. Either
 way no weight changes, so the results match `f32` up to the order of the
 additions, and the greedy tokens are the fp32 oracle's. The load banner names
-the format and why `auto` chose it:
+the format and why `auto` chose it. This one is from a single run on an M4;
+the load time and the thread counts depend on the machine:
 
 ```
 minillm: loaded models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.15 s; bf16 weights (auto: exact in bf16), 269.1 MB; up to 10 threads, 4 for small calls
@@ -150,7 +153,7 @@ oracle/.venv/bin/python oracle/generate.py
 
 One command, idempotent, fixed seeds. It downloads the checkpoint (~270 MB)
 into `models/SmolLM2-135M/`, loads it with transformers in float32 with
-`attn_implementation="eager"`, and writes ~215 files into `oracle/data/`:
+`attn_implementation="eager"`, and writes ~320 files into `oracle/data/`:
 
 | Directory | What |
 | --- | --- |
@@ -159,6 +162,7 @@ into `models/SmolLM2-135M/`, loads it with transformers in float32 with
 | `weights/` | per-layer-type samples: shape, stored dtype, first 16 values, fp32 sum |
 | `attention/` | layers 0 and 15 stage by stage: q/k/v projections, post-RoPE q/k, attention output, o_proj |
 | `model/` | 3 prompts: input ids, all 31 hidden states, logits, 64-token greedy generation |
+| `model_q8_0/` | the same, on Q8_0-rounded weights, plus the SHA-256 of every Q8_0 tensor's blocks |
 | `manifest.json` | every file with its shape, dtype and description, plus the versions used |
 
 Use `--skip-download` to regenerate from an already-downloaded checkpoint
@@ -193,6 +197,8 @@ A run fails on:
   workflow's module are listed but not counted; they are an explicit list,
   `PENDING_SKIPS` in `ci/run.sh`, and every other skip fails the run however
   it is worded. `MINILLM_ALLOW_ORACLE_SKIPS=1` turns the failure into a report.
+- The Q8_0 KL gate going over its budget, or skipping. The bench stage runs
+  it from the `release` build before the benchmark.
 - The benchmark exiting non-zero.
 
 A second job, `fresh clone, no oracle`, runs the three commands from
@@ -247,11 +253,9 @@ runs it with:
 | `speedup` | `ref::` / `ops::`, measured on interleaved pairs of samples, median over the pairs; > 1 means `ops::` is faster |
 | `scaling` | with several `--threads` counts: `ops::` at the first count / `ops::` at `thr`, over the same interleaved samples |
 
-Read every speedup together with its `+/-`. An op that has not been optimized
-yet forwards `ops::` to `ref::`, so its true speedup is exactly 1.00x. Whatever
-its row shows is therefore the noise floor: about ±1% on a quiet machine, and a
-lot more while other jobs are running. An optimization that does not clear the
-noise floor has not been measured.
+Read every speedup together with its `+/-`, which grows a lot while other
+jobs are running. An optimization that does not clear that noise has not been
+measured.
 
 **Runtime** times the thread pool itself: one `kernel_parallel_for` over 1024
 items with a trivial body, at each `--threads` count. `runtime.parallel_for.hot`
@@ -287,13 +291,13 @@ Names follow these patterns:
 uploads that file as an artifact on every run, so drift can be tracked over
 time.
 
-## Working on a module
+## How it was built
 
-Each module is owned by one workflow with its own file in
-`docs/workflows/` listing the files it owns, the oracle data
-it tests against, and its done criteria. These are local-only, as noted above.
+Phase 0 (`3d6ac02`) wrote the build files, the nine headers in `include/`,
+the reference ops and the test harness. Ten workflows then built the modules
+in parallel, each owning its own files:
 
-| | Workflow | Owns |
+| | Workflow | Owned |
 | --- | --- | --- |
 | 01 | loader | `src/loader/` |
 | 02 | tokenizer | `src/tokenizer/` |
@@ -306,19 +310,19 @@ it tests against, and its done criteria. These are local-only, as noted above.
 | 09 | cli | `src/cli/` |
 | 10 | bench + CI | `bench/`, `ci/`, `.github/workflows/` |
 
-Three rules, in priority order:
+While they ran, three rules held, in priority order:
 
-1. **`include/` is frozen.** Those nine headers are the contract between ten
-   modules developed in parallel. If one looks wrong, stop and report it
-   instead of editing it.
-2. **`src/ops_ref/` never changes.** It is the oracle every optimization is
-   judged against. If a reference op is wrong, that is a bug report, not a
-   patch.
-3. **No workflow edits a build file.** `CMakeLists.txt` already lists every
-   source file any workflow will own, stubs included.
+1. **`include/` was frozen.** Those nine headers were the contract between
+   ten modules developed in parallel. A header that looked wrong was
+   reported, not edited.
+2. **`src/ops_ref/` did not change.** It is the oracle every optimization is
+   judged against. A wrong reference op was a bug report, not a patch.
+3. **No workflow edited a build file.** `CMakeLists.txt` already listed every
+   source file any workflow would own, stubs included.
 
-You may freely add private headers and sources inside your own
-`src/<module>/` directory.
+The rules were for that first wave. Later PRs changed `include/` (the thread
+pool, the bf16 and Q8_0 weight formats, and a few contract fixes),
+`src/ops_ref/` (`e5fc729`, argmax of a NaN) and the build files.
 
 ## Status
 
