@@ -1,0 +1,7 @@
+## before 2026-12-07 02:24:17
+ 2:24  up 6 days, 14:22, 54 users, load averages: 6.38 5.47 5.60
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.39 s; q8_0 weights, 143.0 MB; 4 thread(s); bf16 KV cache, 53.1 MB
+minillm: stopped at max-tokens after 256 tokens; prompt 2047 tokens, first token after 4.29 s, 113.4 tok/s after that
+exit=0
+## after 2026-12-07 02:24:24
+ 2:24  up 6 days, 14:22, 54 users, load averages: 6.11 5.43 5.58

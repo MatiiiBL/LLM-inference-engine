@@ -1,0 +1,27 @@
+## before 2026-12-07 03:14:46
+ 3:14  up 6 days, 15:12, 54 users, load averages: 4.36 5.13 5.27
+minillm_bench — release build, clang 21.0.0 (clang-2100.4.1.1), 10 hardware threads
+threads kernels run on 1 thread(s) (--threads)
+pool    --threads 0 resolves to 10; calls below the large-work size use at most 4 (hw.nperflevels 2, 4 of 10 hardware threads in the fastest)
+model   /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M: 30 layers, hidden 576, mlp 1536, heads 9/3 x 64, vocab 49152
+shapes  prefill = 2048 tokens; decode = 1 token at context 2112
+timing  3 samples per measurement after a warm-up; op samples last >= 50 ms
+
+== whole model — 30 layers, 2048-token synthetic prompt, greedy decode ==
+
+                           thr         median    +/-            min            max  runs
+prefill (2048 tokens)        1    166.2 tok/s   8.5%    160.4 tok/s    188.7 tok/s     3
+decode (64 tokens)           1     33.1 tok/s  15.6%     32.6 tok/s     43.0 tok/s     3
+peak RSS                      670.7 MiB  (load + prefill + decode)
+
+peak RSS of the whole run: 708.6 MiB
+
+4 measurement(s), 0 skipped
+
+BENCH {"name":"model.prefill","threads":1,"value":166.234,"unit":"tok/s","iterations":3,"samples":3,"min":160.402,"max":188.722}
+BENCH {"name":"model.decode","threads":1,"value":33.0813,"unit":"tok/s","iterations":3,"samples":3,"min":32.6254,"max":42.9775}
+BENCH {"name":"memory.peak_rss.model","threads":1,"value":670.672,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.peak_rss.process","threads":1,"value":708.641,"unit":"MiB","iterations":1}
+exit=0
+## after 2026-12-07 03:15:43
+ 3:15  up 6 days, 15:13, 54 users, load averages: 3.86 4.86 5.16

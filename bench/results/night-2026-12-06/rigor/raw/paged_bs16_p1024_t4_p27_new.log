@@ -1,0 +1,111 @@
+## before 2026-12-07 03:32:01
+ 3:32  up 6 days, 15:30, 54 users, load averages: 9.74 6.39 5.64
+== KV memory: block accounting at the model's geometry (30 layers x 3 KV heads x 64, 45.0 KiB per position), no model run ==
+
+parallel sampling: 8 requests, 256 shared + 0 own prompt tokens, 128 generated each; 3072 positions in all
+  scheme                                    positions        MiB   vs exact     frag
+  contiguous, max_seq_len 2048 each             16384      720.0      5.33x    81.2%
+  contiguous, exact length                       3072      135.0      1.00x     0.0%
+  paged, no sharing, block_size 16               3072      135.0      1.00x     0.0%
+                                                      sharing factor 1.00, 0 CoW copies, 0 prefix-hit tokens
+  paged, fork(), block_size 16                   1280       56.2      0.42x     0.0%
+                                                      sharing factor 2.40, 0 CoW copies, 0 prefix-hit tokens
+  paged, prefix caching, block_size 16           1392       61.2      0.45x     0.0%
+                                                      sharing factor 2.21, 7 CoW copies, 1785 prefix-hit tokens
+
+parallel sampling, prompt off block boundaries: 8 requests, 250 shared + 0 own prompt tokens, 128 generated each; 3024 positions in all
+  scheme                                    positions        MiB   vs exact     frag
+  contiguous, max_seq_len 2048 each             16384      720.0      5.42x    81.5%
+  contiguous, exact length                       3024      132.9      1.00x     0.0%
+  paged, no sharing, block_size 16               3072      135.0      1.02x     1.6%
+                                                      sharing factor 1.00, 0 CoW copies, 0 prefix-hit tokens
+  paged, fork(), block_size 16                   1392       61.2      0.46x     3.4%
+                                                      sharing factor 2.25, 7 CoW copies, 0 prefix-hit tokens
+  paged, prefix caching, block_size 16           1392       61.2      0.46x     3.4%
+                                                      sharing factor 2.25, 0 CoW copies, 1680 prefix-hit tokens
+
+shared system prompt: 16 requests, 512 shared + 32 own prompt tokens, 64 generated each; 9728 positions in all
+  scheme                                    positions        MiB   vs exact     frag
+  contiguous, max_seq_len 2048 each             32768     1440.0      3.37x    70.3%
+  contiguous, exact length                       9728      427.5      1.00x     0.0%
+  paged, no sharing, block_size 16               9728      427.5      1.00x     0.0%
+                                                      sharing factor 1.00, 0 CoW copies, 0 prefix-hit tokens
+  paged, prefix caching, block_size 16           2048       90.0      0.21x     0.0%
+                                                      sharing factor 4.75, 0 CoW copies, 7680 prefix-hit tokens
+
+mixed lengths, shared system prompt: 32 requests, 300 shared + 16 to 128 own prompt tokens, 16 to 512 generated each; 19528 positions in all
+  scheme                                    positions        MiB   vs exact     frag
+  contiguous, max_seq_len 2048 each             65536     2880.0      3.36x    70.2%
+  contiguous, exact length                      19528      858.2      1.00x     0.0%
+  paged, no sharing, block_size 16              19760      868.4      1.01x     1.2%
+                                                      sharing factor 1.00, 0 CoW copies, 0 prefix-hit tokens
+  paged, prefix caching, block_size 16          10832      476.0      0.55x     2.1%
+                                                      sharing factor 1.84, 0 CoW copies, 8928 prefix-hit tokens
+
+internal fragmentation: 32 sequences, lengths uniform in [64, 1024], 17548 positions in all
+  scheme                                    positions        MiB     frag
+  contiguous, max_seq_len 1024 each             32768     1440.0   46.45%
+  paged, block_size 1                           17548      771.2    0.00%
+  paged, block_size 8                           17664      776.2    0.66%
+  paged, block_size 16                          17808      782.6    1.46%
+  paged, block_size 32                          18112      795.9    3.11%
+  paged, block_size 64                          18624      818.4    5.78%
+  paged, block_size 128                         19456      855.0    9.81%
+
+== decode: 1024-token prompt, 64 greedy steps, f32 weights, 4 thread(s), 3 interleaved rounds ==
+
+                               best tok/s   median tok/s  vs own (median)
+  own KVCache                        80.1           78.1           1.000x
+  paged, block_size 16               78.6           78.2           0.976x
+
+== prefill of a 1040-token request whose first 1024 tokens another request prefilled (block_size 16) ==
+
+  no prefix cache                           2182.69 ms  (1040 tokens computed)
+  prefix-cache hit                            61.22 ms  (1024 from the cache, 16 computed)
+  time to first token, cold / hit             33.63x (median per round)
+
+
+BENCH {"name":"paged.memory.contiguous_max.b8.p256.g128","threads":1,"value":720,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.memory.contiguous_exact.b8.p256.g128","threads":1,"value":135,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.memory.paged.b8.p256.g128.bs16","threads":1,"value":135,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.sharing_factor.paged.b8.p256.g128.bs16","threads":1,"value":1,"unit":"x","iterations":1}
+BENCH {"name":"paged.memory.fork.b8.p256.g128.bs16","threads":1,"value":56.25,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.sharing_factor.fork.b8.p256.g128.bs16","threads":1,"value":2.4,"unit":"x","iterations":1}
+BENCH {"name":"paged.memory.prefix.b8.p256.g128.bs16","threads":1,"value":61.1719,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.sharing_factor.prefix.b8.p256.g128.bs16","threads":1,"value":2.2069,"unit":"x","iterations":1}
+BENCH {"name":"paged.memory.contiguous_max.b8.p250.g128","threads":1,"value":720,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.memory.contiguous_exact.b8.p250.g128","threads":1,"value":132.891,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.memory.paged.b8.p250.g128.bs16","threads":1,"value":135,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.sharing_factor.paged.b8.p250.g128.bs16","threads":1,"value":1,"unit":"x","iterations":1}
+BENCH {"name":"paged.memory.fork.b8.p250.g128.bs16","threads":1,"value":61.1719,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.sharing_factor.fork.b8.p250.g128.bs16","threads":1,"value":2.25,"unit":"x","iterations":1}
+BENCH {"name":"paged.memory.prefix.b8.p250.g128.bs16","threads":1,"value":61.1719,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.sharing_factor.prefix.b8.p250.g128.bs16","threads":1,"value":2.25,"unit":"x","iterations":1}
+BENCH {"name":"paged.memory.contiguous_max.b16.p544.g64","threads":1,"value":1440,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.memory.contiguous_exact.b16.p544.g64","threads":1,"value":427.5,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.memory.paged.b16.p544.g64.bs16","threads":1,"value":427.5,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.sharing_factor.paged.b16.p544.g64.bs16","threads":1,"value":1,"unit":"x","iterations":1}
+BENCH {"name":"paged.memory.prefix.b16.p544.g64.bs16","threads":1,"value":90,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.sharing_factor.prefix.b16.p544.g64.bs16","threads":1,"value":4.75,"unit":"x","iterations":1}
+BENCH {"name":"paged.memory.contiguous_max.mixed.b32.p300","threads":1,"value":2880,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.memory.contiguous_exact.mixed.b32.p300","threads":1,"value":858.164,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.memory.paged.mixed.b32.p300.bs16","threads":1,"value":868.359,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.sharing_factor.paged.mixed.b32.p300.bs16","threads":1,"value":1,"unit":"x","iterations":1}
+BENCH {"name":"paged.memory.prefix.mixed.b32.p300.bs16","threads":1,"value":476.016,"unit":"MiB","iterations":1}
+BENCH {"name":"paged.sharing_factor.prefix.mixed.b32.p300.bs16","threads":1,"value":1.84226,"unit":"x","iterations":1}
+BENCH {"name":"paged.fragmentation.contiguous_max1024","threads":1,"value":46.4478,"unit":"%","iterations":1}
+BENCH {"name":"paged.fragmentation.bs1","threads":1,"value":0,"unit":"%","iterations":1}
+BENCH {"name":"paged.fragmentation.bs8","threads":1,"value":0.656703,"unit":"%","iterations":1}
+BENCH {"name":"paged.fragmentation.bs16","threads":1,"value":1.46002,"unit":"%","iterations":1}
+BENCH {"name":"paged.fragmentation.bs32","threads":1,"value":3.11396,"unit":"%","iterations":1}
+BENCH {"name":"paged.fragmentation.bs64","threads":1,"value":5.77749,"unit":"%","iterations":1}
+BENCH {"name":"paged.fragmentation.bs128","threads":1,"value":9.80674,"unit":"%","iterations":1}
+BENCH {"name":"paged.decode.own","threads":4,"value":80.062,"unit":"tok/s","iterations":64,"samples":3,"min":71.1572,"max":80.062}
+BENCH {"name":"paged.decode.bs16","threads":4,"value":78.5753,"unit":"tok/s","iterations":64,"samples":3,"min":66.922,"max":78.5753}
+BENCH {"name":"paged.decode.ratio.bs16","threads":4,"value":0.976174,"unit":"x","iterations":3,"samples":3,"min":0.940481,"max":1.0062}
+BENCH {"name":"paged.prefill.cold","threads":4,"value":2182.69,"unit":"ms","iterations":1,"samples":3,"min":2182.69,"max":2281.3}
+BENCH {"name":"paged.prefill.prefix_hit","threads":4,"value":61.2238,"unit":"ms","iterations":1,"samples":3,"min":61.2238,"max":73.281}
+BENCH {"name":"paged.prefill.prefix_hit_speedup","threads":4,"value":33.6268,"unit":"x","iterations":3,"samples":3,"min":31.1309,"max":35.651}
+exit=0
+## after 2026-12-07 03:32:35
+ 3:32  up 6 days, 15:30, 54 users, load averages: 8.08 6.33 5.65

@@ -1,0 +1,25 @@
+## before 2026-12-07 00:34:42
+ 0:34  up 6 days, 12:32, 54 users, load averages: 3.88 5.05 5.64
+minillm_bench — release build, clang 21.0.0 (clang-2100.4.1.1), 10 hardware threads
+threads kernels run on 1 thread(s) (--threads)
+pool    --threads 0 resolves to 10; calls below the large-work size use at most 4 (hw.nperflevels 2, 4 of 10 hardware threads in the fastest)
+model   /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M: 30 layers, hidden 576, mlp 1536, heads 9/3 x 64, vocab 49152
+shapes  prefill = 960 tokens; decode = 1 token at context 1024
+timing  5 samples per measurement after a warm-up; op samples last >= 400 ms
+
+== ops:: vs ref:: — median time per call, +/- = (max - min) / 2 / median, speedup = median of ref/ops over interleaved samples ==
+
+op                         shape                      thr      ops::    +/-     calls       ref::    +/-     calls   speedup    +/-
+decode.attention           q[1,9,64] kv[1024,3,64]      1   50.87 us   4.9%    5x8137   243.44 us   4.9%    5x1613     4.97x   2.7%
+
+peak RSS of the whole run: 197.5 MiB
+
+4 measurement(s), 0 skipped
+
+BENCH {"name":"op.decode.attention.ref","threads":1,"value":243.442,"unit":"us","iterations":8065,"samples":5,"min":241.277,"max":265.262}
+BENCH {"name":"op.decode.attention.ops","threads":1,"value":50.8676,"unit":"us","iterations":40685,"samples":5,"min":48.4514,"max":53.3892}
+BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.96748,"unit":"x","iterations":5,"samples":5,"min":4.75904,"max":5.02445}
+BENCH {"name":"memory.peak_rss.process","threads":1,"value":197.469,"unit":"MiB","iterations":1}
+exit=0
+## after 2026-12-07 00:34:47
+ 0:34  up 6 days, 12:32, 54 users, load averages: 3.89 5.03 5.63
