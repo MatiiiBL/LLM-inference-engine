@@ -38,17 +38,24 @@ for i, (fn, label) in enumerate(benches):
             ratio = None
         if ratio is None:
             continue
+        # The CLI kvbf16 rows compare new-bf16-cache against new-f32-cache,
+        # not new against base, so they do not belong on a new/base chart.
+        if "base=new" in r["config"]:
+            continue
         sb, sn = pct(r["spread_base"]), pct(r["spread_new"])
         tight = max(sb, sn) < 0.30
         y = i + ((j * 37) % 100 - 50) / 220
         ax.plot(ratio, y, "o", ms=6, mfc=BLUE if tight else "white",
                 mec=BLUE, mew=1.2, alpha=0.9)
+ax.set_xscale("log")  # so 0.8x and 1.25x sit the same distance from 1
+ticks = [0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5]
+ax.set_xticks(ticks, [f"{t:g}" for t in ticks]); ax.minorticks_off()
 ax.axvline(1.0, color=GRAY, lw=1)
 ax.axvspan(0.9, 1.1, color="#eeeeee", zorder=0)
 ax.set_yticks(range(len(benches)), [b[1] for b in benches])
 ax.invert_yaxis()
-ax.set_xlabel("new / base  (>1 = new faster; best-of-batches per arm)")
-ax.set_title("Most ratios sit inside the noise; filled = both arms' spread < 30%",
+ax.set_xlabel("new / base, log scale  (>1 = new faster; best-of-batches per arm)")
+ax.set_title("New/base ratios (kvbf16-vs-kvf32 rows excluded); filled = both spreads < 30%",
              loc="left", color=TXT, fontsize=10)
 ax.text(1.1, 3.45, " ±10% band", ha="left", color=GRAY, fontsize=8)
 save(fig, "ratios_all")
@@ -69,7 +76,7 @@ ax.set_yticks(range(3), claims); ax.invert_yaxis()
 ax.set_xlim(0.7, 2.1)
 ax.set_xlabel("new / base")
 ax.legend(frameon=False, loc="upper right", fontsize=8)
-ax.set_title("Same claim, two runs: best-of-N ratios moved by 0.2-0.35", loc="left",
+ax.set_title("Same claim, two runs: best-of-N ratios moved by 0.18-0.34\n(re-run = best of 3 batches per arm)", loc="left",
              color=TXT, fontsize=10)
 save(fig, "rerun_drift")
 
@@ -84,6 +91,6 @@ for k in range(2):
     ax.text(base[k] + 0.5, k - h / 2, f"{base[k]}%", va="center", fontsize=8, color=TXT)
     ax.text(new[k] + 0.5, k + h / 2, f"{new[k]}%", va="center", fontsize=8, color=TXT)
 ax.set_yticks(range(2), phases); ax.invert_yaxis()
-ax.set_xlabel("attention share of busy CPU samples (sample(1), one run each)")
+ax.set_xlabel("attention share of busy CPU samples (sample(1), 2 runs per arm summed)")
 ax.legend(frameon=False, fontsize=8, loc="lower right")
 save(fig, "profile_attention_share")
