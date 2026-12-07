@@ -1,0 +1,22 @@
+## before 2026-12-06 22:12:41
+22:12  up 6 days, 10:10, 54 users, load averages: 5.64 6.70 7.30
+  PID  %CPU COMM
+ 2582  76.6 /Applications/Orca.app/Contents/Helpers/Orca Agents.app/Contents/MacOS/Orca Agents
+99773  71.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+19088  25.2 claude
+98491  13.7 /usr/libexec/wifip2pd
+31110  10.8 claude
+  689   9.9 /usr/libexec/airportd
+  622   8.3 /usr/libexec/runningboardd
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.79 s; q8_0 weights, 143.0 MB; 4 thread(s); bf16 KV cache, 50.1 MB
+minillm: stopped at max-tokens after 128 tokens; prompt 2047 tokens, first token after 4.50 s, 105.9 tok/s after that
+## after 2026-12-06 22:12:48
+22:12  up 6 days, 10:10, 54 users, load averages: 5.59 6.67 7.29
+  PID  %CPU COMM
+99773  23.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+95883   9.3 claude
+71799   2.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  751   1.1 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+98491   1.0 /usr/libexec/wifip2pd
+37396   1.0 claude
+88633   0.9 claude

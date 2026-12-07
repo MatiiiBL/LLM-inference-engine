@@ -1,0 +1,50 @@
+## before 2026-12-06 21:32:01
+21:32  up 6 days,  9:30, 54 users, load averages: 9.66 8.06 6.67
+  PID  %CPU COMM
+ 7948  14.1 claude
+  621   9.6 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+71799   4.2 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  617   3.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+31110   1.6 claude
+  751   1.5 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+90056   1.1 /usr/libexec/wifip2pd
+minillm_bench — release build, clang 21.0.0 (clang-2100.4.1.1), 10 hardware threads
+threads kernels run on 1, 4, 10 thread(s) (--threads)
+pool    --threads 0 resolves to 10; calls below the large-work size use at most 4 (hw.nperflevels 2, 4 of 10 hardware threads in the fastest)
+model   /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M: 30 layers, hidden 576, mlp 1536, heads 9/3 x 64, vocab 49152
+shapes  prefill = 128 tokens; decode = 1 token at context 192
+timing  3 samples per measurement after a warm-up; op samples last >= 50 ms
+
+== whole model — 30 layers, 128-token synthetic prompt, greedy decode ==
+
+                           thr         median    +/-            min            max  runs
+prefill (128 tokens)         1    166.8 tok/s  12.2%    147.0 tok/s    187.8 tok/s     3
+decode (64 tokens)           1     43.6 tok/s   5.1%     40.9 tok/s     45.3 tok/s     3
+prefill (128 tokens)         4    656.8 tok/s  48.4%    518.1 tok/s   1153.7 tok/s     3
+decode (64 tokens)           4     63.1 tok/s  32.3%     60.2 tok/s    100.9 tok/s     3
+prefill (128 tokens)        10    577.7 tok/s  60.0%    507.9 tok/s   1201.5 tok/s     3
+decode (64 tokens)          10     61.4 tok/s  29.2%     42.4 tok/s     78.3 tok/s     3
+peak RSS                      592.9 MiB  (load + prefill + decode)
+
+peak RSS of the whole run: 592.9 MiB
+
+8 measurement(s), 0 skipped
+
+BENCH {"name":"model.prefill","threads":1,"value":166.816,"unit":"tok/s","iterations":3,"samples":3,"min":147.035,"max":187.761}
+BENCH {"name":"model.decode","threads":1,"value":43.615,"unit":"tok/s","iterations":3,"samples":3,"min":40.926,"max":45.3372}
+BENCH {"name":"model.prefill","threads":4,"value":656.793,"unit":"tok/s","iterations":3,"samples":3,"min":518.103,"max":1153.68}
+BENCH {"name":"model.decode","threads":4,"value":63.0877,"unit":"tok/s","iterations":3,"samples":3,"min":60.1536,"max":100.945}
+BENCH {"name":"model.prefill","threads":10,"value":577.701,"unit":"tok/s","iterations":3,"samples":3,"min":507.897,"max":1201.52}
+BENCH {"name":"model.decode","threads":10,"value":61.433,"unit":"tok/s","iterations":3,"samples":3,"min":42.4372,"max":78.3402}
+BENCH {"name":"memory.peak_rss.model","threads":10,"value":592.875,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.peak_rss.process","threads":10,"value":592.875,"unit":"MiB","iterations":1}
+## after 2026-12-06 21:32:20
+21:32  up 6 days,  9:30, 54 users, load averages: 9.22 8.05 6.70
+  PID  %CPU COMM
+65397  10.3 claude
+71799   3.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  622   1.4 /usr/libexec/runningboardd
+19088   1.3 claude
+11558   1.0 claude
+88522   1.0 claude
+37385   0.8 /Users/matias/.local/bin/codebase-memory-mcp

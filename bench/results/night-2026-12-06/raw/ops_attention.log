@@ -1,0 +1,1189 @@
+=== before batch=1 tree=base p=128 d=64 2026-12-06 22:16:42
+22:16  up 6 days, 10:14, 54 users, load averages: 5.39 6.11 6.88
+  PID  %CPU COMM
+ 3433  29.4 /System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XprotectService.xpc/Contents/MacOS/XprotectService
+99773  14.0 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+11391   9.3 claude
+    1   7.7 /sbin/launchd
+19206   5.8 claude
+19088   5.7 claude
+71290   5.3 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-0336ff86df54a9000fc7a09fb591a00d7b0e6c69/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":3115.43,"unit":"us","iterations":145,"samples":5,"min":2150.94,"max":3424.3}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":688.826,"unit":"us","iterations":525,"samples":5,"min":527.304,"max":796.413}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.22366,"unit":"x","iterations":5,"samples":5,"min":4.07073,"max":4.54856}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":132.968,"unit":"us","iterations":3115,"samples":5,"min":109.468,"max":147.817}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":25.2977,"unit":"x","iterations":5,"samples":5,"min":14.5514,"max":26.8746}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.90838,"unit":"x","iterations":5,"samples":5,"min":3.56728,"max":6.29247}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":75.0529,"unit":"us","iterations":2950,"samples":5,"min":70.7185,"max":97.9574}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":16.1119,"unit":"us","iterations":10150,"samples":5,"min":15.8136,"max":18.8496}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.61216,"unit":"x","iterations":5,"samples":5,"min":4.3892,"max":5.19679}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":7.16068,"unit":"us","iterations":19660,"samples":5,"min":6.18261,"max":9.7752}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":11.7883,"unit":"x","iterations":5,"samples":5,"min":7.23448,"max":13.6799}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.55591,"unit":"x","iterations":5,"samples":5,"min":1.64825,"max":2.9964}
+RUN batch=1 tree=base p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.578,"unit":"MiB","iterations":1}
+=== after batch=1 tree=base 2026-12-06 22:16:45
+22:16  up 6 days, 10:14, 54 users, load averages: 5.84 6.19 6.91
+  PID  %CPU COMM
+99773  22.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799  20.0 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+71920   2.8 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+95883   2.7 claude
+  857   2.6 claude
+ 3449   2.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+19349   2.4 claude
+=== before batch=1 tree=new p=128 d=64 2026-12-06 22:16:45
+22:16  up 6 days, 10:14, 54 users, load averages: 5.84 6.19 6.91
+  PID  %CPU COMM
+99773  22.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799  20.0 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+71920   2.8 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+95883   2.7 claude
+  857   2.6 claude
+ 3449   2.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+19349   2.4 claude
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":2803.74,"unit":"us","iterations":105,"samples":5,"min":2784.86,"max":2828}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":572.626,"unit":"us","iterations":500,"samples":5,"min":493.439,"max":576.372}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.90655,"unit":"x","iterations":5,"samples":5,"min":4.86332,"max":5.68203}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":83.445,"unit":"us","iterations":3245,"samples":5,"min":76.4906,"max":137.957}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":33.5998,"unit":"x","iterations":5,"samples":5,"min":20.4991,"max":36.5045}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.91335,"unit":"x","iterations":5,"samples":5,"min":4.17791,"max":7.49993}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":70.5781,"unit":"us","iterations":3090,"samples":5,"min":64.7624,"max":73.0105}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":14.2067,"unit":"us","iterations":16280,"samples":5,"min":12.135,"max":16.0142}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.0847,"unit":"x","iterations":5,"samples":5,"min":4.40723,"max":5.33684}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":4.9371,"unit":"us","iterations":37445,"samples":5,"min":4.31231,"max":8.27465}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":14.3508,"unit":"x","iterations":5,"samples":5,"min":8.52944,"max":15.018}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.81403,"unit":"x","iterations":5,"samples":5,"min":1.93533,"max":2.91397}
+RUN batch=1 tree=new p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.75,"unit":"MiB","iterations":1}
+=== after batch=1 tree=new 2026-12-06 22:16:47
+22:16  up 6 days, 10:14, 54 users, load averages: 5.84 6.19 6.91
+  PID  %CPU COMM
+99773   9.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+36863   8.4 claude
+19088   4.3 claude
+ 3462   4.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  972   3.9 /usr/libexec/rapportd
+  535   3.2 claude
+98491   2.4 /usr/libexec/wifip2pd
+=== before batch=1 tree=base p=512 d=512 2026-12-06 22:16:47
+22:16  up 6 days, 10:14, 54 users, load averages: 5.84 6.19 6.91
+  PID  %CPU COMM
+99773   9.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+36863   8.4 claude
+19088   4.3 claude
+ 3462   4.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  535   3.2 claude
+27074   2.4 claude
+98491   2.4 /usr/libexec/wifip2pd
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":48205.2,"unit":"us","iterations":10,"samples":5,"min":37900.3,"max":51684.9}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":11162.1,"unit":"us","iterations":30,"samples":5,"min":8630.91,"max":12491.9}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.39123,"unit":"x","iterations":5,"samples":5,"min":3.93508,"max":4.55824}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":1481.14,"unit":"us","iterations":170,"samples":5,"min":1374.78,"max":2182.18}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":28.3772,"unit":"x","iterations":5,"samples":5,"min":23.685,"max":35.064}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.74893,"unit":"x","iterations":5,"samples":5,"min":5.19608,"max":8.11924}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":342.58,"unit":"us","iterations":645,"samples":5,"min":322.085,"max":573.609}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":73.2636,"unit":"us","iterations":2945,"samples":5,"min":69.6698,"max":84.5837}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.70148,"unit":"x","iterations":5,"samples":5,"min":4.54915,"max":6.78155}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":25.9981,"unit":"us","iterations":5760,"samples":5,"min":25.4775,"max":35.7305}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":13.1771,"unit":"x","iterations":5,"samples":5,"min":9.01428,"max":19.6353}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.87562,"unit":"x","iterations":5,"samples":5,"min":1.94987,"max":3.11715}
+RUN batch=1 tree=base p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":166.312,"unit":"MiB","iterations":1}
+=== after batch=1 tree=base 2026-12-06 22:16:49
+22:16  up 6 days, 10:14, 54 users, load averages: 5.45 6.11 6.87
+  PID  %CPU COMM
+99773  12.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799  11.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+11558   4.3 claude
+  535   3.2 claude
+19349   2.6 claude
+21730   2.1 claude
+10678   2.0 claude
+=== before batch=1 tree=new p=512 d=512 2026-12-06 22:16:49
+22:16  up 6 days, 10:14, 54 users, load averages: 5.45 6.11 6.87
+  PID  %CPU COMM
+99773  12.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799  11.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+11558   4.3 claude
+19349   2.6 claude
+  535   2.0 claude
+65219   1.8 claude
+89881   1.4 claude
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":50641.9,"unit":"us","iterations":10,"samples":5,"min":44325.3,"max":54886}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":8837.31,"unit":"us","iterations":40,"samples":5,"min":7640.44,"max":8846.24}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":5.82091,"unit":"x","iterations":5,"samples":5,"min":5.45841,"max":6.20452}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":1241.46,"unit":"us","iterations":230,"samples":5,"min":1106.59,"max":2002.49}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":40.0559,"unit":"x","iterations":5,"samples":5,"min":24.1132,"max":44.2109}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.90451,"unit":"x","iterations":5,"samples":5,"min":4.41762,"max":7.58936}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":464.105,"unit":"us","iterations":580,"samples":5,"min":421.521,"max":576.365}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":93.4649,"unit":"us","iterations":3185,"samples":5,"min":77.4527,"max":108.126}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.3305,"unit":"x","iterations":5,"samples":5,"min":4.95598,"max":5.4466}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":27.8114,"unit":"us","iterations":13645,"samples":5,"min":20.3598,"max":41.1914}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":16.6876,"unit":"x","iterations":5,"samples":5,"min":11.9025,"max":20.9187}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":3.36067,"unit":"x","iterations":5,"samples":5,"min":2.40164,"max":3.84069}
+RUN batch=1 tree=new p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":166.5,"unit":"MiB","iterations":1}
+=== after batch=1 tree=new 2026-12-06 22:16:52
+22:16  up 6 days, 10:14, 54 users, load averages: 5.45 6.11 6.87
+  PID  %CPU COMM
+ 6947  33.2 claude
+ 3491  25.3 /System/Library/PrivateFrameworks/IntelligencePlatformCore.framework/Versions/A/intelligenceplatformd
+99495  18.9 /usr/libexec/duetexpertd
+19088  14.8 claude
+99773  12.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+95928   9.3 claude
+  598   6.5 /usr/libexec/dasd
+=== before batch=1 tree=base p=2048 d=2048 2026-12-06 22:16:52
+22:16  up 6 days, 10:14, 54 users, load averages: 5.45 6.11 6.87
+  PID  %CPU COMM
+ 3491  41.5 /System/Library/PrivateFrameworks/IntelligencePlatformCore.framework/Versions/A/intelligenceplatformd
+99495  29.3 /usr/libexec/duetexpertd
+ 6947  20.7 claude
+ 3493  18.9 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+19088   9.0 claude
+ 1482   8.9 claude
+99773   7.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":767089,"unit":"us","iterations":5,"samples":5,"min":681640,"max":925108}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":150871,"unit":"us","iterations":5,"samples":5,"min":133276,"max":163358}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":5.12119,"unit":"x","iterations":5,"samples":5,"min":4.61581,"max":5.78677}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":24495.4,"unit":"us","iterations":10,"samples":5,"min":23061.1,"max":30559.7}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":29.1232,"unit":"x","iterations":5,"samples":5,"min":25.1014,"max":37.8583}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.02574,"unit":"x","iterations":5,"samples":5,"min":5.19518,"max":6.54222}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1553.71,"unit":"us","iterations":160,"samples":5,"min":1544.72,"max":1642.46}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":355.336,"unit":"us","iterations":710,"samples":5,"min":343.036,"max":372.133}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.45054,"unit":"x","iterations":5,"samples":5,"min":4.15098,"max":4.62227}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":153.492,"unit":"us","iterations":2000,"samples":5,"min":121.386,"max":230.486}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":10.0702,"unit":"x","iterations":5,"samples":5,"min":7.11227,"max":12.7997}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.2627,"unit":"x","iterations":5,"samples":5,"min":1.60055,"max":2.82598}
+RUN batch=1 tree=base p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":258.125,"unit":"MiB","iterations":1}
+=== after batch=1 tree=base 2026-12-06 22:17:02
+22:17  up 6 days, 10:15, 54 users, load averages: 6.32 6.27 6.92
+  PID  %CPU COMM
+ 3523  30.5 /System/Library/PrivateFrameworks/WorkflowKit.framework/XPCServices/BackgroundShortcutRunner.xpc/Contents/MacOS/BackgroundShortcutRunner
+99495   9.4 /usr/libexec/duetexpertd
+11391   8.6 claude
+99773   6.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  621   6.0 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+    1   5.6 /sbin/launchd
+ 1084   4.9 /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter
+=== before batch=1 tree=new p=2048 d=2048 2026-12-06 22:17:02
+22:17  up 6 days, 10:15, 54 users, load averages: 6.32 6.27 6.92
+  PID  %CPU COMM
+ 3523  30.5 /System/Library/PrivateFrameworks/WorkflowKit.framework/XPCServices/BackgroundShortcutRunner.xpc/Contents/MacOS/BackgroundShortcutRunner
+99495   9.4 /usr/libexec/duetexpertd
+11391   8.6 claude
+99773   6.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  621   6.0 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+    1   5.6 /sbin/launchd
+ 1084   4.9 /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":650093,"unit":"us","iterations":5,"samples":5,"min":605618,"max":721991}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":107875,"unit":"us","iterations":5,"samples":5,"min":98244.3,"max":121529}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":5.9409,"unit":"x","iterations":5,"samples":5,"min":5.35362,"max":6.5548}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":15936.5,"unit":"us","iterations":15,"samples":5,"min":15199.2,"max":22173.9}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":38.002,"unit":"x","iterations":5,"samples":5,"min":32.5604,"max":44.9862}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.46378,"unit":"x","iterations":5,"samples":5,"min":5.48072,"max":6.86309}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1524.6,"unit":"us","iterations":180,"samples":5,"min":1491.51,"max":2502.16}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":316.855,"unit":"us","iterations":900,"samples":5,"min":272.267,"max":319.878}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.08044,"unit":"x","iterations":5,"samples":5,"min":4.71357,"max":7.82223}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":81.0822,"unit":"us","iterations":3565,"samples":5,"min":59.2288,"max":147.284}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":19.0582,"unit":"x","iterations":5,"samples":5,"min":10.2318,"max":26.1731}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":3.35791,"unit":"x","iterations":5,"samples":5,"min":2.17071,"max":5.15174}
+RUN batch=1 tree=new p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":360.828,"unit":"MiB","iterations":1}
+=== after batch=1 tree=new 2026-12-06 22:17:09
+22:17  up 6 days, 10:15, 54 users, load averages: 5.57 6.11 6.85
+  PID  %CPU COMM
+71799  63.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+99773  34.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+65747   6.8 claude
+31110   3.5 claude
+ 1482   3.3 claude
+88633   2.4 claude
+11391   2.2 claude
+=== before batch=2 tree=new p=128 d=64 2026-12-06 22:17:09
+22:17  up 6 days, 10:15, 54 users, load averages: 5.57 6.11 6.85
+  PID  %CPU COMM
+71799  63.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+99773  34.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+65747   6.8 claude
+31110   3.5 claude
+ 1482   3.3 claude
+88633   2.4 claude
+11391   2.2 claude
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":3010.52,"unit":"us","iterations":85,"samples":5,"min":2959.47,"max":3017.91}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":575.54,"unit":"us","iterations":410,"samples":5,"min":571.915,"max":610.492}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":5.18816,"unit":"x","iterations":5,"samples":5,"min":4.93131,"max":5.27227}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":90.4866,"unit":"us","iterations":1725,"samples":5,"min":79.9862,"max":102.767}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":33.2704,"unit":"x","iterations":5,"samples":5,"min":28.873,"max":37.7304}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.74677,"unit":"x","iterations":5,"samples":5,"min":5.56518,"max":7.15638}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":72.0203,"unit":"us","iterations":3385,"samples":5,"min":71.5435,"max":83.4262}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":14.388,"unit":"us","iterations":13775,"samples":5,"min":12.5861,"max":14.5532}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.08868,"unit":"x","iterations":5,"samples":5,"min":4.94877,"max":5.77145}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":5.31206,"unit":"us","iterations":23760,"samples":5,"min":5.00157,"max":5.65232}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":13.7821,"unit":"x","iterations":5,"samples":5,"min":12.6574,"max":14.9849}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.59971,"unit":"x","iterations":5,"samples":5,"min":2.36935,"max":2.81444}
+RUN batch=2 tree=new p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.719,"unit":"MiB","iterations":1}
+=== after batch=2 tree=new 2026-12-06 22:17:11
+22:17  up 6 days, 10:15, 54 users, load averages: 5.57 6.11 6.85
+  PID  %CPU COMM
+99773  17.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+39072  13.2 claude
+61546  10.6 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-f3de88b3324cdde7401ea99db980f9e876e891dc/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+11391   7.9 claude
+71799   5.8 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+11234   3.4 claude
+65593   3.2 claude
+=== before batch=2 tree=base p=128 d=64 2026-12-06 22:17:11
+22:17  up 6 days, 10:15, 54 users, load averages: 5.57 6.11 6.85
+  PID  %CPU COMM
+99773  17.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+39072  13.2 claude
+61546  10.6 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-f3de88b3324cdde7401ea99db980f9e876e891dc/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+11391   7.9 claude
+71799   5.8 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+11234   3.4 claude
+65593   3.2 claude
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":3116.28,"unit":"us","iterations":120,"samples":5,"min":2421.8,"max":3955.23}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":691.914,"unit":"us","iterations":475,"samples":5,"min":594.454,"max":839.626}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.48085,"unit":"x","iterations":5,"samples":5,"min":4.07399,"max":4.71071}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":153.57,"unit":"us","iterations":2910,"samples":5,"min":111.566,"max":253.618}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":21.2601,"unit":"x","iterations":5,"samples":5,"min":9.54903,"max":27.9323}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":4.58813,"unit":"x","iterations":5,"samples":5,"min":2.3439,"max":6.2337}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":70.5541,"unit":"us","iterations":2290,"samples":5,"min":70.1737,"max":91.8866}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":16.2412,"unit":"us","iterations":12565,"samples":5,"min":15.7678,"max":20.8388}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.38031,"unit":"x","iterations":5,"samples":5,"min":4.09351,"max":4.78291}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":7.1341,"unit":"us","iterations":24560,"samples":5,"min":5.77548,"max":8.50427}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":10.5297,"unit":"x","iterations":5,"samples":5,"min":9.474,"max":13.0579}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.41595,"unit":"x","iterations":5,"samples":5,"min":2.19169,"max":2.73013}
+RUN batch=2 tree=base p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.641,"unit":"MiB","iterations":1}
+=== after batch=2 tree=base 2026-12-06 22:17:14
+22:17  up 6 days, 10:15, 54 users, load averages: 5.53 6.09 6.84
+  PID  %CPU COMM
+ 3575  34.7 /Applications/Orca.app/Contents/Helpers/Orca Agents.app/Contents/MacOS/Orca Agents
+99773  17.0 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 6947  15.6 claude
+ 1482  13.9 claude
+71799   5.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+62001   4.7 claude
+19349   3.2 claude
+=== before batch=2 tree=new p=512 d=512 2026-12-06 22:17:14
+22:17  up 6 days, 10:15, 54 users, load averages: 5.53 6.09 6.84
+  PID  %CPU COMM
+ 3575  34.7 /Applications/Orca.app/Contents/Helpers/Orca Agents.app/Contents/MacOS/Orca Agents
+99773  17.0 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 6947  15.6 claude
+ 1482  13.9 claude
+71799   5.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+62001   4.7 claude
+19349   3.2 claude
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":66401.6,"unit":"us","iterations":5,"samples":5,"min":51329.8,"max":87580.1}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":10521.4,"unit":"us","iterations":25,"samples":5,"min":8892.35,"max":13497.9}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":6.25204,"unit":"x","iterations":5,"samples":5,"min":5.77235,"max":6.94651}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":2134.73,"unit":"us","iterations":180,"samples":5,"min":1688.14,"max":2848.33}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":32.6964,"unit":"x","iterations":5,"samples":5,"min":24.0451,"max":39.3343}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.29154,"unit":"x","iterations":5,"samples":5,"min":4.16555,"max":5.66246}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":441.082,"unit":"us","iterations":355,"samples":5,"min":373.636,"max":460.495}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":77.3808,"unit":"us","iterations":2640,"samples":5,"min":77.0234,"max":92.0851}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.12327,"unit":"x","iterations":5,"samples":5,"min":4.82854,"max":5.70901}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":18.2869,"unit":"us","iterations":9845,"samples":5,"min":16.379,"max":19.1611}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":24.1589,"unit":"x","iterations":5,"samples":5,"min":20.4319,"max":25.7918}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":4.70258,"unit":"x","iterations":5,"samples":5,"min":4.23149,"max":4.80582}
+RUN batch=2 tree=new p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":165.641,"unit":"MiB","iterations":1}
+=== after batch=2 tree=new 2026-12-06 22:17:16
+22:17  up 6 days, 10:15, 54 users, load averages: 5.53 6.09 6.84
+  PID  %CPU COMM
+99773   7.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+36863   2.4 claude
+19088   1.8 claude
+95928   1.7 claude
+61337   1.1 /Applications/Orca.app/Contents/MacOS/Orca
+11234   0.7 claude
+89881   0.7 claude
+=== before batch=2 tree=base p=512 d=512 2026-12-06 22:17:16
+22:17  up 6 days, 10:15, 54 users, load averages: 5.53 6.09 6.84
+  PID  %CPU COMM
+99773   4.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+36863   2.4 claude
+95928   1.7 claude
+19088   1.1 claude
+61337   1.1 /Applications/Orca.app/Contents/MacOS/Orca
+ 3429   0.6 /bin/bash
+88522   0.6 claude
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":51590.7,"unit":"us","iterations":5,"samples":5,"min":48098,"max":59444.1}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":11461.8,"unit":"us","iterations":25,"samples":5,"min":11056.5,"max":14805.6}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.50112,"unit":"x","iterations":5,"samples":5,"min":3.24865,"max":5.30425}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":1921.83,"unit":"us","iterations":135,"samples":5,"min":1556.14,"max":2764.47}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":26.8445,"unit":"x","iterations":5,"samples":5,"min":17.8095,"max":38.1998}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.84219,"unit":"x","iterations":5,"samples":5,"min":4.16514,"max":7.20174}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":373.089,"unit":"us","iterations":555,"samples":5,"min":345.193,"max":439.764}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":83.7981,"unit":"us","iterations":2865,"samples":5,"min":72.4156,"max":84.4238}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.76683,"unit":"x","iterations":5,"samples":5,"min":4.40875,"max":5.2479}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":29.0121,"unit":"us","iterations":7755,"samples":5,"min":25.098,"max":29.7031}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":13.7538,"unit":"x","iterations":5,"samples":5,"min":12.5308,"max":15.0801}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.87355,"unit":"x","iterations":5,"samples":5,"min":2.84225,"max":2.89965}
+RUN batch=2 tree=base p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":166.359,"unit":"MiB","iterations":1}
+=== after batch=2 tree=base 2026-12-06 22:17:18
+22:17  up 6 days, 10:15, 54 users, load averages: 5.53 6.09 6.84
+  PID  %CPU COMM
+99773  11.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799   3.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+11391   2.0 claude
+11558   1.0 claude
+  857   0.8 claude
+  594   0.8 /usr/libexec/locationd
+19088   0.6 claude
+=== before batch=2 tree=new p=2048 d=2048 2026-12-06 22:17:18
+22:17  up 6 days, 10:15, 54 users, load averages: 5.53 6.09 6.84
+  PID  %CPU COMM
+99773  15.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799   3.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+11391   2.0 claude
+11558   1.0 claude
+  594   0.8 /usr/libexec/locationd
+  857   0.8 claude
+89881   0.6 claude
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":678756,"unit":"us","iterations":5,"samples":5,"min":650022,"max":744010}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":108934,"unit":"us","iterations":5,"samples":5,"min":106852,"max":122764}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":6.09415,"unit":"x","iterations":5,"samples":5,"min":5.82881,"max":6.36007}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":20419.9,"unit":"us","iterations":15,"samples":5,"min":18016.2,"max":25323.3}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":36.0799,"unit":"x","iterations":5,"samples":5,"min":26.9677,"max":37.6072}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.92025,"unit":"x","iterations":5,"samples":5,"min":4.24016,"max":6.18993}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1551.51,"unit":"us","iterations":165,"samples":5,"min":1515.12,"max":1556.2}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":320.512,"unit":"us","iterations":790,"samples":5,"min":316.056,"max":324.943}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.82044,"unit":"x","iterations":5,"samples":5,"min":4.66272,"max":4.86004}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":74.6624,"unit":"us","iterations":3265,"samples":5,"min":60.4678,"max":90.1362}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":20.8431,"unit":"x","iterations":5,"samples":5,"min":17.2364,"max":25.6584}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":4.29281,"unit":"x","iterations":5,"samples":5,"min":3.58208,"max":5.27946}
+RUN batch=2 tree=new p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":361.062,"unit":"MiB","iterations":1}
+=== after batch=2 tree=new 2026-12-06 22:17:26
+22:17  up 6 days, 10:15, 54 users, load averages: 5.06 5.97 6.79
+  PID  %CPU COMM
+99773  15.0 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+65747   4.9 claude
+98600   3.7 claude
+89881   2.2 claude
+71799   1.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  544   0.8 /usr/libexec/logd
+ 1242   0.8 /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+=== before batch=2 tree=base p=2048 d=2048 2026-12-06 22:17:26
+22:17  up 6 days, 10:15, 54 users, load averages: 5.06 5.97 6.79
+  PID  %CPU COMM
+99773  15.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+98600   3.7 claude
+65747   2.9 claude
+71799   1.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+61337   1.3 /Applications/Orca.app/Contents/MacOS/Orca
+89881   1.0 claude
+ 1242   0.8 /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":667073,"unit":"us","iterations":5,"samples":5,"min":626125,"max":711433}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":134338,"unit":"us","iterations":5,"samples":5,"min":132754,"max":160410}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.69828,"unit":"x","iterations":5,"samples":5,"min":4.37444,"max":5.35905}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":23416.2,"unit":"us","iterations":10,"samples":5,"min":19327.7,"max":43556.7}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":29.9667,"unit":"x","iterations":5,"samples":5,"min":14.3749,"max":36.8089}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.79736,"unit":"x","iterations":5,"samples":5,"min":3.05962,"max":6.86855}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1549.7,"unit":"us","iterations":85,"samples":5,"min":1503.66,"max":1612.32}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":343.323,"unit":"us","iterations":705,"samples":5,"min":298.911,"max":367.652}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.68478,"unit":"x","iterations":5,"samples":5,"min":4.21513,"max":5.15755}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":119.626,"unit":"us","iterations":2050,"samples":5,"min":108.733,"max":173.688}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":13.1212,"unit":"x","iterations":5,"samples":5,"min":8.92234,"max":13.829}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.80399,"unit":"x","iterations":5,"samples":5,"min":2.11674,"max":2.92786}
+RUN batch=2 tree=base p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":408.172,"unit":"MiB","iterations":1}
+=== after batch=2 tree=base 2026-12-06 22:17:33
+22:17  up 6 days, 10:15, 54 users, load averages: 4.98 5.94 6.78
+  PID  %CPU COMM
+99773  12.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+65945   9.7 claude
+62001   3.2 claude
+73471   2.7 claude
+71799   2.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+88128   1.7 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-3da8d5a5418450243fccc76f5af5cb670f7fa3c4/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+21730   1.1 claude
+=== before batch=3 tree=base p=128 d=64 2026-12-06 22:17:33
+22:17  up 6 days, 10:15, 54 users, load averages: 4.98 5.94 6.78
+  PID  %CPU COMM
+99773  12.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+65945   9.7 claude
+62001   3.2 claude
+73471   2.7 claude
+71799   2.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+88128   1.7 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-3da8d5a5418450243fccc76f5af5cb670f7fa3c4/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+21730   1.1 claude
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":2897.86,"unit":"us","iterations":120,"samples":5,"min":2442.6,"max":4214.79}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":672.167,"unit":"us","iterations":475,"samples":5,"min":592.708,"max":744.683}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.31123,"unit":"x","iterations":5,"samples":5,"min":4.09997,"max":5.65984}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":118.959,"unit":"us","iterations":2505,"samples":5,"min":93.7541,"max":153.342}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":24.5375,"unit":"x","iterations":5,"samples":5,"min":18.8981,"max":34.5698}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.78702,"unit":"x","iterations":5,"samples":5,"min":4.38345,"max":6.32195}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":68.703,"unit":"us","iterations":2995,"samples":5,"min":64.8587,"max":70.0312}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":15.6175,"unit":"us","iterations":15100,"samples":5,"min":13.7125,"max":15.9198}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.39909,"unit":"x","iterations":5,"samples":5,"min":4.3722,"max":4.74344}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":5.33429,"unit":"us","iterations":42755,"samples":5,"min":5.26476,"max":5.79616}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":12.2326,"unit":"x","iterations":5,"samples":5,"min":11.9982,"max":12.8795}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.7442,"unit":"x","iterations":5,"samples":5,"min":2.57885,"max":2.92777}
+RUN batch=3 tree=base p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.531,"unit":"MiB","iterations":1}
+=== after batch=3 tree=base 2026-12-06 22:17:35
+22:17  up 6 days, 10:15, 54 users, load averages: 4.66 5.86 6.74
+  PID  %CPU COMM
+  857   9.8 claude
+99773   6.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+10678   5.8 claude
+37480   4.1 claude
+65219   1.7 claude
+95883   1.1 claude
+80891   0.8 claude
+=== before batch=3 tree=new p=128 d=64 2026-12-06 22:17:35
+22:17  up 6 days, 10:15, 54 users, load averages: 4.66 5.86 6.74
+  PID  %CPU COMM
+  857   9.8 claude
+99773   6.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+10678   5.8 claude
+37480   4.1 claude
+65219   1.7 claude
+95883   1.1 claude
+80891   0.8 claude
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":2797.62,"unit":"us","iterations":120,"samples":5,"min":2648.72,"max":2833.61}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":572.928,"unit":"us","iterations":565,"samples":5,"min":572.448,"max":640.926}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.88302,"unit":"x","iterations":5,"samples":5,"min":4.13265,"max":4.94536}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":83.9884,"unit":"us","iterations":3465,"samples":5,"min":79.8476,"max":103.448}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":33.3096,"unit":"x","iterations":5,"samples":5,"min":25.6044,"max":35.4877}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.82151,"unit":"x","iterations":5,"samples":5,"min":6.19564,"max":7.17596}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":68.8941,"unit":"us","iterations":3630,"samples":5,"min":60.2172,"max":71.2095}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":12.4149,"unit":"us","iterations":17695,"samples":5,"min":12.1264,"max":15.3839}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.89778,"unit":"x","iterations":5,"samples":5,"min":4.62884,"max":5.62608}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":5.67575,"unit":"us","iterations":50095,"samples":5,"min":4.29141,"max":10.6567}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":10.6096,"unit":"x","iterations":5,"samples":5,"min":6.68213,"max":16.276}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.1662,"unit":"x","iterations":5,"samples":5,"min":1.44359,"max":2.89296}
+RUN batch=3 tree=new p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.766,"unit":"MiB","iterations":1}
+=== after batch=3 tree=new 2026-12-06 22:17:38
+22:17  up 6 days, 10:15, 54 users, load averages: 4.66 5.86 6.74
+  PID  %CPU COMM
+99773  50.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799  37.0 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+80891   2.0 claude
+ 1482   1.5 claude
+31110   1.5 claude
+61385   0.9 /Applications/Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper
+61337   0.8 /Applications/Orca.app/Contents/MacOS/Orca
+=== before batch=3 tree=base p=512 d=512 2026-12-06 22:17:38
+22:17  up 6 days, 10:15, 54 users, load averages: 4.66 5.86 6.74
+  PID  %CPU COMM
+99773  50.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799  37.0 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+80891   2.0 claude
+ 1482   1.5 claude
+31110   1.5 claude
+61385   0.9 /Applications/Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper
+61337   0.8 /Applications/Orca.app/Contents/MacOS/Orca
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":48311.6,"unit":"us","iterations":10,"samples":5,"min":47809.2,"max":52711}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":11055.4,"unit":"us","iterations":25,"samples":5,"min":9562.47,"max":11181.4}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.73533,"unit":"x","iterations":5,"samples":5,"min":4.34639,"max":5.00064}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":1664.18,"unit":"us","iterations":170,"samples":5,"min":1509.02,"max":1907.27}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":29.0302,"unit":"x","iterations":5,"samples":5,"min":25.0668,"max":34.0616}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.33687,"unit":"x","iterations":5,"samples":5,"min":5.05804,"max":7.19307}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":384.652,"unit":"us","iterations":645,"samples":5,"min":355.679,"max":385.881}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":75.8234,"unit":"us","iterations":2950,"samples":5,"min":72.3456,"max":84.4796}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.92174,"unit":"x","iterations":5,"samples":5,"min":4.56647,"max":5.08921}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":29.7367,"unit":"us","iterations":7715,"samples":5,"min":25.271,"max":32.3107}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":12.9766,"unit":"x","iterations":5,"samples":5,"min":11.9395,"max":14.0746}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.6146,"unit":"x","iterations":5,"samples":5,"min":2.54982,"max":2.86279}
+RUN batch=3 tree=base p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":166.297,"unit":"MiB","iterations":1}
+=== after batch=3 tree=base 2026-12-06 22:17:40
+22:17  up 6 days, 10:15, 54 users, load averages: 4.61 5.83 6.73
+  PID  %CPU COMM
+ 1453  14.9 com.apple.weather.menu
+99773  11.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+95883   7.8 claude
+37480   2.3 claude
+ 2948   1.9 /usr/libexec/PerfPowerServices
+  610   1.7 /usr/sbin/bluetoothd
+71799   1.7 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+=== before batch=3 tree=new p=512 d=512 2026-12-06 22:17:40
+22:17  up 6 days, 10:15, 54 users, load averages: 4.61 5.83 6.73
+  PID  %CPU COMM
+ 1453  14.9 com.apple.weather.menu
+99773  11.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+95883   7.8 claude
+37480   2.3 claude
+ 2948   1.9 /usr/libexec/PerfPowerServices
+  610   1.7 /usr/sbin/bluetoothd
+71799   1.7 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":48031,"unit":"us","iterations":10,"samples":5,"min":42169.2,"max":50927.9}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":8712,"unit":"us","iterations":40,"samples":5,"min":7608.29,"max":8894.18}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":5.54254,"unit":"x","iterations":5,"samples":5,"min":5.48555,"max":5.82922}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":1370.86,"unit":"us","iterations":245,"samples":5,"min":1134.32,"max":1490.14}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":35.0371,"unit":"x","iterations":5,"samples":5,"min":31.8657,"max":43.6203}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.35514,"unit":"x","iterations":5,"samples":5,"min":5.51515,"max":7.48305}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":407.353,"unit":"us","iterations":575,"samples":5,"min":385.021,"max":416.547}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":78.1075,"unit":"us","iterations":3185,"samples":5,"min":77.7239,"max":79.3114}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.20193,"unit":"x","iterations":5,"samples":5,"min":4.9537,"max":5.25204}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":17.3159,"unit":"us","iterations":14715,"samples":5,"min":16.6933,"max":19.7127}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":23.883,"unit":"x","iterations":5,"samples":5,"min":20.7003,"max":24.1055}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":4.54737,"unit":"x","iterations":5,"samples":5,"min":3.962,"max":4.67896}
+RUN batch=3 tree=new p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":164.562,"unit":"MiB","iterations":1}
+=== after batch=3 tree=new 2026-12-06 22:17:43
+22:17  up 6 days, 10:15, 54 users, load averages: 4.61 5.83 6.73
+  PID  %CPU COMM
+99773   9.0 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+19206   3.8 claude
+31110   3.7 claude
+  695   1.8 /usr/libexec/syspolicyd
+ 6947   1.0 claude
+  610   0.7 /usr/sbin/bluetoothd
+65945   0.6 claude
+=== before batch=3 tree=base p=2048 d=2048 2026-12-06 22:17:43
+22:17  up 6 days, 10:15, 54 users, load averages: 4.61 5.83 6.73
+  PID  %CPU COMM
+99773   9.0 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  970   7.5 /usr/sbin/usernoted
+19206   3.8 claude
+  808   3.6 /usr/libexec/searchpartyd
+31110   2.2 claude
+  695   1.3 /usr/libexec/syspolicyd
+  588   1.2 /System/Library/PrivateFrameworks/ApplePushService.framework/apsd
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":631466,"unit":"us","iterations":5,"samples":5,"min":609488,"max":824787}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":133764,"unit":"us","iterations":5,"samples":5,"min":120145,"max":160656}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":5.11112,"unit":"x","iterations":5,"samples":5,"min":4.55643,"max":6.0044}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":22388.2,"unit":"us","iterations":10,"samples":5,"min":19079,"max":37349.1}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":30.4892,"unit":"x","iterations":5,"samples":5,"min":22.0832,"max":34.1439}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.97477,"unit":"x","iterations":5,"samples":5,"min":4.30147,"max":6.47814}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1346.32,"unit":"us","iterations":205,"samples":5,"min":1310.25,"max":1359.77}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":281.274,"unit":"us","iterations":960,"samples":5,"min":267.892,"max":340.142}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.81516,"unit":"x","iterations":5,"samples":5,"min":3.85207,"max":5.07111}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":100.431,"unit":"us","iterations":2475,"samples":5,"min":94.913,"max":102.978}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":13.2873,"unit":"x","iterations":5,"samples":5,"min":12.7236,"max":14.3265}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.82513,"unit":"x","iterations":5,"samples":5,"min":2.71634,"max":3.30306}
+RUN batch=3 tree=base p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":362.5,"unit":"MiB","iterations":1}
+=== after batch=3 tree=base 2026-12-06 22:17:50
+22:17  up 6 days, 10:15, 54 users, load averages: 4.29 5.72 6.68
+  PID  %CPU COMM
+99773   9.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+84043   6.7 claude
+65397   2.3 claude
+  622   1.7 /usr/libexec/runningboardd
+36863   1.6 claude
+  751   1.1 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+37317   1.0 claude
+=== before batch=3 tree=new p=2048 d=2048 2026-12-06 22:17:50
+22:17  up 6 days, 10:15, 54 users, load averages: 4.29 5.72 6.68
+  PID  %CPU COMM
+84043   8.8 claude
+99773   5.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  622   1.7 /usr/libexec/runningboardd
+65397   1.3 claude
+  751   1.1 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+36863   1.0 claude
+ 1244   1.0 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":637479,"unit":"us","iterations":5,"samples":5,"min":610213,"max":685834}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":107170,"unit":"us","iterations":5,"samples":5,"min":97574.2,"max":108195}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":6.00617,"unit":"x","iterations":5,"samples":5,"min":5.86703,"max":6.34936}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":15936.7,"unit":"us","iterations":15,"samples":5,"min":15149.4,"max":18339.5}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":40.2492,"unit":"x","iterations":5,"samples":5,"min":34.7599,"max":40.8719}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.44081,"unit":"x","iterations":5,"samples":5,"min":5.84366,"max":6.84428}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1542.11,"unit":"us","iterations":185,"samples":5,"min":1447.3,"max":1686.08}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":317.252,"unit":"us","iterations":920,"samples":5,"min":274.414,"max":319.459}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.06226,"unit":"x","iterations":5,"samples":5,"min":4.86085,"max":5.27792}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":66.5891,"unit":"us","iterations":4445,"samples":5,"min":60.5118,"max":88.6521}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":23.3981,"unit":"x","iterations":5,"samples":5,"min":17.3951,"max":25.4611}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":4.72314,"unit":"x","iterations":5,"samples":5,"min":3.57862,"max":5.0296}
+RUN batch=3 tree=new p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":409.562,"unit":"MiB","iterations":1}
+=== after batch=3 tree=new 2026-12-06 22:17:58
+22:17  up 6 days, 10:16, 54 users, load averages: 4.10 5.66 6.65
+  PID  %CPU COMM
+ 3735  20.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+ 3736   7.0 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+31110   6.6 claude
+ 9017   6.5 claude
+99773   4.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  535   3.0 claude
+65397   2.7 claude
+=== before batch=4 tree=new p=128 d=64 2026-12-06 22:17:58
+22:17  up 6 days, 10:16, 54 users, load averages: 4.10 5.66 6.65
+  PID  %CPU COMM
+ 3735  18.9 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+99773   8.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+31110   6.6 claude
+ 9017   6.5 claude
+ 3736   4.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+  535   3.0 claude
+65397   2.7 claude
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":2906.14,"unit":"us","iterations":105,"samples":5,"min":2707.64,"max":3700.42}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":583.953,"unit":"us","iterations":500,"samples":5,"min":493.963,"max":692.971}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":5.10922,"unit":"x","iterations":5,"samples":5,"min":4.94301,"max":5.48146}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":139.04,"unit":"us","iterations":3265,"samples":5,"min":98.4984,"max":214.604}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":22.6678,"unit":"x","iterations":5,"samples":5,"min":15.569,"max":27.4891}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":4.24495,"unit":"x","iterations":5,"samples":5,"min":3.04723,"max":5.01493}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":81.9037,"unit":"us","iterations":3045,"samples":5,"min":76.9939,"max":93.6681}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":16.5563,"unit":"us","iterations":14705,"samples":5,"min":14.1144,"max":22.5736}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.94699,"unit":"x","iterations":5,"samples":5,"min":4.14946,"max":5.45498}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":6.39526,"unit":"us","iterations":41915,"samples":5,"min":4.99825,"max":12.1379}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":12.9047,"unit":"x","iterations":5,"samples":5,"min":6.73516,"max":15.4042}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.82387,"unit":"x","iterations":5,"samples":5,"min":1.46755,"max":3.10998}
+RUN batch=4 tree=new p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.781,"unit":"MiB","iterations":1}
+=== after batch=4 tree=new 2026-12-06 22:18:00
+22:18  up 6 days, 10:16, 54 users, load averages: 4.25 5.66 6.64
+  PID  %CPU COMM
+ 3750  46.5 /usr/libexec/transparencyd
+99773  19.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 3751  14.2 /System/Library/PrivateFrameworks/ProtectedCloudStorage.framework/Helpers/ProtectedCloudKeySyncing
+  621  14.1 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+  943  13.0 /usr/libexec/secd
+ 3749  12.3 /System/Library/PrivateFrameworks/IMTransferServices.framework/IMTransferAgent.app/Contents/MacOS/IMTransferAgent
+  975  11.2 /usr/libexec/trustd
+=== before batch=4 tree=base p=128 d=64 2026-12-06 22:18:00
+22:18  up 6 days, 10:16, 54 users, load averages: 4.25 5.66 6.64
+  PID  %CPU COMM
+ 3750  46.5 /usr/libexec/transparencyd
+99773  19.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 3751  14.2 /System/Library/PrivateFrameworks/ProtectedCloudStorage.framework/Helpers/ProtectedCloudKeySyncing
+  621  14.1 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+  943  13.0 /usr/libexec/secd
+ 3749  12.3 /System/Library/PrivateFrameworks/IMTransferServices.framework/IMTransferAgent.app/Contents/MacOS/IMTransferAgent
+  975  11.2 /usr/libexec/trustd
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":2852.83,"unit":"us","iterations":110,"samples":5,"min":2430.53,"max":2961.05}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":631.21,"unit":"us","iterations":470,"samples":5,"min":592.47,"max":701.646}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.28424,"unit":"x","iterations":5,"samples":5,"min":4.06591,"max":4.69556}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":116.918,"unit":"us","iterations":2620,"samples":5,"min":94.2108,"max":144.389}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":24.4475,"unit":"x","iterations":5,"samples":5,"min":20.5075,"max":26.2106}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.39873,"unit":"x","iterations":5,"samples":5,"min":4.78673,"max":6.30556}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":76.3,"unit":"us","iterations":3610,"samples":5,"min":72.0248,"max":114.122}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":16.9561,"unit":"us","iterations":15725,"samples":5,"min":15.818,"max":23.7246}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.59425,"unit":"x","iterations":5,"samples":5,"min":3.86277,"max":6.73043}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":8.87148,"unit":"us","iterations":28490,"samples":5,"min":5.73793,"max":16.4933}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":8.8231,"unit":"x","iterations":5,"samples":5,"min":6.17055,"max":13.2975}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.10178,"unit":"x","iterations":5,"samples":5,"min":1.31093,"max":2.75674}
+RUN batch=4 tree=base p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.641,"unit":"MiB","iterations":1}
+=== after batch=4 tree=base 2026-12-06 22:18:03
+22:18  up 6 days, 10:16, 54 users, load averages: 4.25 5.66 6.64
+  PID  %CPU COMM
+61337 110.0 /Applications/Orca.app/Contents/MacOS/Orca
+73471  18.1 claude
+88522  13.9 claude
+99773  13.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+95883  13.6 claude
+19088  10.4 claude
+65945  10.2 claude
+=== before batch=4 tree=new p=512 d=512 2026-12-06 22:18:03
+22:18  up 6 days, 10:16, 54 users, load averages: 4.25 5.66 6.64
+  PID  %CPU COMM
+61337  68.6 /Applications/Orca.app/Contents/MacOS/Orca
+99773  14.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+73471  11.2 claude
+88522   8.6 claude
+95883   8.5 claude
+19088   6.6 claude
+65945   6.2 claude
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":55482.5,"unit":"us","iterations":10,"samples":5,"min":46394.8,"max":81126}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":9132.54,"unit":"us","iterations":40,"samples":5,"min":7581.59,"max":14236.9}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":6.1194,"unit":"x","iterations":5,"samples":5,"min":5.35196,"max":7.1494}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":1337.98,"unit":"us","iterations":245,"samples":5,"min":1103.28,"max":2534.7}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":42.3118,"unit":"x","iterations":5,"samples":5,"min":19.2832,"max":51.3928}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.88954,"unit":"x","iterations":5,"samples":5,"min":3.60301,"max":7.42533}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":426.415,"unit":"us","iterations":545,"samples":5,"min":374.442,"max":641.591}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":79.9383,"unit":"us","iterations":3000,"samples":5,"min":77.1988,"max":119.87}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.35238,"unit":"x","iterations":5,"samples":5,"min":4.27416,"max":5.71282}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":18.8321,"unit":"us","iterations":13755,"samples":5,"min":16.209,"max":32.9285}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":24.2314,"unit":"x","iterations":5,"samples":5,"min":13.8686,"max":26.6167}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":4.65195,"unit":"x","iterations":5,"samples":5,"min":2.42763,"max":4.97287}
+RUN batch=4 tree=new p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":166.531,"unit":"MiB","iterations":1}
+=== after batch=4 tree=new 2026-12-06 22:18:06
+22:18  up 6 days, 10:16, 54 users, load averages: 4.71 5.73 6.66
+  PID  %CPU COMM
+71799  71.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+99773  40.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 7863  12.9 claude
+37480  12.5 claude
+10678  12.1 claude
+  857   4.6 claude
+19206   3.3 claude
+=== before batch=4 tree=base p=512 d=512 2026-12-06 22:18:06
+22:18  up 6 days, 10:16, 54 users, load averages: 4.71 5.73 6.66
+  PID  %CPU COMM
+71799  71.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+99773  40.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 7863  12.9 claude
+37480  12.5 claude
+10678  12.1 claude
+  689   9.7 /usr/libexec/airportd
+  558   7.8 /usr/libexec/configd
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":44668.4,"unit":"us","iterations":10,"samples":5,"min":40763.5,"max":48883.7}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":9618.83,"unit":"us","iterations":25,"samples":5,"min":9608.33,"max":11178}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.59454,"unit":"x","iterations":5,"samples":5,"min":4.23788,"max":4.92006}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":1346.34,"unit":"us","iterations":120,"samples":5,"min":1317.56,"max":1570.76}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":31.9465,"unit":"x","iterations":5,"samples":5,"min":30.9134,"max":35.2034}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":7.15508,"unit":"x","iterations":5,"samples":5,"min":6.8786,"max":7.29455}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":326.61,"unit":"us","iterations":745,"samples":5,"min":320.708,"max":332.307}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":67.4371,"unit":"us","iterations":3410,"samples":5,"min":65.0329,"max":71.9711}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.80671,"unit":"x","iterations":5,"samples":5,"min":4.49694,"max":5.10982}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":25.329,"unit":"us","iterations":9155,"samples":5,"min":24.1987,"max":35.6876}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":12.6967,"unit":"x","iterations":5,"samples":5,"min":8.99714,"max":13.7324}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.68745,"unit":"x","iterations":5,"samples":5,"min":2.00073,"max":2.77154}
+RUN batch=4 tree=base p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":166.281,"unit":"MiB","iterations":1}
+=== after batch=4 tree=base 2026-12-06 22:18:08
+22:18  up 6 days, 10:16, 54 users, load averages: 4.71 5.73 6.66
+  PID  %CPU COMM
+99773  22.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+95928   7.6 claude
+ 1482   3.0 claude
+71799   2.8 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+39072   2.2 claude
+37480   2.1 claude
+98600   1.4 claude
+=== before batch=4 tree=new p=2048 d=2048 2026-12-06 22:18:08
+22:18  up 6 days, 10:16, 54 users, load averages: 4.71 5.73 6.66
+  PID  %CPU COMM
+99773  32.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 1482  13.5 claude
+95928   8.6 claude
+19349   2.5 claude
+71799   2.1 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+19088   1.3 claude
+39072   1.3 claude
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":627594,"unit":"us","iterations":5,"samples":5,"min":612612,"max":665231}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":106784,"unit":"us","iterations":5,"samples":5,"min":95888.9,"max":108923}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":6.22928,"unit":"x","iterations":5,"samples":5,"min":5.87725,"max":6.38877}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":16539.4,"unit":"us","iterations":20,"samples":5,"min":15847.2,"max":25015.9}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":37.0394,"unit":"x","iterations":5,"samples":5,"min":26.5924,"max":38.7209}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.79759,"unit":"x","iterations":5,"samples":5,"min":4.26893,"max":6.47541}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1546.54,"unit":"us","iterations":150,"samples":5,"min":1496.03,"max":1596.24}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":320.676,"unit":"us","iterations":775,"samples":5,"min":315.98,"max":327.813}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.84112,"unit":"x","iterations":5,"samples":5,"min":4.56366,"max":5.00384}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":68.6433,"unit":"us","iterations":3135,"samples":5,"min":64.3744,"max":89.1731}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":22.2847,"unit":"x","iterations":5,"samples":5,"min":17.3431,"max":24.7963}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":4.60322,"unit":"x","iterations":5,"samples":5,"min":3.5961,"max":4.95545}
+RUN batch=4 tree=new p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":359.453,"unit":"MiB","iterations":1}
+=== after batch=4 tree=new 2026-12-06 22:18:15
+22:18  up 6 days, 10:16, 54 users, load averages: 4.29 5.61 6.61
+  PID  %CPU COMM
+99773  18.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+13731  12.5 claude
+73471   9.8 claude
+68091   3.4 claude
+31110   2.4 claude
+71799   1.8 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+10678   1.4 claude
+=== before batch=4 tree=base p=2048 d=2048 2026-12-06 22:18:15
+22:18  up 6 days, 10:16, 54 users, load averages: 4.29 5.61 6.61
+  PID  %CPU COMM
+99773  18.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+13731  12.5 claude
+73471   9.8 claude
+68091   3.4 claude
+31110   2.4 claude
+71799   1.8 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+10678   1.4 claude
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":625243,"unit":"us","iterations":5,"samples":5,"min":595164,"max":652281}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":134293,"unit":"us","iterations":5,"samples":5,"min":119030,"max":151472}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.85714,"unit":"x","iterations":5,"samples":5,"min":4.08341,"max":5.25283}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":21290.5,"unit":"us","iterations":15,"samples":5,"min":18886.6,"max":24632.4}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":28.9205,"unit":"x","iterations":5,"samples":5,"min":25.1102,"max":33.1052}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.14931,"unit":"x","iterations":5,"samples":5,"min":5.76268,"max":6.38403}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1308.22,"unit":"us","iterations":185,"samples":5,"min":1288.1,"max":1334.94}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":261.365,"unit":"us","iterations":920,"samples":5,"min":258.939,"max":262.298}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.01909,"unit":"x","iterations":5,"samples":5,"min":4.92837,"max":5.15543}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":104.297,"unit":"us","iterations":2320,"samples":5,"min":103.189,"max":107.217}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":12.5703,"unit":"x","iterations":5,"samples":5,"min":12.0167,"max":12.8817}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.48272,"unit":"x","iterations":5,"samples":5,"min":2.43104,"max":2.54191}
+RUN batch=4 tree=base p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":369.734,"unit":"MiB","iterations":1}
+=== after batch=4 tree=base 2026-12-06 22:18:22
+22:18  up 6 days, 10:16, 54 users, load averages: 4.27 5.58 6.59
+  PID  %CPU COMM
+99773  14.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 7948   9.8 claude
+ 1590   2.7 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-c8282480e9c2972615fba876b212ce247631945c/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+13731   1.6 claude
+71799   1.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  610   1.2 /usr/sbin/bluetoothd
+37317   0.8 claude
+=== before batch=5 tree=base p=128 d=64 2026-12-06 22:18:22
+22:18  up 6 days, 10:16, 54 users, load averages: 4.27 5.58 6.59
+  PID  %CPU COMM
+99773  14.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 7948   9.8 claude
+ 1590   2.7 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-c8282480e9c2972615fba876b212ce247631945c/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+13731   1.6 claude
+71799   1.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  610   1.2 /usr/sbin/bluetoothd
+37317   0.8 claude
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":2798.29,"unit":"us","iterations":120,"samples":5,"min":2435.89,"max":3352.71}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":687.798,"unit":"us","iterations":475,"samples":5,"min":536.079,"max":748.767}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.13938,"unit":"x","iterations":5,"samples":5,"min":4.06848,"max":4.54389}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":97.482,"unit":"us","iterations":2775,"samples":5,"min":94.714,"max":107.309}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":29.5446,"unit":"x","iterations":5,"samples":5,"min":22.6997,"max":34.3931}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":7.21685,"unit":"x","iterations":5,"samples":5,"min":4.99565,"max":7.68108}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":64.2383,"unit":"us","iterations":3390,"samples":5,"min":59.7909,"max":70.08}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":13.9066,"unit":"us","iterations":15065,"samples":5,"min":13.5925,"max":15.9675}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.4169,"unit":"x","iterations":5,"samples":5,"min":4.29947,"max":4.726}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":5.36144,"unit":"us","iterations":38045,"samples":5,"min":4.91684,"max":5.76712}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":12.2241,"unit":"x","iterations":5,"samples":5,"min":11.152,"max":12.7238}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.76871,"unit":"x","iterations":5,"samples":5,"min":2.58657,"max":2.78223}
+RUN batch=5 tree=base p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.125,"unit":"MiB","iterations":1}
+=== after batch=5 tree=base 2026-12-06 22:18:24
+22:18  up 6 days, 10:16, 54 users, load averages: 4.16 5.54 6.57
+  PID  %CPU COMM
+99773   7.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+27074   7.2 claude
+19088   5.6 claude
+71799   2.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+ 1460   2.2 /Applications/Sleepless.app/Contents/MacOS/Sleepless
+19512   1.8 claude
+  808   1.7 /usr/libexec/searchpartyd
+=== before batch=5 tree=new p=128 d=64 2026-12-06 22:18:24
+22:18  up 6 days, 10:16, 54 users, load averages: 4.16 5.54 6.57
+  PID  %CPU COMM
+99773   4.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+27074   4.5 claude
+19088   3.6 claude
+71799   1.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  610   1.4 /usr/sbin/bluetoothd
+ 1460   1.3 /Applications/Sleepless.app/Contents/MacOS/Sleepless
+19512   1.1 claude
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":2790.92,"unit":"us","iterations":120,"samples":5,"min":2474.81,"max":2807.63}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":510.136,"unit":"us","iterations":570,"samples":5,"min":487.094,"max":533.625}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":5.27857,"unit":"x","iterations":5,"samples":5,"min":5.08076,"max":5.5037}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":82.4994,"unit":"us","iterations":3295,"samples":5,"min":73.9318,"max":112.268}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":33.4742,"unit":"x","iterations":5,"samples":5,"min":24.8593,"max":35.89}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.40051,"unit":"x","iterations":5,"samples":5,"min":4.75312,"max":6.58842}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":61.3838,"unit":"us","iterations":4090,"samples":5,"min":60.5152,"max":68.8517}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":12.2914,"unit":"us","iterations":17555,"samples":5,"min":12.2492,"max":14.2203}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.94033,"unit":"x","iterations":5,"samples":5,"min":4.84178,"max":5.41098}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":4.42814,"unit":"us","iterations":48045,"samples":5,"min":4.29775,"max":4.94013}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":14.0563,"unit":"x","iterations":5,"samples":5,"min":12.517,"max":15.5343}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.85272,"unit":"x","iterations":5,"samples":5,"min":2.53363,"max":2.87854}
+RUN batch=5 tree=new p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.797,"unit":"MiB","iterations":1}
+=== after batch=5 tree=new 2026-12-06 22:18:26
+22:18  up 6 days, 10:16, 54 users, load averages: 4.16 5.54 6.57
+  PID  %CPU COMM
+  871  15.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+62001  10.6 claude
+99773   7.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+89881   7.1 claude
+71799   6.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+88633   6.3 claude
+31110   6.1 claude
+=== before batch=5 tree=base p=512 d=512 2026-12-06 22:18:26
+22:18  up 6 days, 10:16, 54 users, load averages: 4.16 5.54 6.57
+  PID  %CPU COMM
+  871  15.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+62001  10.6 claude
+99773   7.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+89881   7.1 claude
+71799   6.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+88633   6.3 claude
+31110   6.1 claude
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":44837.3,"unit":"us","iterations":10,"samples":5,"min":40238.7,"max":49441.1}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":9633.56,"unit":"us","iterations":30,"samples":5,"min":8552.83,"max":9774.19}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.65428,"unit":"x","iterations":5,"samples":5,"min":4.3101,"max":5.05833}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":1328.68,"unit":"us","iterations":165,"samples":5,"min":1280.28,"max":1534.86}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":31.8528,"unit":"x","iterations":5,"samples":5,"min":29.2465,"max":35.0757}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.93424,"unit":"x","iterations":5,"samples":5,"min":6.30202,"max":7.39027}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":329.985,"unit":"us","iterations":660,"samples":5,"min":325.101,"max":339.906}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":72.3559,"unit":"us","iterations":3085,"samples":5,"min":64.9012,"max":73.1057}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.64951,"unit":"x","iterations":5,"samples":5,"min":4.52612,"max":5.00916}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":27.4483,"unit":"us","iterations":8050,"samples":5,"min":23.9367,"max":27.6767}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":12.3165,"unit":"x","iterations":5,"samples":5,"min":11.915,"max":13.5817}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.64899,"unit":"x","iterations":5,"samples":5,"min":2.63249,"max":2.71136}
+RUN batch=5 tree=base p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":165.703,"unit":"MiB","iterations":1}
+=== after batch=5 tree=base 2026-12-06 22:18:29
+22:18  up 6 days, 10:16, 54 users, load averages: 4.16 5.54 6.57
+  PID  %CPU COMM
+99773  15.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+95883   1.7 claude
+71799   1.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+84043   1.2 claude
+  610   1.1 /usr/sbin/bluetoothd
+65747   1.0 claude
+  808   0.9 /usr/libexec/searchpartyd
+=== before batch=5 tree=new p=512 d=512 2026-12-06 22:18:29
+22:18  up 6 days, 10:16, 54 users, load averages: 4.16 5.54 6.57
+  PID  %CPU COMM
+99773  15.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+95883   1.7 claude
+71799   1.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+84043   1.2 claude
+  610   1.1 /usr/sbin/bluetoothd
+65747   1.0 claude
+  808   0.9 /usr/libexec/searchpartyd
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":48200.7,"unit":"us","iterations":10,"samples":5,"min":46149.7,"max":56451.3}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":8703.04,"unit":"us","iterations":40,"samples":5,"min":7537.42,"max":8794.82}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":5.93774,"unit":"x","iterations":5,"samples":5,"min":5.44478,"max":6.48639}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":1368.83,"unit":"us","iterations":185,"samples":5,"min":1134.31,"max":1778.46}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":35.2131,"unit":"x","iterations":5,"samples":5,"min":25.9493,"max":47.2327}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.37515,"unit":"x","iterations":5,"samples":5,"min":4.23817,"max":7.66866}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":384.849,"unit":"us","iterations":665,"samples":5,"min":373.23,"max":450.491}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":77.7266,"unit":"us","iterations":3210,"samples":5,"min":77.1664,"max":77.9768}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.94428,"unit":"x","iterations":5,"samples":5,"min":4.80183,"max":5.77765}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":19.6086,"unit":"us","iterations":12235,"samples":5,"min":16.2463,"max":25.6984}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":22.523,"unit":"x","iterations":5,"samples":5,"min":14.5235,"max":23.6885}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":3.97638,"unit":"x","iterations":5,"samples":5,"min":3.02457,"max":4.7498}
+RUN batch=5 tree=new p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":166.516,"unit":"MiB","iterations":1}
+=== after batch=5 tree=new 2026-12-06 22:18:31
+22:18  up 6 days, 10:16, 54 users, load averages: 4.63 5.61 6.59
+  PID  %CPU COMM
+88522   6.7 claude
+ 9017   6.2 claude
+99773   5.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 7948   4.1 claude
+71799   2.3 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+95883   1.9 claude
+68091   1.0 claude
+=== before batch=5 tree=base p=2048 d=2048 2026-12-06 22:18:31
+22:18  up 6 days, 10:16, 54 users, load averages: 4.63 5.61 6.59
+  PID  %CPU COMM
+99773   9.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+88522   4.2 claude
+ 9017   3.6 claude
+95883   3.1 claude
+ 7948   2.4 claude
+71799   1.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+11391   1.2 claude
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":617130,"unit":"us","iterations":5,"samples":5,"min":580558,"max":678331}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":133174,"unit":"us","iterations":5,"samples":5,"min":120590,"max":191206}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.63401,"unit":"x","iterations":5,"samples":5,"min":3.36764,"max":5.11605}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":19100.1,"unit":"us","iterations":10,"samples":5,"min":17672.8,"max":25649.6}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":32.3103,"unit":"x","iterations":5,"samples":5,"min":25.1042,"max":35.2581}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.97244,"unit":"x","iterations":5,"samples":5,"min":6.82346,"max":7.45456}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1314.69,"unit":"us","iterations":210,"samples":5,"min":1145.39,"max":1369.81}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":263.552,"unit":"us","iterations":965,"samples":5,"min":262.362,"max":339.068}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.84901,"unit":"x","iterations":5,"samples":5,"min":3.87736,"max":5.19751}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":98.784,"unit":"us","iterations":2410,"samples":5,"min":90.8119,"max":116.186}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":13.4929,"unit":"x","iterations":5,"samples":5,"min":11.3153,"max":13.8584}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.79665,"unit":"x","iterations":5,"samples":5,"min":2.66636,"max":2.91831}
+RUN batch=5 tree=base p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":409.562,"unit":"MiB","iterations":1}
+=== after batch=5 tree=base 2026-12-06 22:18:38
+22:18  up 6 days, 10:16, 54 users, load averages: 4.50 5.57 6.57
+  PID  %CPU COMM
+62001  11.5 claude
+99773   7.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+65397   4.0 claude
+68091   2.0 claude
+19088   1.3 claude
+  751   1.3 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+98491   1.1 /usr/libexec/wifip2pd
+=== before batch=5 tree=new p=2048 d=2048 2026-12-06 22:18:38
+22:18  up 6 days, 10:16, 54 users, load averages: 4.50 5.57 6.57
+  PID  %CPU COMM
+62001  11.5 claude
+99773   4.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+65397   4.0 claude
+68091   2.0 claude
+  751   1.3 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+19088   1.3 claude
+98491   1.1 /usr/libexec/wifip2pd
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":613889,"unit":"us","iterations":5,"samples":5,"min":600104,"max":623345}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":97992.6,"unit":"us","iterations":5,"samples":5,"min":96075.5,"max":107171}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":6.12397,"unit":"x","iterations":5,"samples":5,"min":5.7137,"max":6.48807}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":16625.5,"unit":"us","iterations":15,"samples":5,"min":15317.5,"max":18579.2}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":36.8315,"unit":"x","iterations":5,"samples":5,"min":33.1157,"max":40.0259}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.16914,"unit":"x","iterations":5,"samples":5,"min":5.18328,"max":6.44617}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1873.7,"unit":"us","iterations":165,"samples":5,"min":1556.03,"max":3032.8}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":562.774,"unit":"us","iterations":890,"samples":5,"min":385.299,"max":627.321}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.57837,"unit":"x","iterations":5,"samples":5,"min":2.76492,"max":4.83453}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":142.298,"unit":"us","iterations":3200,"samples":5,"min":109.473,"max":237.403}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":13.1674,"unit":"x","iterations":5,"samples":5,"min":6.67191,"max":24.8145}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.87601,"unit":"x","iterations":5,"samples":5,"min":2.41306,"max":5.13276}
+RUN batch=5 tree=new p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":409.547,"unit":"MiB","iterations":1}
+=== after batch=5 tree=new 2026-12-06 22:18:46
+22:18  up 6 days, 10:16, 54 users, load averages: 4.44 5.52 6.54
+  PID  %CPU COMM
+ 3913  29.3 ffmpeg
+71799  21.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+99773  11.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+84366   3.8 claude
+73471   2.5 claude
+68091   1.7 claude
+  751   1.6 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+=== before batch=6 tree=new p=128 d=64 2026-12-06 22:18:46
+22:18  up 6 days, 10:16, 54 users, load averages: 4.44 5.52 6.54
+  PID  %CPU COMM
+71799  15.1 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+ 7948  10.4 claude
+99773   7.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 3913   4.9 ffmpeg
+84366   2.4 claude
+  751   2.0 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+73471   1.6 claude
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":4879.72,"unit":"us","iterations":90,"samples":5,"min":4015.28,"max":5361.31}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":685.774,"unit":"us","iterations":435,"samples":5,"min":579.114,"max":873.564}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":6.9335,"unit":"x","iterations":5,"samples":5,"min":6.13728,"max":7.53206}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":122.282,"unit":"us","iterations":1260,"samples":5,"min":105.758,"max":277.754}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":37.0946,"unit":"x","iterations":5,"samples":5,"min":19.3023,"max":48.8407}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.58416,"unit":"x","iterations":5,"samples":5,"min":3.1451,"max":6.48438}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":113.262,"unit":"us","iterations":1995,"samples":5,"min":88.9986,"max":119.691}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":21.2067,"unit":"us","iterations":11455,"samples":5,"min":19.9494,"max":22.6782}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.13976,"unit":"x","iterations":5,"samples":5,"min":4.27208,"max":5.67747}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":9.58349,"unit":"us","iterations":23110,"samples":5,"min":7.64123,"max":10.8583}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":11.6472,"unit":"x","iterations":5,"samples":5,"min":10.3608,"max":12.5283}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.15193,"unit":"x","iterations":5,"samples":5,"min":2.08164,"max":2.72634}
+RUN batch=6 tree=new p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.359,"unit":"MiB","iterations":1}
+=== after batch=6 tree=new 2026-12-06 22:18:48
+22:18  up 6 days, 10:16, 54 users, load averages: 4.44 5.52 6.54
+  PID  %CPU COMM
+99773  24.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799   6.9 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+84043   2.4 claude
+37317   1.8 claude
+71920   1.7 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  857   1.2 claude
+11234   1.2 claude
+=== before batch=6 tree=base p=128 d=64 2026-12-06 22:18:48
+22:18  up 6 days, 10:16, 54 users, load averages: 4.44 5.52 6.54
+  PID  %CPU COMM
+99773  23.0 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799   4.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+84043   1.5 claude
+37317   1.1 claude
+71920   1.0 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+88633   0.9 claude
+ 3429   0.8 /bin/bash
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":5406.08,"unit":"us","iterations":65,"samples":5,"min":3583.07,"max":5833.92}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":1254.74,"unit":"us","iterations":280,"samples":5,"min":992.411,"max":1560.41}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.38014,"unit":"x","iterations":5,"samples":5,"min":2.85562,"max":5.6646}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":451.035,"unit":"us","iterations":1105,"samples":5,"min":213.685,"max":699.33}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":10.5527,"unit":"x","iterations":5,"samples":5,"min":7.73037,"max":26.8109}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":2.85793,"unit":"x","iterations":5,"samples":5,"min":2.2003,"max":4.73307}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ref","threads":1,"value":80.854,"unit":"us","iterations":1750,"samples":5,"min":75.9121,"max":104.372}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":1,"value":22.4543,"unit":"us","iterations":9550,"samples":5,"min":20.7513,"max":27.1906}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":3.60083,"unit":"x","iterations":5,"samples":5,"min":3.44847,"max":4.26199}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.ops","threads":10,"value":10.592,"unit":"us","iterations":16275,"samples":5,"min":9.42744,"max":12.581}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":7.77423,"unit":"x","iterations":5,"samples":5,"min":7.18107,"max":8.57645}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.11492,"unit":"x","iterations":5,"samples":5,"min":1.9465,"max":2.3818}
+RUN batch=6 tree=base p=128 d=64 BENCH {"name":"memory.peak_rss.process","threads":10,"value":130.641,"unit":"MiB","iterations":1}
+=== after batch=6 tree=base 2026-12-06 22:18:51
+22:18  up 6 days, 10:16, 54 users, load averages: 4.96 5.61 6.57
+  PID  %CPU COMM
+99773  65.3 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799  35.9 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+61337  32.4 /Applications/Orca.app/Contents/MacOS/Orca
+ 3938  25.1 /Applications/Orca.app/Contents/Helpers/Orca Agents.app/Contents/MacOS/Orca Agents
+95928   9.8 claude
+65397   7.4 claude
+19088   5.8 claude
+=== before batch=6 tree=new p=512 d=512 2026-12-06 22:18:51
+22:18  up 6 days, 10:16, 54 users, load averages: 4.96 5.61 6.57
+  PID  %CPU COMM
+99773  51.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+61337  34.6 /Applications/Orca.app/Contents/MacOS/Orca
+71799  28.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+ 3938  15.6 /Applications/Orca.app/Contents/Helpers/Orca Agents.app/Contents/MacOS/Orca Agents
+95928   6.2 claude
+65397   4.5 claude
+19088   4.0 claude
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":50973.4,"unit":"us","iterations":10,"samples":5,"min":48815.3,"max":106120}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":9666.35,"unit":"us","iterations":35,"samples":5,"min":7759.24,"max":14424.4}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":5.72931,"unit":"x","iterations":5,"samples":5,"min":4.69814,"max":9.02832}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":1585.83,"unit":"us","iterations":230,"samples":5,"min":1161.1,"max":2481.2}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":30.7821,"unit":"x","iterations":5,"samples":5,"min":20.5439,"max":67.576}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.09544,"unit":"x","iterations":5,"samples":5,"min":3.58575,"max":7.48489}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":703.256,"unit":"us","iterations":415,"samples":5,"min":688.846,"max":763.776}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":129.948,"unit":"us","iterations":2865,"samples":5,"min":117.621,"max":138.907}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.41184,"unit":"x","iterations":5,"samples":5,"min":4.95903,"max":6.33593}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":54.5437,"unit":"us","iterations":6785,"samples":5,"min":36.2402,"max":102.987}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":13.6631,"unit":"x","iterations":5,"samples":5,"min":6.68864,"max":19.332}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.15645,"unit":"x","iterations":5,"samples":5,"min":1.34878,"max":3.58092}
+RUN batch=6 tree=new p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":166.578,"unit":"MiB","iterations":1}
+=== after batch=6 tree=new 2026-12-06 22:18:54
+22:18  up 6 days, 10:17, 54 users, load averages: 4.88 5.58 6.55
+  PID  %CPU COMM
+99773  72.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+36863  22.8 claude
+19512  16.3 claude
+71799   7.3 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+61337   3.1 /Applications/Orca.app/Contents/MacOS/Orca
+98600   2.8 claude
+11391   2.6 claude
+=== before batch=6 tree=base p=512 d=512 2026-12-06 22:18:54
+22:18  up 6 days, 10:17, 54 users, load averages: 4.88 5.58 6.55
+  PID  %CPU COMM
+99773  79.3 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+36863  14.4 claude
+19512  10.1 claude
+71799   4.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+61337   2.6 /Applications/Orca.app/Contents/MacOS/Orca
+ 7733   1.7 claude
+11391   1.6 claude
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":53931.9,"unit":"us","iterations":5,"samples":5,"min":51062.4,"max":100886}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":12457.9,"unit":"us","iterations":25,"samples":5,"min":11507.3,"max":15109.4}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.4779,"unit":"x","iterations":5,"samples":5,"min":4.32913,"max":7.92508}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":2245.24,"unit":"us","iterations":160,"samples":5,"min":1918.01,"max":3177.97}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":26.6226,"unit":"x","iterations":5,"samples":5,"min":21.8431,"max":44.0577}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.55927,"unit":"x","iterations":5,"samples":5,"min":4.75443,"max":6.19537}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ref","threads":1,"value":408.112,"unit":"us","iterations":465,"samples":5,"min":378.918,"max":589.084}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":1,"value":107.365,"unit":"us","iterations":1970,"samples":5,"min":85.2476,"max":125.859}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.51817,"unit":"x","iterations":5,"samples":5,"min":3.01066,"max":5.03997}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.ops","threads":10,"value":42.529,"unit":"us","iterations":3290,"samples":5,"min":29.7968,"max":58.6114}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":10.0876,"unit":"x","iterations":5,"samples":5,"min":6.46491,"max":14.3501}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.14734,"unit":"x","iterations":5,"samples":5,"min":2.00152,"max":3.36879}
+RUN batch=6 tree=base p=512 d=512 BENCH {"name":"memory.peak_rss.process","threads":10,"value":166.359,"unit":"MiB","iterations":1}
+=== after batch=6 tree=base 2026-12-06 22:18:57
+22:18  up 6 days, 10:17, 54 users, load averages: 4.88 5.58 6.55
+  PID  %CPU COMM
+71799  39.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+99773  29.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 1482  19.5 claude
+ 7863  13.0 claude
+65397  11.2 claude
+19349   4.5 claude
+65747   4.4 claude
+=== before batch=6 tree=new p=2048 d=2048 2026-12-06 22:18:57
+22:18  up 6 days, 10:17, 54 users, load averages: 4.88 5.58 6.55
+  PID  %CPU COMM
+71799  39.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+99773  29.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 1482  12.4 claude
+ 7863  10.1 claude
+65397   7.0 claude
+19349   4.5 claude
+88633   3.8 claude
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":630148,"unit":"us","iterations":5,"samples":5,"min":599967,"max":728351}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":107278,"unit":"us","iterations":5,"samples":5,"min":97039,"max":108883}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":6.18274,"unit":"x","iterations":5,"samples":5,"min":5.78738,"max":6.80385}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":20101.6,"unit":"us","iterations":15,"samples":5,"min":17033.6,"max":22210.9}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":31.3481,"unit":"x","iterations":5,"samples":5,"min":28.3637,"max":42.7596}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":5.41663,"unit":"x","iterations":5,"samples":5,"min":4.79702,"max":6.28462}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1888.56,"unit":"us","iterations":165,"samples":5,"min":1583.67,"max":2073.45}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":330.158,"unit":"us","iterations":815,"samples":5,"min":319.832,"max":357.362}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.30393,"unit":"x","iterations":5,"samples":5,"min":4.7967,"max":6.48295}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":109.674,"unit":"us","iterations":3190,"samples":5,"min":82.2158,"max":117.488}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":17.7704,"unit":"x","iterations":5,"samples":5,"min":14.4754,"max":22.9708}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":3.02537,"unit":"x","iterations":5,"samples":5,"min":2.72918,"max":4.34663}
+RUN batch=6 tree=new p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":408.844,"unit":"MiB","iterations":1}
+=== after batch=6 tree=new 2026-12-06 22:19:04
+22:19  up 6 days, 10:17, 54 users, load averages: 4.84 5.55 6.53
+  PID  %CPU COMM
+ 3750  11.6 /usr/libexec/transparencyd
+  598  10.7 /usr/libexec/dasd
+99773   9.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  622   6.6 /usr/libexec/runningboardd
+  689   6.5 /usr/libexec/airportd
+  751   6.1 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+98442   5.6 /System/Library/PrivateFrameworks/SyncedDefaults.framework/Support/syncdefaultsd
+=== before batch=6 tree=base p=2048 d=2048 2026-12-06 22:19:04
+22:19  up 6 days, 10:17, 54 users, load averages: 4.84 5.55 6.53
+  PID  %CPU COMM
+  598  10.7 /usr/libexec/dasd
+99773   7.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 3750   7.2 /usr/libexec/transparencyd
+ 3987   6.9 /System/Library/CoreServices/TimeMachine/backupd-helper
+  622   6.6 /usr/libexec/runningboardd
+  689   6.5 /usr/libexec/airportd
+ 3989   6.2 /usr/libexec/online-auth-agent
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ref","threads":1,"value":644579,"unit":"us","iterations":5,"samples":5,"min":577248,"max":861353}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":1,"value":135250,"unit":"us","iterations":5,"samples":5,"min":119272,"max":180420}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":1,"value":4.77416,"unit":"x","iterations":5,"samples":5,"min":4.17332,"max":5.40428}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.ops","threads":10,"value":20924.1,"unit":"us","iterations":10,"samples":5,"min":18206.9,"max":27801.1}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.speedup","threads":10,"value":34.4359,"unit":"x","iterations":5,"samples":5,"min":20.7635,"max":39.4813}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.prefill.attention.scaling","threads":10,"value":6.72947,"unit":"x","iterations":5,"samples":5,"min":4.86492,"max":8.2698}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1551.01,"unit":"us","iterations":135,"samples":5,"min":1370.66,"max":1722.77}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":1,"value":323.473,"unit":"us","iterations":715,"samples":5,"min":293.456,"max":345.828}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.7552,"unit":"x","iterations":5,"samples":5,"min":4.63166,"max":4.98159}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.ops","threads":10,"value":113.943,"unit":"us","iterations":1600,"samples":5,"min":101.7,"max":168.356}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":12.7242,"unit":"x","iterations":5,"samples":5,"min":9.69011,"max":13.7211}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.74722,"unit":"x","iterations":5,"samples":5,"min":2.05317,"max":2.8855}
+RUN batch=6 tree=base p=2048 d=2048 BENCH {"name":"memory.peak_rss.process","threads":10,"value":369.625,"unit":"MiB","iterations":1}
+=== after batch=6 tree=base 2026-12-06 22:19:12
+22:19  up 6 days, 10:17, 54 users, load averages: 4.61 5.49 6.50
+  PID  %CPU COMM
+99773  13.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+19088   8.3 claude
+65593   6.1 claude
+95928   4.5 claude
+ 7733   3.4 claude
+71799   3.2 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+65219   2.8 claude
+DONE

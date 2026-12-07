@@ -1,0 +1,13 @@
+config,base,new,unit,ratio,spread_base,spread_new
+decode.attention p=128 ctx=192 thr=1,13.907,12.291,us,1.131,61.5%,72.5%
+decode.attention p=128 ctx=192 thr=10,5.334,4.428,us,1.205,98.6%,116.4%
+decode.attention p=2048 ctx=4096 thr=1,261.365,316.855,us,0.825,36.0%,77.6%
+decode.attention p=2048 ctx=4096 thr=10,98.784,66.589,us,1.483,55.4%,113.7%
+decode.attention p=512 ctx=1024 thr=1,67.437,77.381,us,0.871,59.2%,67.9%
+decode.attention p=512 ctx=1024 thr=10,25.329,17.316,us,1.463,67.9%,215.0%
+prefill.attention p=128 ctx=128 thr=1,631.210,510.136,us,1.237,98.8%,34.4%
+prefill.attention p=128 ctx=128 thr=10,97.482,82.499,us,1.182,362.7%,68.5%
+prefill.attention p=2048 ctx=2048 thr=1,133174.000,97992.600,us,1.359,13.3%,11.2%
+prefill.attention p=2048 ctx=2048 thr=10,19100.100,15936.500,us,1.199,28.2%,28.1%
+prefill.attention p=512 ctx=512 thr=1,9618.830,8703.040,us,1.105,29.5%,20.9%
+prefill.attention p=512 ctx=512 thr=10,1328.680,1241.460,us,1.070,69.0%,72.0%

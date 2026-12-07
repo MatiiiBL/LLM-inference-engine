@@ -1,0 +1,50 @@
+## before 2026-12-06 21:37:02
+21:37  up 6 days,  9:35, 54 users, load averages: 7.53 9.12 7.75
+  PID  %CPU COMM
+11391  12.2 claude
+37317  11.2 claude
+88633   3.0 claude
+  621   2.7 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+65747   2.3 claude
+94369   1.7 /bin/bash
+  751   1.1 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+minillm_bench — release build, clang 21.0.0 (clang-2100.4.1.1), 10 hardware threads
+threads kernels run on 1, 4, 10 thread(s) (--threads)
+pool    --threads 0 resolves to 10; calls below the large-work size use at most 4 (hw.nperflevels 2, 4 of 10 hardware threads in the fastest)
+model   /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M: 30 layers, hidden 576, mlp 1536, heads 9/3 x 64, vocab 49152
+shapes  prefill = 512 tokens; decode = 1 token at context 576
+timing  3 samples per measurement after a warm-up; op samples last >= 50 ms
+
+== whole model — 30 layers, 512-token synthetic prompt, greedy decode ==
+
+                           thr         median    +/-            min            max  runs
+prefill (512 tokens)         1    167.7 tok/s  13.2%    130.2 tok/s    174.4 tok/s     3
+decode (64 tokens)           1     44.4 tok/s   5.4%     40.1 tok/s     44.8 tok/s     3
+prefill (512 tokens)         4    455.7 tok/s   9.2%    399.7 tok/s    483.4 tok/s     3
+decode (64 tokens)           4     52.3 tok/s   5.5%     51.5 tok/s     57.3 tok/s     3
+prefill (512 tokens)        10    524.6 tok/s   8.9%    491.7 tok/s    585.5 tok/s     3
+decode (64 tokens)          10     53.7 tok/s   7.3%     50.9 tok/s     58.7 tok/s     3
+peak RSS                      558.7 MiB  (load + prefill + decode)
+
+peak RSS of the whole run: 558.7 MiB
+
+8 measurement(s), 0 skipped
+
+BENCH {"name":"model.prefill","threads":1,"value":167.653,"unit":"tok/s","iterations":3,"samples":3,"min":130.224,"max":174.424}
+BENCH {"name":"model.decode","threads":1,"value":44.3938,"unit":"tok/s","iterations":3,"samples":3,"min":40.0665,"max":44.8447}
+BENCH {"name":"model.prefill","threads":4,"value":455.7,"unit":"tok/s","iterations":3,"samples":3,"min":399.663,"max":483.354}
+BENCH {"name":"model.decode","threads":4,"value":52.2677,"unit":"tok/s","iterations":3,"samples":3,"min":51.5027,"max":57.2792}
+BENCH {"name":"model.prefill","threads":10,"value":524.637,"unit":"tok/s","iterations":3,"samples":3,"min":491.728,"max":585.543}
+BENCH {"name":"model.decode","threads":10,"value":53.7473,"unit":"tok/s","iterations":3,"samples":3,"min":50.8717,"max":58.6834}
+BENCH {"name":"memory.peak_rss.model","threads":10,"value":558.688,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.peak_rss.process","threads":10,"value":558.688,"unit":"MiB","iterations":1}
+## after 2026-12-06 21:37:40
+21:37  up 6 days,  9:35, 54 users, load averages: 6.64 8.71 7.66
+  PID  %CPU COMM
+ 1453   3.7 com.apple.weather.menu
+  622   2.0 /usr/libexec/runningboardd
+  610   1.8 /usr/sbin/bluetoothd
+96211   1.6 /usr/libexec/searchpartyuseragent
+  751   1.6 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+61546   1.5 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-f3de88b3324cdde7401ea99db980f9e876e891dc/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+  808   0.9 /usr/libexec/searchpartyd

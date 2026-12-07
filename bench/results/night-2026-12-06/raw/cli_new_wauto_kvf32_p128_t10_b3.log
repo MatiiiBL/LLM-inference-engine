@@ -1,0 +1,22 @@
+## before 2026-12-06 22:08:32
+22:08  up 6 days, 10:06, 54 users, load averages: 9.66 8.12 7.91
+  PID  %CPU COMM
+99773  11.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+73471  11.5 claude
+11391  11.3 claude
+88633   5.6 claude
+ 1608   3.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+ 1287   2.9 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+ 6947   2.8 claude
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.41 s; bf16 weights (auto: exact in bf16), 269.1 MB; up to 10 threads, 4 for small calls; f32 KV cache, 11.8 MB
+minillm: stopped at max-tokens after 128 tokens; prompt 127 tokens, first token after 0.08 s, 99.6 tok/s after that
+## after 2026-12-06 22:08:34
+22:08  up 6 days, 10:06, 54 users, load averages: 8.97 8.00 7.87
+  PID  %CPU COMM
+99773  26.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+95883   9.8 claude
+37480   9.3 claude
+ 1464   2.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+ 1287   2.1 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+19088   1.8 claude
+ 7863   1.5 claude

@@ -1,0 +1,22 @@
+## before 2026-12-06 22:05:31
+22:05  up 6 days, 10:03, 54 users, load averages: 9.29 7.98 7.90
+  PID  %CPU COMM
+99773  37.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 9017  12.5 claude
+11391  11.4 claude
+71799  11.0 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+71920   9.1 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+ 7948   1.6 claude
+37396   1.5 claude
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.61 s; q8_0 weights, 143.0 MB; 1 thread(s)
+minillm: stopped at max-tokens after 128 tokens; prompt 127 tokens, first token after 0.44 s, 81.1 tok/s after that
+## after 2026-12-06 22:05:34
+22:05  up 6 days, 10:03, 54 users, load averages: 8.78 7.90 7.87
+  PID  %CPU COMM
+  846   7.8 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+99773   3.4 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+37480   2.8 claude
+    1   2.3 /sbin/launchd
+19088   1.1 claude
+65397   0.8 claude
+  586   0.4 /usr/libexec/opendirectoryd

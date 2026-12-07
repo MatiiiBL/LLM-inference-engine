@@ -1,0 +1,20 @@
+## before 2026-12-07 00:04:44
+ 0:04  up 6 days, 12:02, 54 users, load averages: 13.09 8.20 7.94
+  PID  %CPU COMM
+98325  75.1 /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd
+18737  72.9 /System/Library/PrivateFrameworks/MediaAnalysis.framework/Versions/A/mediaanalysisd
+15623  71.2 /usr/libexec/routined
+14518  57.8 /usr/libexec/mobileassetd
+  544  38.8 /usr/libexec/logd
+20174  37.2 /System/Library/PrivateFrameworks/Categories.framework/Versions/A/XPCServices/CategoriesService.xpc/Contents/MacOS/CategoriesService
+14577  34.1 /System/Library/Frameworks/Contacts.framework/Support/contactsd
+## after 2026-12-07 00:05:49
+ 0:05  up 6 days, 12:03, 54 users, load averages: 13.32 9.12 8.30
+  PID  %CPU COMM
+  544  84.6 /usr/libexec/logd
+20253  75.1 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorPirrit
+20256  61.4 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorBundlore
+99773  59.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 2366  26.7 /usr/libexec/trustd
+61337  17.0 /Applications/Orca.app/Contents/MacOS/Orca
+61385   6.3 /Applications/Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper

@@ -1,0 +1,61 @@
+config,base,new,unit,ratio,spread_base,spread_new
+cli.decode wauto kvbf16 p128 t1 (base=new kvf32),108.8,107.5,tok/s,0.988,23.9%,48.5%
+cli.decode wauto kvbf16 p128 t10 (base=new kvf32),152.6,146.6,tok/s,0.961,53.2%,20.3%
+cli.decode wauto kvbf16 p128 t4 (base=new kvf32),156.5,143.9,tok/s,0.919,69.4%,17.5%
+cli.decode wauto kvbf16 p2048 t1 (base=new kvf32),62.0,66.2,tok/s,1.068,17.4%,23.0%
+cli.decode wauto kvbf16 p2048 t10 (base=new kvf32),88.6,77.1,tok/s,0.870,30.9%,22.6%
+cli.decode wauto kvbf16 p2048 t4 (base=new kvf32),89.5,86.4,tok/s,0.965,36.4%,24.9%
+cli.decode wq8_0 kvbf16 p128 t1 (base=new kvf32),90.3,90.3,tok/s,1.000,15.3%,30.5%
+cli.decode wq8_0 kvbf16 p128 t10 (base=new kvf32),166.8,191.6,tok/s,1.149,22.0%,71.4%
+cli.decode wq8_0 kvbf16 p128 t4 (base=new kvf32),171.8,169.6,tok/s,0.987,24.1%,57.9%
+cli.decode wq8_0 kvbf16 p2048 t1 (base=new kvf32),55.8,66.0,tok/s,1.183,15.8%,9.6%
+cli.decode wq8_0 kvbf16 p2048 t10 (base=new kvf32),86.9,103.0,tok/s,1.185,13.7%,33.8%
+cli.decode wq8_0 kvbf16 p2048 t4 (base=new kvf32),85.5,105.9,tok/s,1.239,9.6%,120.6%
+cli.decode wq8_0 kvf32 p128 t1,88.7,90.3,tok/s,1.018,29.1%,15.3%
+cli.decode wq8_0 kvf32 p128 t10,187.4,166.8,tok/s,0.890,21.5%,22.0%
+cli.decode wq8_0 kvf32 p128 t4,164.7,171.8,tok/s,1.043,52.1%,24.1%
+cli.decode wq8_0 kvf32 p2048 t1,56.3,55.8,tok/s,0.991,11.5%,15.8%
+cli.decode wq8_0 kvf32 p2048 t10,83.3,86.9,tok/s,1.043,41.4%,13.7%
+cli.decode wq8_0 kvf32 p2048 t4,86.5,85.5,tok/s,0.988,15.6%,9.6%
+cli.prefill wauto kvbf16 p128 t1 (base=new kvf32),384.8,362.9,tok/s,0.943,27.3%,54.3%
+cli.prefill wauto kvbf16 p128 t10 (base=new kvf32),1587.5,1587.5,tok/s,1.000,12.5%,25.0%
+cli.prefill wauto kvbf16 p128 t4 (base=new kvf32),1154.5,1058.3,tok/s,0.917,54.5%,41.7%
+cli.prefill wauto kvbf16 p2048 t1 (base=new kvf32),236.6,232.6,tok/s,0.983,21.6%,2.8%
+cli.prefill wauto kvbf16 p2048 t10 (base=new kvf32),635.7,635.7,tok/s,1.000,16.8%,18.0%
+cli.prefill wauto kvbf16 p2048 t4 (base=new kvf32),463.1,462.1,tok/s,0.998,17.2%,11.1%
+cli.prefill wq8_0 kvbf16 p128 t1 (base=new kvf32),384.8,373.5,tok/s,0.971,21.2%,29.4%
+cli.prefill wq8_0 kvbf16 p128 t10 (base=new kvf32),1814.3,1587.5,tok/s,0.875,14.3%,62.5%
+cli.prefill wq8_0 kvbf16 p128 t4 (base=new kvf32),1154.5,1058.3,tok/s,0.917,18.2%,25.0%
+cli.prefill wq8_0 kvbf16 p2048 t1 (base=new kvf32),238.0,242.8,tok/s,1.020,8.1%,8.8%
+cli.prefill wq8_0 kvbf16 p2048 t10 (base=new kvf32),629.8,662.5,tok/s,1.052,28.6%,36.9%
+cli.prefill wq8_0 kvbf16 p2048 t4 (base=new kvf32),473.8,462.1,tok/s,0.975,7.4%,16.3%
+cli.prefill wq8_0 kvf32 p128 t1,309.8,384.8,tok/s,1.242,14.6%,21.2%
+cli.prefill wq8_0 kvf32 p128 t10,1814.3,1814.3,tok/s,1.000,42.9%,14.3%
+cli.prefill wq8_0 kvf32 p128 t4,1270.0,1154.5,tok/s,0.909,30.0%,18.2%
+cli.prefill wq8_0 kvf32 p2048 t1,223.7,238.0,tok/s,1.064,8.1%,8.1%
+cli.prefill wq8_0 kvf32 p2048 t10,589.9,629.8,tok/s,1.068,41.5%,28.6%
+cli.prefill wq8_0 kvf32 p2048 t4,438.3,473.8,tok/s,1.081,9.4%,7.4%
+model.decode bf16w p1024 t1,41.4,45.7,tok/s,1.103,10.8%,13.6%
+model.decode bf16w p1024 t10,52.9,56.9,tok/s,1.077,26.0%,29.2%
+model.decode bf16w p1024 t4,60.1,58.1,tok/s,0.967,26.1%,26.5%
+model.decode bf16w p128 t1,48.1,49.2,tok/s,1.021,5.3%,8.5%
+model.decode bf16w p128 t10,63.5,78.3,tok/s,1.233,29.3%,42.2%
+model.decode bf16w p128 t4,73.0,100.9,tok/s,1.383,19.1%,73.3%
+model.decode bf16w p2048 t1,32.6,36.4,tok/s,1.116,13.3%,13.8%
+model.decode bf16w p2048 t10,47.2,55.9,tok/s,1.184,18.5%,38.8%
+model.decode bf16w p2048 t4,49.4,57.2,tok/s,1.158,34.6%,40.6%
+model.decode bf16w p512 t1,48.0,48.5,tok/s,1.012,7.0%,15.3%
+model.decode bf16w p512 t10,61.7,61.0,tok/s,0.988,19.2%,15.2%
+model.decode bf16w p512 t4,59.0,67.1,tok/s,1.137,12.9%,26.5%
+model.prefill bf16w p1024 t1,177.7,224.4,tok/s,1.263,19.7%,41.8%
+model.prefill bf16w p1024 t10,452.6,464.9,tok/s,1.027,18.0%,9.5%
+model.prefill bf16w p1024 t4,393.1,409.4,tok/s,1.041,24.2%,21.8%
+model.prefill bf16w p128 t1,195.3,253.6,tok/s,1.299,4.6%,35.1%
+model.prefill bf16w p128 t10,1130.7,1201.5,tok/s,1.063,84.5%,102.2%
+model.prefill bf16w p128 t4,750.6,1153.7,tok/s,1.537,19.7%,97.8%
+model.prefill bf16w p2048 t1,142.3,193.8,tok/s,1.363,11.4%,41.1%
+model.prefill bf16w p2048 t10,347.3,405.6,tok/s,1.168,11.4%,21.9%
+model.prefill bf16w p2048 t4,323.8,363.3,tok/s,1.122,13.9%,31.4%
+model.prefill bf16w p512 t1,182.7,204.7,tok/s,1.121,4.7%,14.0%
+model.prefill bf16w p512 t10,614.7,603.8,tok/s,0.982,12.9%,16.9%
+model.prefill bf16w p512 t4,507.7,515.2,tok/s,1.015,7.7%,5.7%

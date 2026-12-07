@@ -1,0 +1,22 @@
+## before 2026-12-06 22:08:01
+22:08  up 6 days, 10:06, 54 users, load averages: 8.89 7.78 7.79
+  PID  %CPU COMM
+ 1055  52.4 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+71799  40.8 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+99773  26.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 7948  18.6 claude
+98396  10.8 /usr/libexec/spotlightknowledged.updater
+  621  10.3 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+65219   9.9 claude
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.58 s; q8_0 weights, 143.0 MB; up to 10 threads, 4 for small calls; bf16 KV cache, 50.1 MB
+minillm: stopped at max-tokens after 128 tokens; prompt 2047 tokens, first token after 4.23 s, 77.0 tok/s after that
+## after 2026-12-06 22:08:08
+22:08  up 6 days, 10:06, 54 users, load averages: 10.84 8.24 7.95
+  PID  %CPU COMM
+ 1420  88.8 /Applications/Orca.app/Contents/Helpers/Orca Agents.app/Contents/MacOS/Orca Agents
+71799  51.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+99773  41.3 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+65397  14.9 claude
+ 1055   9.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/corespotlightd
+19088   5.9 claude
+80891   3.6 claude

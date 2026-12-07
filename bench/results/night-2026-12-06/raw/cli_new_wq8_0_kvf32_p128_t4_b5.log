@@ -1,0 +1,22 @@
+## before 2026-12-06 22:13:31
+22:13  up 6 days, 10:11, 54 users, load averages: 6.27 6.74 7.28
+  PID  %CPU COMM
+99773  47.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 9017  15.4 claude
+ 7948  13.9 claude
+71799   6.9 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+99494   4.5 /System/Library/PrivateFrameworks/WeatherDaemon.framework/weatherd
+98339   3.1 /usr/libexec/appleaccountd
+31110   3.0 claude
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.64 s; q8_0 weights, 143.0 MB; 4 thread(s); f32 KV cache, 11.8 MB
+minillm: stopped at max-tokens after 128 tokens; prompt 127 tokens, first token after 0.11 s, 154.0 tok/s after that
+## after 2026-12-06 22:13:33
+22:13  up 6 days, 10:11, 54 users, load averages: 6.27 6.74 7.28
+  PID  %CPU COMM
+73471  14.7 claude
+99773  11.4 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+65945   7.4 claude
+11558   3.6 claude
+71799   2.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+19088   2.4 claude
+88633   1.4 claude

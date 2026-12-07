@@ -1,0 +1,22 @@
+## before 2026-12-06 22:13:45
+22:13  up 6 days, 10:11, 54 users, load averages: 5.38 6.52 7.19
+  PID  %CPU COMM
+99773  21.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799  17.7 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+68091   7.4 claude
+61386   4.5 /Applications/Orca.app/Contents/Frameworks/Orca Helper (Renderer).app/Contents/MacOS/Orca Helper (Renderer)
+21730   3.7 claude
+61385   3.4 /Applications/Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper
+71920   3.2 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.41 s; q8_0 weights, 143.0 MB; up to 10 threads, 4 for small calls; bf16 KV cache, 5.9 MB
+minillm: stopped at max-tokens after 128 tokens; prompt 127 tokens, first token after 0.09 s, 111.8 tok/s after that
+## after 2026-12-06 22:13:47
+22:13  up 6 days, 10:11, 54 users, load averages: 5.38 6.52 7.19
+  PID  %CPU COMM
+61337  21.1 /Applications/Orca.app/Contents/MacOS/Orca
+99773  12.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+36863   9.4 claude
+ 1590   5.6 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-c8282480e9c2972615fba876b212ce247631945c/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+61546   5.3 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-f3de88b3324cdde7401ea99db980f9e876e891dc/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+88128   5.3 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-3da8d5a5418450243fccc76f5af5cb670f7fa3c4/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+71290   5.2 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-0336ff86df54a9000fc7a09fb591a00d7b0e6c69/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents

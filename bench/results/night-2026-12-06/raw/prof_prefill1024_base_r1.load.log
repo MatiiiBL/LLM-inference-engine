@@ -1,0 +1,20 @@
+## before 2026-12-07 00:01:31
+ 0:01  up 6 days, 11:59, 54 users, load averages: 6.13 6.71 7.59
+  PID  %CPU COMM
+99773  10.3 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+31110   3.9 claude
+99988   3.1 claude
+ 6947   1.4 claude
+  857   1.3 claude
+21730   1.2 claude
+19088   1.1 claude
+## after 2026-12-07 00:02:20
+ 0:02  up 6 days, 12 hrs, 54 users, load averages: 5.75 6.56 7.49
+  PID  %CPU COMM
+99773  36.4 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799  17.0 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  535  14.1 claude
+71920   4.3 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  662   2.4 /System/Library/PrivateFrameworks/CoreAnalytics.framework/Support/analyticsd
+19088   1.5 claude
+ 8289   1.0 /usr/libexec/wifip2pd

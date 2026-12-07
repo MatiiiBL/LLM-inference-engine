@@ -1,0 +1,150 @@
+== PRE base b1 00:07:02
+ 0:07  up 6 days, 12:05, 54 users, load averages: 6.98 8.14 7.99
+ %CPU COMM
+ 91.8 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorPirrit
+ 84.0 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorAdload
+ 14.6 claude
+ 10.9 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+  6.3 /usr/libexec/trustd
+base b1 BENCH {"name":"model.prefill","threads":1,"value":113.684,"unit":"tok/s","iterations":3,"samples":3,"min":105.423,"max":138.408}
+base b1 BENCH {"name":"memory.peak_rss.model","threads":1,"value":653.938,"unit":"MiB","iterations":1}
+base b1 BENCH {"name":"memory.peak_rss.process","threads":1,"value":677.531,"unit":"MiB","iterations":1}
+base b1 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1497.49,"unit":"us","iterations":145,"samples":5,"min":1288.72,"max":1651.8}
+base b1 BENCH {"name":"op.decode.attention.ops","threads":1,"value":314.66,"unit":"us","iterations":730,"samples":5,"min":294.849,"max":423.709}
+base b1 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.75906,"unit":"x","iterations":5,"samples":5,"min":3.89308,"max":4.92511}
+base b1 BENCH {"name":"op.decode.attention.ops","threads":10,"value":110.919,"unit":"us","iterations":1480,"samples":5,"min":103.745,"max":153.96}
+base b1 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":13.4347,"unit":"x","iterations":5,"samples":5,"min":10.714,"max":14.0152}
+base b1 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.80697,"unit":"x","iterations":5,"samples":5,"min":2.75208,"max":2.84567}
+== POST base b1 00:08:36
+ 0:08  up 6 days, 12:06, 54 users, load averages: 5.25 7.21 7.65
+ %CPU COMM
+ 97.0 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorDolittle
+ 77.4 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorAdload
+ 10.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  6.2 claude
+  4.0 claude
+== PRE new b1 00:08:36
+ 0:08  up 6 days, 12:06, 54 users, load averages: 5.25 7.21 7.65
+ %CPU COMM
+ 96.2 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorDolittle
+ 78.7 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorAdload
+ 10.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  6.2 claude
+  4.0 claude
+new b1 BENCH {"name":"model.prefill","threads":1,"value":156.462,"unit":"tok/s","iterations":3,"samples":3,"min":145.326,"max":170.231}
+new b1 BENCH {"name":"memory.peak_rss.model","threads":1,"value":653.391,"unit":"MiB","iterations":1}
+new b1 BENCH {"name":"memory.peak_rss.process","threads":1,"value":654.312,"unit":"MiB","iterations":1}
+new b1 BENCH {"name":"op.decode.attention.ref","threads":1,"value":3115.52,"unit":"us","iterations":115,"samples":5,"min":1545.94,"max":3563.96}
+new b1 BENCH {"name":"op.decode.attention.ops","threads":1,"value":523.946,"unit":"us","iterations":595,"samples":5,"min":347.297,"max":695.49}
+new b1 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.87427,"unit":"x","iterations":5,"samples":5,"min":4.45135,"max":8.79338}
+new b1 BENCH {"name":"op.decode.attention.ops","threads":10,"value":200.385,"unit":"us","iterations":1715,"samples":5,"min":98.7637,"max":248.688}
+new b1 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":12.5278,"unit":"x","iterations":5,"samples":5,"min":9.47313,"max":34.3244}
+new b1 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.12815,"unit":"x","iterations":5,"samples":5,"min":1.66737,"max":7.04196}
+== POST new b1 00:09:50
+ 0:09  up 6 days, 12:07, 54 users, load averages: 5.27 6.77 7.44
+ %CPU COMM
+ 65.4 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorSheepSwap
+ 36.7 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  8.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  2.4 claude
+  1.7 claude
+== PRE new b2 00:09:50
+ 0:09  up 6 days, 12:07, 54 users, load averages: 5.27 6.77 7.44
+ %CPU COMM
+ 73.0 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorSheepSwap
+ 38.4 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  5.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  1.6 /sbin/launchd
+  1.5 claude
+new b2 BENCH {"name":"model.prefill","threads":1,"value":98.236,"unit":"tok/s","iterations":3,"samples":3,"min":91.0007,"max":110.754}
+new b2 BENCH {"name":"memory.peak_rss.model","threads":1,"value":653.078,"unit":"MiB","iterations":1}
+new b2 BENCH {"name":"memory.peak_rss.process","threads":1,"value":680.766,"unit":"MiB","iterations":1}
+new b2 BENCH {"name":"op.decode.attention.ref","threads":1,"value":2308.96,"unit":"us","iterations":80,"samples":5,"min":1649.67,"max":2643.46}
+new b2 BENCH {"name":"op.decode.attention.ops","threads":1,"value":419.51,"unit":"us","iterations":695,"samples":5,"min":350.276,"max":482.739}
+new b2 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.47597,"unit":"x","iterations":5,"samples":5,"min":3.6009,"max":6.65545}
+new b2 BENCH {"name":"op.decode.attention.ops","threads":10,"value":133.159,"unit":"us","iterations":2470,"samples":5,"min":105.65,"max":196.354}
+new b2 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":15.4885,"unit":"x","iterations":5,"samples":5,"min":12.9693,"max":20.1729}
+new b2 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":3.03103,"unit":"x","iterations":5,"samples":5,"min":2.45851,"max":3.60169}
+== POST new b2 00:12:05
+ 0:12  up 6 days, 12:10, 54 users, load averages: 7.30 7.88 7.86
+ %CPU COMM
+ 63.1 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorPirrit
+ 62.3 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 18.7 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+ 18.3 claude
+  9.4 claude
+== PRE base b2 00:12:05
+ 0:12  up 6 days, 12:10, 54 users, load averages: 7.30 7.88 7.86
+ %CPU COMM
+ 74.3 /Library/Apple/System/Library/CoreServices/XProtect.app/Contents/MacOS/XProtectRemediatorPirrit
+ 41.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 29.7 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+ 11.6 claude
+  5.8 claude
+base b2 BENCH {"name":"model.prefill","threads":1,"value":96.5576,"unit":"tok/s","iterations":3,"samples":3,"min":93.8663,"max":138.591}
+base b2 BENCH {"name":"memory.peak_rss.model","threads":1,"value":653.203,"unit":"MiB","iterations":1}
+base b2 BENCH {"name":"memory.peak_rss.process","threads":1,"value":705.422,"unit":"MiB","iterations":1}
+base b2 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1573.36,"unit":"us","iterations":145,"samples":5,"min":1551.31,"max":1889.07}
+base b2 BENCH {"name":"op.decode.attention.ops","threads":1,"value":364.211,"unit":"us","iterations":720,"samples":5,"min":345.69,"max":393.237}
+base b2 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.42737,"unit":"x","iterations":5,"samples":5,"min":4.00105,"max":4.95667}
+base b2 BENCH {"name":"op.decode.attention.ops","threads":10,"value":156.133,"unit":"us","iterations":1965,"samples":5,"min":125.444,"max":178.814}
+base b2 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":10.3053,"unit":"x","iterations":5,"samples":5,"min":8.69998,"max":12.3665}
+base b2 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.44098,"unit":"x","iterations":5,"samples":5,"min":1.9813,"max":2.75572}
+== POST base b2 00:13:50
+ 0:13  up 6 days, 12:11, 54 users, load averages: 4.96 7.01 7.52
+ %CPU COMM
+ 48.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 13.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  3.8 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  2.4 claude
+  1.2 claude
+== PRE base b3 00:13:50
+ 0:13  up 6 days, 12:11, 54 users, load averages: 4.96 7.01 7.52
+ %CPU COMM
+ 40.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 15.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  2.3 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+  1.8 /Applications/Orca.app/Contents/MacOS/Orca
+  1.6 claude
+base b3 BENCH {"name":"model.prefill","threads":1,"value":157.499,"unit":"tok/s","iterations":3,"samples":3,"min":148.848,"max":183.121}
+base b3 BENCH {"name":"memory.peak_rss.model","threads":1,"value":653.5,"unit":"MiB","iterations":1}
+base b3 BENCH {"name":"memory.peak_rss.process","threads":1,"value":654.969,"unit":"MiB","iterations":1}
+base b3 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1559.32,"unit":"us","iterations":160,"samples":5,"min":1460.33,"max":3728.44}
+base b3 BENCH {"name":"op.decode.attention.ops","threads":1,"value":369.74,"unit":"us","iterations":745,"samples":5,"min":320.359,"max":638.867}
+base b3 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":4.55841,"unit":"x","iterations":5,"samples":5,"min":4.21733,"max":7.01614}
+base b3 BENCH {"name":"op.decode.attention.ops","threads":10,"value":144.933,"unit":"us","iterations":2000,"samples":5,"min":125.392,"max":317.352}
+base b3 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":11.7486,"unit":"x","iterations":5,"samples":5,"min":5.0564,"max":22.8549}
+base b3 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":2.55112,"unit":"x","iterations":5,"samples":5,"min":1.10925,"max":3.25748}
+== POST base b3 00:15:01
+ 0:15  up 6 days, 12:13, 54 users, load averages: 5.12 6.70 7.37
+ %CPU COMM
+ 19.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 18.7 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+ 16.1 claude
+ 10.4 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+  7.1 claude
+== PRE new b3 00:15:01
+ 0:15  up 6 days, 12:13, 54 users, load averages: 4.87 6.62 7.34
+ %CPU COMM
+ 14.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 14.0 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+ 11.0 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+  8.7 claude
+  6.7 claude
+new b3 BENCH {"name":"model.prefill","threads":1,"value":185.475,"unit":"tok/s","iterations":3,"samples":3,"min":163.194,"max":186.801}
+new b3 BENCH {"name":"memory.peak_rss.model","threads":1,"value":653.391,"unit":"MiB","iterations":1}
+new b3 BENCH {"name":"memory.peak_rss.process","threads":1,"value":706.078,"unit":"MiB","iterations":1}
+new b3 BENCH {"name":"op.decode.attention.ref","threads":1,"value":1533.56,"unit":"us","iterations":185,"samples":5,"min":1364.71,"max":1551.6}
+new b3 BENCH {"name":"op.decode.attention.ops","threads":1,"value":288.652,"unit":"us","iterations":920,"samples":5,"min":272.694,"max":318.526}
+new b3 BENCH {"name":"op.decode.attention.speedup","threads":1,"value":5.06531,"unit":"x","iterations":5,"samples":5,"min":4.81456,"max":5.45709}
+new b3 BENCH {"name":"op.decode.attention.ops","threads":10,"value":60.8031,"unit":"us","iterations":3755,"samples":5,"min":59.8751,"max":71.3067}
+new b3 BENCH {"name":"op.decode.attention.speedup","threads":10,"value":22.4448,"unit":"x","iterations":5,"samples":5,"min":21.6868,"max":25.9139}
+new b3 BENCH {"name":"op.decode.attention.scaling","threads":10,"value":4.48488,"unit":"x","iterations":5,"samples":5,"min":3.98509,"max":5.26603}
+== POST new b3 00:16:21
+ 0:16  up 6 days, 12:14, 54 users, load averages: 4.48 6.24 7.13
+ %CPU COMM
+ 11.5 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  9.1 claude
+  2.6 claude
+  1.4 claude
+  1.3 claude

@@ -1,0 +1,1321 @@
+=== before base p512 t4 b1 2026-12-06 22:20:05
+22:20  up 6 days, 10:18, 54 users, load averages: 4.01 5.17 6.32
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99871  maild            0.0 
+99834  iconservicesd    0.0 
+99833  iconservicesagen 0.0 
+99800  python3.12       0.0 
+99793  logd_helper      0.0 
+=== after base p512 t4 b1 2026-12-06 22:20:35
+22:20  up 6 days, 10:18, 54 users, load averages: 6.56 5.66 6.45
+PID    COMMAND     %CPU
+99988  2.1.336     0.0 
+99976  bash        0.0 
+99974  login       0.0 
+99871  maild       0.0 
+99800  python3.12  0.0 
+99793  logd_helper 0.0 
+99774  caffeinate  0.0 
+99773  python3.12  0.0 
+=== before new p512 t4 b1 2026-12-06 22:20:35
+22:20  up 6 days, 10:18, 54 users, load averages: 6.56 5.66 6.45
+PID    COMMAND     %CPU
+99988  2.1.336     0.0 
+99976  bash        0.0 
+99974  login       0.0 
+99871  maild       0.0 
+99800  python3.12  0.0 
+99793  logd_helper 0.0 
+99774  caffeinate  0.0 
+99773  python3.12  0.0 
+=== after new p512 t4 b1 2026-12-06 22:21:06
+22:21  up 6 days, 10:19, 54 users, load averages: 6.78 5.79 6.47
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99793  logd_helper      0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99514  ShortcutsViewSer 0.0 
+=== before base p512 t10 b1 2026-12-06 22:21:06
+22:21  up 6 days, 10:19, 54 users, load averages: 6.78 5.79 6.47
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99793  logd_helper      0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99514  ShortcutsViewSer 0.0 
+=== after base p512 t10 b1 2026-12-06 22:21:30
+22:21  up 6 days, 10:19, 54 users, load averages: 8.12 6.17 6.59
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99793  logd_helper      0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99514  ShortcutsViewSer 0.0 
+=== before new p512 t10 b1 2026-12-06 22:21:31
+22:21  up 6 days, 10:19, 54 users, load averages: 8.12 6.17 6.59
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99793  logd_helper      0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99514  ShortcutsViewSer 0.0 
+=== after new p512 t10 b1 2026-12-06 22:21:53
+22:21  up 6 days, 10:20, 54 users, load averages: 9.70 6.65 6.75
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99793  logd_helper      0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99514  ShortcutsViewSer 0.0 
+=== before base p1024 t4 b1 2026-12-06 22:21:53
+22:21  up 6 days, 10:20, 54 users, load averages: 9.70 6.65 6.75
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99793  logd_helper      0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99514  ShortcutsViewSer 0.0 
+=== after base p1024 t4 b1 2026-12-06 22:22:47
+22:22  up 6 days, 10:20, 54 users, load averages: 7.58 6.58 6.72
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99514  ShortcutsViewSer 0.0 
+99508  coreduetd        0.0 
+=== before new p1024 t4 b1 2026-12-06 22:22:47
+22:22  up 6 days, 10:20, 54 users, load averages: 7.58 6.58 6.72
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99514  ShortcutsViewSer 0.0 
+99508  coreduetd        0.0 
+=== after new p1024 t4 b1 2026-12-06 22:23:36
+22:23  up 6 days, 10:21, 54 users, load averages: 7.83 6.80 6.79
+PID    COMMAND     %CPU
+99988  2.1.336     0.0 
+99976  bash        0.0 
+99974  login       0.0 
+99800  python3.12  0.0 
+99774  caffeinate  0.0 
+99773  python3.12  0.0 
+99508  coreduetd   0.0 
+99497  replicatord 0.0 
+=== before base p1024 t10 b1 2026-12-06 22:23:36
+22:23  up 6 days, 10:21, 54 users, load averages: 7.83 6.80 6.79
+PID    COMMAND     %CPU
+99988  2.1.336     0.0 
+99976  bash        0.0 
+99974  login       0.0 
+99800  python3.12  0.0 
+99774  caffeinate  0.0 
+99773  python3.12  0.0 
+99508  coreduetd   0.0 
+99497  replicatord 0.0 
+=== after base p1024 t10 b1 2026-12-06 22:24:16
+22:24  up 6 days, 10:22, 54 users, load averages: 9.86 7.46 7.03
+PID    COMMAND     %CPU
+99988  2.1.336     0.0 
+99976  bash        0.0 
+99974  login       0.0 
+99800  python3.12  0.0 
+99774  caffeinate  0.0 
+99773  python3.12  0.0 
+99508  coreduetd   0.0 
+99497  replicatord 0.0 
+=== before new p1024 t10 b1 2026-12-06 22:24:16
+22:24  up 6 days, 10:22, 54 users, load averages: 9.86 7.46 7.03
+PID    COMMAND     %CPU
+99988  2.1.336     0.0 
+99976  bash        0.0 
+99974  login       0.0 
+99800  python3.12  0.0 
+99774  caffeinate  0.0 
+99773  python3.12  0.0 
+99508  coreduetd   0.0 
+99497  replicatord 0.0 
+=== after new p1024 t10 b1 2026-12-06 22:24:54
+22:24  up 6 days, 10:23, 54 users, load averages: 10.82 7.90 7.20
+PID    COMMAND     %CPU
+99988  2.1.336     0.0 
+99976  bash        0.0 
+99974  login       0.0 
+99800  python3.12  0.0 
+99774  caffeinate  0.0 
+99773  python3.12  0.0 
+99508  coreduetd   0.0 
+99497  replicatord 0.0 
+=== before base p2048 t4 b1 2026-12-06 22:24:54
+22:24  up 6 days, 10:23, 54 users, load averages: 10.82 7.90 7.20
+PID    COMMAND     %CPU
+99988  2.1.336     0.0 
+99976  bash        0.0 
+99974  login       0.0 
+99800  python3.12  0.0 
+99774  caffeinate  0.0 
+99773  python3.12  0.0 
+99508  coreduetd   0.0 
+99497  replicatord 0.0 
+=== after base p2048 t4 b1 2026-12-06 22:26:52
+22:26  up 6 days, 10:24, 54 users, load averages: 7.57 7.43 7.09
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99495  duetexpertd      0.0 
+99387  IMDPersistenceAg 0.0 
+=== before new p2048 t4 b1 2026-12-06 22:26:53
+22:26  up 6 days, 10:25, 54 users, load averages: 7.57 7.43 7.09
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99495  duetexpertd      0.0 
+99387  IMDPersistenceAg 0.0 
+=== after new p2048 t4 b1 2026-12-06 22:28:54
+22:28  up 6 days, 10:27, 54 users, load averages: 8.31 7.76 7.26
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99387  IMDPersistenceAg 0.0 
+98909  biomed           0.0 
+=== before base p2048 t10 b1 2026-12-06 22:28:55
+22:28  up 6 days, 10:27, 54 users, load averages: 8.31 7.76 7.26
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+99387  IMDPersistenceAg 0.0 
+98909  biomed           0.0 
+=== after base p2048 t10 b1 2026-12-06 22:30:49
+22:30  up 6 days, 10:28, 54 users, load averages: 18.69 11.38 8.72
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98909  biomed           0.0 
+98802  networkservicepr 0.0 
+=== before new p2048 t10 b1 2026-12-06 22:30:49
+22:30  up 6 days, 10:28, 54 users, load averages: 18.69 11.38 8.72
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98909  biomed           0.0 
+98802  networkservicepr 0.0 
+=== after new p2048 t10 b1 2026-12-06 22:33:05
+22:33  up 6 days, 10:31, 54 users, load averages: 16.43 12.88 9.70
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p512 t4 b2 2026-12-06 22:33:05
+22:33  up 6 days, 10:31, 54 users, load averages: 16.43 12.88 9.70
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p512 t4 b2 2026-12-06 22:33:37
+22:33  up 6 days, 10:31, 54 users, load averages: 13.77 12.57 9.70
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p512 t4 b2 2026-12-06 22:33:37
+22:33  up 6 days, 10:31, 54 users, load averages: 13.77 12.57 9.70
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p512 t4 b2 2026-12-06 22:34:06
+22:34  up 6 days, 10:32, 54 users, load averages: 11.80 12.20 9.66
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p512 t10 b2 2026-12-06 22:34:07
+22:34  up 6 days, 10:32, 54 users, load averages: 11.80 12.20 9.66
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p512 t10 b2 2026-12-06 22:34:31
+22:34  up 6 days, 10:32, 54 users, load averages: 12.92 12.40 9.80
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p512 t10 b2 2026-12-06 22:34:32
+22:34  up 6 days, 10:32, 54 users, load averages: 12.92 12.40 9.80
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p512 t10 b2 2026-12-06 22:34:59
+22:34  up 6 days, 10:33, 54 users, load averages: 15.77 13.04 10.10
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p1024 t4 b2 2026-12-06 22:34:59
+22:34  up 6 days, 10:33, 54 users, load averages: 15.77 13.04 10.10
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p1024 t4 b2 2026-12-06 22:35:57
+22:35  up 6 days, 10:34, 54 users, load averages: 13.68 12.95 10.26
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p1024 t4 b2 2026-12-06 22:35:58
+22:35  up 6 days, 10:34, 54 users, load averages: 13.68 12.95 10.26
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p1024 t4 b2 2026-12-06 22:36:53
+22:36  up 6 days, 10:35, 54 users, load averages: 9.54 11.95 10.06
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p1024 t10 b2 2026-12-06 22:36:54
+22:36  up 6 days, 10:35, 54 users, load averages: 9.54 11.95 10.06
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p1024 t10 b2 2026-12-06 22:37:36
+22:37  up 6 days, 10:35, 54 users, load averages: 12.71 12.50 10.36
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p1024 t10 b2 2026-12-06 22:37:36
+22:37  up 6 days, 10:35, 54 users, load averages: 12.71 12.50 10.36
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p1024 t10 b2 2026-12-06 22:38:28
+22:38  up 6 days, 10:36, 54 users, load averages: 16.19 13.22 10.74
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p2048 t4 b2 2026-12-06 22:38:28
+22:38  up 6 days, 10:36, 54 users, load averages: 16.19 13.22 10.74
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p2048 t4 b2 2026-12-06 22:40:54
+22:40  up 6 days, 10:39, 54 users, load averages: 8.29 11.14 10.28
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p2048 t4 b2 2026-12-06 22:40:54
+22:40  up 6 days, 10:39, 54 users, load averages: 8.29 11.14 10.28
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p2048 t4 b2 2026-12-06 22:43:26
+22:43  up 6 days, 10:41, 54 users, load averages: 12.47 11.47 10.52
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p2048 t10 b2 2026-12-06 22:43:26
+22:43  up 6 days, 10:41, 54 users, load averages: 12.47 11.47 10.52
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p2048 t10 b2 2026-12-06 22:45:41
+22:45  up 6 days, 10:43, 54 users, load averages: 17.49 14.50 11.92
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p2048 t10 b2 2026-12-06 22:45:42
+22:45  up 6 days, 10:43, 54 users, load averages: 17.49 14.50 11.92
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p2048 t10 b2 2026-12-06 22:47:58
+22:47  up 6 days, 10:46, 54 users, load averages: 18.77 15.62 12.73
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p512 t4 b3 2026-12-06 22:47:58
+22:47  up 6 days, 10:46, 54 users, load averages: 18.77 15.62 12.73
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p512 t4 b3 2026-12-06 22:48:28
+22:48  up 6 days, 10:46, 54 users, load averages: 15.06 15.04 12.62
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p512 t4 b3 2026-12-06 22:48:28
+22:48  up 6 days, 10:46, 54 users, load averages: 15.06 15.04 12.62
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p512 t4 b3 2026-12-06 22:48:56
+22:48  up 6 days, 10:47, 54 users, load averages: 11.77 14.24 12.41
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p512 t10 b3 2026-12-06 22:48:56
+22:48  up 6 days, 10:47, 54 users, load averages: 11.77 14.24 12.41
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p512 t10 b3 2026-12-06 22:49:18
+22:49  up 6 days, 10:47, 54 users, load averages: 12.93 14.35 12.49
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p512 t10 b3 2026-12-06 22:49:18
+22:49  up 6 days, 10:47, 54 users, load averages: 12.93 14.35 12.49
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p512 t10 b3 2026-12-06 22:49:39
+22:49  up 6 days, 10:47, 54 users, load averages: 13.59 14.38 12.55
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p1024 t4 b3 2026-12-06 22:49:39
+22:49  up 6 days, 10:47, 54 users, load averages: 13.59 14.38 12.55
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p1024 t4 b3 2026-12-06 22:50:59
+22:50  up 6 days, 10:49, 54 users, load averages: 8.36 12.61 12.04
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p1024 t4 b3 2026-12-06 22:51:00
+22:51  up 6 days, 10:49, 54 users, load averages: 8.36 12.61 12.04
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p1024 t4 b3 2026-12-06 22:52:03
+22:52  up 6 days, 10:50, 54 users, load averages: 7.07 11.47 11.65
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p1024 t10 b3 2026-12-06 22:52:04
+22:52  up 6 days, 10:50, 54 users, load averages: 7.07 11.47 11.65
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p1024 t10 b3 2026-12-06 22:52:49
+22:52  up 6 days, 10:50, 54 users, load averages: 10.53 11.73 11.74
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p1024 t10 b3 2026-12-06 22:52:49
+22:52  up 6 days, 10:50, 54 users, load averages: 10.53 11.73 11.74
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p1024 t10 b3 2026-12-06 22:53:35
+22:53  up 6 days, 10:51, 54 users, load averages: 12.86 12.20 11.91
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p2048 t4 b3 2026-12-06 22:53:36
+22:53  up 6 days, 10:51, 54 users, load averages: 12.07 12.05 11.86
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p2048 t4 b3 2026-12-06 22:55:54
+22:55  up 6 days, 10:54, 54 users, load averages: 8.24 10.82 11.41
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p2048 t4 b3 2026-12-06 22:55:55
+22:55  up 6 days, 10:54, 54 users, load averages: 8.24 10.82 11.41
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p2048 t4 b3 2026-12-06 22:58:52
+22:58  up 6 days, 10:56, 54 users, load averages: 8.54 10.01 10.96
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p2048 t10 b3 2026-12-06 22:58:52
+22:58  up 6 days, 10:56, 54 users, load averages: 8.54 10.01 10.96
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p2048 t10 b3 2026-12-06 23:01:02
+23:01  up 6 days, 10:59, 54 users, load averages: 16.09 12.53 11.85
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p2048 t10 b3 2026-12-06 23:01:03
+23:01  up 6 days, 10:59, 54 users, load averages: 16.09 12.53 11.85
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p2048 t10 b3 2026-12-06 23:02:56
+23:02  up 6 days, 11:01, 54 users, load averages: 19.78 14.68 12.76
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p512 t4 b4 2026-12-06 23:02:57
+23:02  up 6 days, 11:01, 54 users, load averages: 19.78 14.68 12.76
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p512 t4 b4 2026-12-06 23:03:24
+23:03  up 6 days, 11:01, 54 users, load averages: 16.09 14.22 12.65
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p512 t4 b4 2026-12-06 23:03:25
+23:03  up 6 days, 11:01, 54 users, load averages: 16.09 14.22 12.65
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p512 t4 b4 2026-12-06 23:03:52
+23:03  up 6 days, 11:01, 54 users, load averages: 13.29 13.72 12.52
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p512 t10 b4 2026-12-06 23:03:52
+23:03  up 6 days, 11:01, 54 users, load averages: 13.29 13.72 12.52
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p512 t10 b4 2026-12-06 23:04:27
+23:04  up 6 days, 11:02, 54 users, load averages: 15.65 14.26 12.77
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p512 t10 b4 2026-12-06 23:04:28
+23:04  up 6 days, 11:02, 54 users, load averages: 15.65 14.26 12.77
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p512 t10 b4 2026-12-06 23:04:56
+23:04  up 6 days, 11:03, 54 users, load averages: 14.51 14.18 12.79
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p1024 t4 b4 2026-12-06 23:04:57
+23:04  up 6 days, 11:03, 54 users, load averages: 14.51 14.18 12.79
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p1024 t4 b4 2026-12-06 23:05:55
+23:05  up 6 days, 11:04, 54 users, load averages: 10.90 13.19 12.51
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p1024 t4 b4 2026-12-06 23:05:55
+23:05  up 6 days, 11:04, 54 users, load averages: 10.90 13.19 12.51
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p1024 t4 b4 2026-12-06 23:06:50
+23:06  up 6 days, 11:04, 54 users, load averages: 7.84 11.94 12.08
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p1024 t10 b4 2026-12-06 23:06:50
+23:06  up 6 days, 11:04, 54 users, load averages: 7.84 11.94 12.08
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p1024 t10 b4 2026-12-06 23:07:33
+23:07  up 6 days, 11:05, 54 users, load averages: 9.94 11.93 12.07
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p1024 t10 b4 2026-12-06 23:07:33
+23:07  up 6 days, 11:05, 54 users, load averages: 9.94 11.93 12.07
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p1024 t10 b4 2026-12-06 23:08:17
+23:08  up 6 days, 11:06, 54 users, load averages: 10.42 11.77 12.00
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p2048 t4 b4 2026-12-06 23:08:17
+23:08  up 6 days, 11:06, 54 users, load averages: 10.42 11.77 12.00
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p2048 t4 b4 2026-12-06 23:10:20
+23:10  up 6 days, 11:08, 54 users, load averages: 8.75 10.54 11.47
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p2048 t4 b4 2026-12-06 23:10:20
+23:10  up 6 days, 11:08, 54 users, load averages: 8.75 10.54 11.47
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p2048 t4 b4 2026-12-06 23:12:35
+23:12  up 6 days, 11:10, 54 users, load averages: 7.59 9.32 10.83
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p2048 t10 b4 2026-12-06 23:12:35
+23:12  up 6 days, 11:10, 54 users, load averages: 7.59 9.32 10.83
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p2048 t10 b4 2026-12-06 23:14:25
+23:14  up 6 days, 11:12, 54 users, load averages: 13.48 11.13 11.37
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p2048 t10 b4 2026-12-06 23:14:25
+23:14  up 6 days, 11:12, 54 users, load averages: 13.48 11.13 11.37
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p2048 t10 b4 2026-12-06 23:16:06
+23:16  up 6 days, 11:14, 54 users, load averages: 16.79 13.19 12.15
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p512 t4 b5 2026-12-06 23:16:06
+23:16  up 6 days, 11:14, 54 users, load averages: 16.79 13.19 12.15
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p512 t4 b5 2026-12-06 23:16:41
+23:16  up 6 days, 11:14, 54 users, load averages: 13.06 12.62 11.98
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p512 t4 b5 2026-12-06 23:16:42
+23:16  up 6 days, 11:14, 54 users, load averages: 12.34 12.48 11.94
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p512 t4 b5 2026-12-06 23:17:12
+23:17  up 6 days, 11:15, 54 users, load averages: 11.00 12.15 11.84
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p512 t10 b5 2026-12-06 23:17:13
+23:17  up 6 days, 11:15, 54 users, load averages: 11.00 12.15 11.84
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p512 t10 b5 2026-12-06 23:17:41
+23:17  up 6 days, 11:15, 54 users, load averages: 16.39 13.29 12.25
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p512 t10 b5 2026-12-06 23:17:41
+23:17  up 6 days, 11:15, 54 users, load averages: 16.39 13.29 12.25
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p512 t10 b5 2026-12-06 23:18:08
+23:18  up 6 days, 11:16, 54 users, load averages: 17.76 13.90 12.51
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p1024 t4 b5 2026-12-06 23:18:09
+23:18  up 6 days, 11:16, 54 users, load averages: 17.76 13.90 12.51
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p1024 t4 b5 2026-12-06 23:19:02
+23:19  up 6 days, 11:17, 54 users, load averages: 12.62 13.17 12.32
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p1024 t4 b5 2026-12-06 23:19:02
+23:19  up 6 days, 11:17, 54 users, load averages: 11.85 13.00 12.27
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p1024 t4 b5 2026-12-06 23:19:51
+23:19  up 6 days, 11:17, 54 users, load averages: 9.24 12.16 11.99
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p1024 t10 b5 2026-12-06 23:19:51
+23:19  up 6 days, 11:17, 54 users, load averages: 9.24 12.16 11.99
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p1024 t10 b5 2026-12-06 23:20:34
+23:20  up 6 days, 11:18, 54 users, load averages: 11.12 12.28 12.05
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p1024 t10 b5 2026-12-06 23:20:34
+23:20  up 6 days, 11:18, 54 users, load averages: 11.12 12.28 12.05
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p1024 t10 b5 2026-12-06 23:21:16
+23:21  up 6 days, 11:19, 54 users, load averages: 12.06 12.31 12.06
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p2048 t4 b5 2026-12-06 23:21:16
+23:21  up 6 days, 11:19, 54 users, load averages: 12.06 12.31 12.06
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p2048 t4 b5 2026-12-06 23:23:16
+23:23  up 6 days, 11:21, 54 users, load averages: 8.08 10.75 11.48
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p2048 t4 b5 2026-12-06 23:23:16
+23:23  up 6 days, 11:21, 54 users, load averages: 8.08 10.75 11.48
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p2048 t4 b5 2026-12-06 23:25:18
+23:25  up 6 days, 11:23, 54 users, load averages: 7.89 9.63 10.92
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before base p2048 t10 b5 2026-12-06 23:25:18
+23:25  up 6 days, 11:23, 54 users, load averages: 7.89 9.63 10.92
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after base p2048 t10 b5 2026-12-06 23:27:03
+23:27  up 6 days, 11:25, 54 users, load averages: 13.91 11.18 11.36
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== before new p2048 t10 b5 2026-12-06 23:27:03
+23:27  up 6 days, 11:25, 54 users, load averages: 13.91 11.18 11.36
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+=== after new p2048 t10 b5 2026-12-06 23:29:01
+23:29  up 6 days, 11:27, 54 users, load averages: 20.16 14.76 12.78
+PID    COMMAND          %CPU
+99988  2.1.336          0.0 
+99976  bash             0.0 
+99974  login            0.0 
+99800  python3.12       0.0 
+99774  caffeinate       0.0 
+99773  python3.12       0.0 
+98632  node             0.0 
+98631  codebase-memory- 0.0 
+ALLDONE

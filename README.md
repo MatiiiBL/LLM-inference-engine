@@ -451,6 +451,11 @@ The results of 2026-12-06 are in
 [`bench/results/spec-paged-2026-12-06.md`](bench/results/spec-paged-2026-12-06.md)
 (tables, method and noise) and the `.jsonl` next to it (raw lines).
 
+The base-vs-new night run for the attention pairing, split-K and BF16 KV
+cache work is in
+[`bench/results/perf-2026-12-06.md`](bench/results/perf-2026-12-06.md)
+(charts, raw logs, and which gains survived the noise).
+
 ## Working on a module
 
 Each module is owned by one workflow with its own file in

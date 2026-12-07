@@ -1,0 +1,22 @@
+## before 2026-12-06 22:03:25
+22:03  up 6 days, 10:01, 54 users, load averages: 9.28 8.29 8.03
+  PID  %CPU COMM
+99773  38.6 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799  13.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+65747   3.2 claude
+  263   2.7 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+63147   2.3 claude
+89881   1.6 claude
+  751   1.4 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.59 s; bf16 weights (auto: exact in bf16), 269.1 MB; up to 10 threads, 4 for small calls; f32 KV cache, 11.8 MB
+minillm: stopped at max-tokens after 128 tokens; prompt 127 tokens, first token after 0.08 s, 152.6 tok/s after that
+## after 2026-12-06 22:03:27
+22:03  up 6 days, 10:01, 54 users, load averages: 9.28 8.29 8.03
+  PID  %CPU COMM
+99773  23.3 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+ 7863   3.7 claude
+ 1482   3.3 claude
+39072   3.3 claude
+71799   2.9 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+27074   2.3 claude
+  264   2.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared

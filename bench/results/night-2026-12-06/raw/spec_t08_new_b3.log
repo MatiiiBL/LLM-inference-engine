@@ -1,0 +1,183 @@
+# PRE Sun Dec  6 23:47:01 EST 2026 23:47  up 6 days, 11:45, 54 users, load averages: 6.76 7.29 8.77
+#   PID  %CPU COMM
+# 99773  71.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+# 17346  48.0 /usr/libexec/appleaccountd
+# 17343  47.4 /System/Library/Frameworks/AudioToolbox.framework/XPCServices/CarbonComponentScannerXPC.xpc/Contents/MacOS/CarbonComponentScannerXPC
+# 17339  33.5 /System/Library/PrivateFrameworks/ScreenTimeSettingsFoundation.framework/Versions/A/ScreenTimeSettingsAgent
+# 17350  29.6 /System/Library/Frameworks/ManagedSettings.framework/Versions/A/ManagedSettingsAgent
+# 17348  27.4 /usr/libexec/assessmentagent
+# 71799  25.0 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+minillm_bench_spec: f32 target, q8_0 draft, 4 thread(s), 64 tokens per run, 3 round(s), temperature 0.8
+
+pass cost, in f32 target decode passes (11.91 ms at a 62-token context):
+  forward_all of m tokens:  m=2 1.27  m=3 1.76  m=4 2.04  m=5 2.01  m=6 1.79  m=7 2.44  m=8 2.27  m=9 2.35
+  q8_0 draft decode pass:  c = 0.671
+
+== prose prompt (40 tokens), 64 new tokens, median of 3 rounds, seeds 43 to 45 ==
+
+                 tok/s   end2end   decode   accept  tok/pass  drafts/step  predicted  ids
+plain             60.3     1.00x    1.00x
+q8_0 k=1          50.3     0.83x    0.89x    0.990      1.98         0.99      1.02x  -
+q8_0 k=4          69.6     1.15x    1.26x    0.938      4.57         3.81      1.00x  -
+    acceptance by depth: 0.98 0.95 1.00 1.00
+q8_0 k=8          71.1     1.18x    1.36x    0.928      8.00         7.54      1.08x  -
+    acceptance by depth: 0.96 1.00 1.00 0.95 1.00 1.00 1.00 1.00
+ngram k=1         54.8     0.91x    0.89x    0.257      1.10         0.00      1.10x  -
+ngram k=4         54.0     0.90x    0.88x    0.062      1.10         0.00      0.63x  -
+    acceptance by depth: 0.12 0.56 0.60 0.33
+ngram k=8         40.6     0.67x    0.65x    0.034      1.10         0.00      0.54x  -
+    acceptance by depth: 0.12 0.56 0.60 0.33
+
+== code prompt (62 tokens), 64 new tokens, median of 3 rounds, seeds 43 to 45 ==
+
+                 tok/s   end2end   decode   accept  tok/pass  drafts/step  predicted  ids
+plain             61.6     1.00x    1.00x
+q8_0 k=1          59.6     0.97x    1.11x    1.000      2.00         1.00      1.03x  -
+q8_0 k=4          61.5     1.00x    1.14x    0.981      4.80         3.88      1.04x  -
+    acceptance by depth: 1.00 0.97 1.00 1.00
+q8_0 k=8          59.6     0.97x    1.05x    0.988      8.00         7.08      1.14x  -
+    acceptance by depth: 1.00 1.00 1.00 1.00 1.00 1.00 0.95 1.00
+ngram k=1         68.4     1.11x    1.13x    0.440      1.30         0.00      1.02x  -
+ngram k=4         56.2     0.91x    0.90x    0.205      1.43         0.00      0.81x  -
+    acceptance by depth: 0.32 0.71 0.65 0.60
+ngram k=8         73.7     1.20x    1.23x    0.189      1.92         0.00      1.07x  -
+    acceptance by depth: 0.36 0.73 0.63 0.92 0.80 1.00 0.71 1.00
+
+== json prompt (92 tokens), 64 new tokens, median of 3 rounds, seeds 43 to 45 ==
+
+                 tok/s   end2end   decode   accept  tok/pass  drafts/step  predicted  ids
+plain             50.1     1.00x    1.00x
+q8_0 k=1          45.1     0.90x    0.96x    1.000      2.00         1.00      1.03x  -
+q8_0 k=4          54.5     1.09x    1.23x    0.974      4.80         3.90      1.04x  -
+    acceptance by depth: 0.97 1.00 1.00 1.00
+q8_0 k=8          55.1     1.10x    1.23x    1.000      8.00         7.00      1.15x  -
+    acceptance by depth: 1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00
+ngram k=1         76.8     1.53x    1.59x    0.539      1.27         0.00      1.00x  -
+ngram k=4         78.0     1.56x    1.62x    0.529      2.06         0.00      1.17x  -
+    acceptance by depth: 0.90 0.64 0.56 1.00
+ngram k=8         56.0     1.12x    1.06x    0.251      1.78         0.00      0.87x  -
+    acceptance by depth: 0.70 0.57 0.47 1.00 0.67 0.50 0.67 0.00
+
+memory (KV caches sized for 156 positions):
+  f32 target: weights 513.1 MiB, KV cache 6.9 MiB
+  q8_0 draft: weights 136.4 MiB, KV cache 6.9 MiB (+28% of the target's)
+  peak RSS: 543.4 MiB with the target alone, 678.5 MiB with everything
+
+BENCH {"name":"spec.verify_cost.m2","threads":4,"target":"f32","temperature":0.8,"value":1.27257,"unit":"x","iterations":3}
+BENCH {"name":"spec.verify_cost.m3","threads":4,"target":"f32","temperature":0.8,"value":1.7599,"unit":"x","iterations":3}
+BENCH {"name":"spec.verify_cost.m4","threads":4,"target":"f32","temperature":0.8,"value":2.03973,"unit":"x","iterations":3}
+BENCH {"name":"spec.verify_cost.m5","threads":4,"target":"f32","temperature":0.8,"value":2.00519,"unit":"x","iterations":3}
+BENCH {"name":"spec.verify_cost.m6","threads":4,"target":"f32","temperature":0.8,"value":1.78854,"unit":"x","iterations":3}
+BENCH {"name":"spec.verify_cost.m7","threads":4,"target":"f32","temperature":0.8,"value":2.44471,"unit":"x","iterations":3}
+BENCH {"name":"spec.verify_cost.m8","threads":4,"target":"f32","temperature":0.8,"value":2.27395,"unit":"x","iterations":3}
+BENCH {"name":"spec.verify_cost.m9","threads":4,"target":"f32","temperature":0.8,"value":2.35139,"unit":"x","iterations":3}
+BENCH {"name":"spec.draft_cost.q8_0","threads":4,"target":"f32","temperature":0.8,"value":0.670857,"unit":"x","iterations":3}
+BENCH {"name":"spec.tok_s.plain.prose","threads":4,"target":"f32","temperature":0.8,"value":60.3276,"unit":"tok/s","iterations":3}
+BENCH {"name":"spec.speedup.q8_0.k1.prose","threads":4,"target":"f32","temperature":0.8,"value":0.833653,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.q8_0.k1.prose","threads":4,"target":"f32","temperature":0.8,"value":0.893899,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.q8_0.k1.prose","threads":4,"target":"f32","temperature":0.8,"value":1.02214,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.q8_0.k1.prose","threads":4,"target":"f32","temperature":0.8,"value":0.989583,"unit":"ratio","iterations":96}
+BENCH {"name":"spec.tokens_per_pass.q8_0.k1.prose","threads":4,"target":"f32","temperature":0.8,"value":1.97938,"unit":"tokens","iterations":97}
+BENCH {"name":"spec.speedup.q8_0.k4.prose","threads":4,"target":"f32","temperature":0.8,"value":1.1538,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.q8_0.k4.prose","threads":4,"target":"f32","temperature":0.8,"value":1.26417,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.q8_0.k4.prose","threads":4,"target":"f32","temperature":0.8,"value":1.00232,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.q8_0.k4.prose","threads":4,"target":"f32","temperature":0.8,"value":0.9375,"unit":"ratio","iterations":160}
+BENCH {"name":"spec.tokens_per_pass.q8_0.k4.prose","threads":4,"target":"f32","temperature":0.8,"value":4.57143,"unit":"tokens","iterations":42}
+BENCH {"name":"spec.speedup.q8_0.k8.prose","threads":4,"target":"f32","temperature":0.8,"value":1.17797,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.q8_0.k8.prose","threads":4,"target":"f32","temperature":0.8,"value":1.35741,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.q8_0.k8.prose","threads":4,"target":"f32","temperature":0.8,"value":1.07951,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.q8_0.k8.prose","threads":4,"target":"f32","temperature":0.8,"value":0.928177,"unit":"ratio","iterations":181}
+BENCH {"name":"spec.tokens_per_pass.q8_0.k8.prose","threads":4,"target":"f32","temperature":0.8,"value":8,"unit":"tokens","iterations":24}
+BENCH {"name":"spec.speedup.ngram.k1.prose","threads":4,"target":"f32","temperature":0.8,"value":0.907718,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.ngram.k1.prose","threads":4,"target":"f32","temperature":0.8,"value":0.891372,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.ngram.k1.prose","threads":4,"target":"f32","temperature":0.8,"value":1.10345,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.ngram.k1.prose","threads":4,"target":"f32","temperature":0.8,"value":0.257143,"unit":"ratio","iterations":70}
+BENCH {"name":"spec.tokens_per_pass.ngram.k1.prose","threads":4,"target":"f32","temperature":0.8,"value":1.10345,"unit":"tokens","iterations":174}
+BENCH {"name":"spec.speedup.ngram.k4.prose","threads":4,"target":"f32","temperature":0.8,"value":0.895248,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.ngram.k4.prose","threads":4,"target":"f32","temperature":0.8,"value":0.877696,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.ngram.k4.prose","threads":4,"target":"f32","temperature":0.8,"value":0.626997,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.ngram.k4.prose","threads":4,"target":"f32","temperature":0.8,"value":0.0618557,"unit":"ratio","iterations":291}
+BENCH {"name":"spec.tokens_per_pass.ngram.k4.prose","threads":4,"target":"f32","temperature":0.8,"value":1.10345,"unit":"tokens","iterations":174}
+BENCH {"name":"spec.speedup.ngram.k8.prose","threads":4,"target":"f32","temperature":0.8,"value":0.672876,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.ngram.k8.prose","threads":4,"target":"f32","temperature":0.8,"value":0.648707,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.ngram.k8.prose","threads":4,"target":"f32","temperature":0.8,"value":0.540978,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.ngram.k8.prose","threads":4,"target":"f32","temperature":0.8,"value":0.0336449,"unit":"ratio","iterations":535}
+BENCH {"name":"spec.tokens_per_pass.ngram.k8.prose","threads":4,"target":"f32","temperature":0.8,"value":1.10345,"unit":"tokens","iterations":174}
+BENCH {"name":"spec.tok_s.plain.code","threads":4,"target":"f32","temperature":0.8,"value":61.6123,"unit":"tok/s","iterations":3}
+BENCH {"name":"spec.speedup.q8_0.k1.code","threads":4,"target":"f32","temperature":0.8,"value":0.967158,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.q8_0.k1.code","threads":4,"target":"f32","temperature":0.8,"value":1.11404,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.q8_0.k1.code","threads":4,"target":"f32","temperature":0.8,"value":1.02911,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.q8_0.k1.code","threads":4,"target":"f32","temperature":0.8,"value":1,"unit":"ratio","iterations":96}
+BENCH {"name":"spec.tokens_per_pass.q8_0.k1.code","threads":4,"target":"f32","temperature":0.8,"value":2,"unit":"tokens","iterations":96}
+BENCH {"name":"spec.speedup.q8_0.k4.code","threads":4,"target":"f32","temperature":0.8,"value":0.997728,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.q8_0.k4.code","threads":4,"target":"f32","temperature":0.8,"value":1.13793,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.q8_0.k4.code","threads":4,"target":"f32","temperature":0.8,"value":1.0424,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.q8_0.k4.code","threads":4,"target":"f32","temperature":0.8,"value":0.980645,"unit":"ratio","iterations":155}
+BENCH {"name":"spec.tokens_per_pass.q8_0.k4.code","threads":4,"target":"f32","temperature":0.8,"value":4.8,"unit":"tokens","iterations":40}
+BENCH {"name":"spec.speedup.q8_0.k8.code","threads":4,"target":"f32","temperature":0.8,"value":0.967968,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.q8_0.k8.code","threads":4,"target":"f32","temperature":0.8,"value":1.04824,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.q8_0.k8.code","threads":4,"target":"f32","temperature":0.8,"value":1.13865,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.q8_0.k8.code","threads":4,"target":"f32","temperature":0.8,"value":0.988235,"unit":"ratio","iterations":170}
+BENCH {"name":"spec.tokens_per_pass.q8_0.k8.code","threads":4,"target":"f32","temperature":0.8,"value":8,"unit":"tokens","iterations":24}
+BENCH {"name":"spec.speedup.ngram.k1.code","threads":4,"target":"f32","temperature":0.8,"value":1.11051,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.ngram.k1.code","threads":4,"target":"f32","temperature":0.8,"value":1.12898,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.ngram.k1.code","threads":4,"target":"f32","temperature":0.8,"value":1.01943,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.ngram.k1.code","threads":4,"target":"f32","temperature":0.8,"value":0.44,"unit":"ratio","iterations":100}
+BENCH {"name":"spec.tokens_per_pass.ngram.k1.code","threads":4,"target":"f32","temperature":0.8,"value":1.2973,"unit":"tokens","iterations":148}
+BENCH {"name":"spec.speedup.ngram.k4.code","threads":4,"target":"f32","temperature":0.8,"value":0.91149,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.ngram.k4.code","threads":4,"target":"f32","temperature":0.8,"value":0.900409,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.ngram.k4.code","threads":4,"target":"f32","temperature":0.8,"value":0.81416,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.ngram.k4.code","threads":4,"target":"f32","temperature":0.8,"value":0.204947,"unit":"ratio","iterations":283}
+BENCH {"name":"spec.tokens_per_pass.ngram.k4.code","threads":4,"target":"f32","temperature":0.8,"value":1.43284,"unit":"tokens","iterations":134}
+BENCH {"name":"spec.speedup.ngram.k8.code","threads":4,"target":"f32","temperature":0.8,"value":1.19538,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.ngram.k8.code","threads":4,"target":"f32","temperature":0.8,"value":1.23164,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.ngram.k8.code","threads":4,"target":"f32","temperature":0.8,"value":1.0735,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.ngram.k8.code","threads":4,"target":"f32","temperature":0.8,"value":0.188912,"unit":"ratio","iterations":487}
+BENCH {"name":"spec.tokens_per_pass.ngram.k8.code","threads":4,"target":"f32","temperature":0.8,"value":1.92,"unit":"tokens","iterations":100}
+BENCH {"name":"spec.tok_s.plain.json","threads":4,"target":"f32","temperature":0.8,"value":50.1269,"unit":"tok/s","iterations":3}
+BENCH {"name":"spec.speedup.q8_0.k1.json","threads":4,"target":"f32","temperature":0.8,"value":0.899551,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.q8_0.k1.json","threads":4,"target":"f32","temperature":0.8,"value":0.955559,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.q8_0.k1.json","threads":4,"target":"f32","temperature":0.8,"value":1.02911,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.q8_0.k1.json","threads":4,"target":"f32","temperature":0.8,"value":1,"unit":"ratio","iterations":96}
+BENCH {"name":"spec.tokens_per_pass.q8_0.k1.json","threads":4,"target":"f32","temperature":0.8,"value":2,"unit":"tokens","iterations":96}
+BENCH {"name":"spec.speedup.q8_0.k4.json","threads":4,"target":"f32","temperature":0.8,"value":1.08746,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.q8_0.k4.json","threads":4,"target":"f32","temperature":0.8,"value":1.23053,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.q8_0.k4.json","threads":4,"target":"f32","temperature":0.8,"value":1.03862,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.q8_0.k4.json","threads":4,"target":"f32","temperature":0.8,"value":0.974359,"unit":"ratio","iterations":156}
+BENCH {"name":"spec.tokens_per_pass.q8_0.k4.json","threads":4,"target":"f32","temperature":0.8,"value":4.8,"unit":"tokens","iterations":40}
+BENCH {"name":"spec.speedup.q8_0.k8.json","threads":4,"target":"f32","temperature":0.8,"value":1.09833,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.q8_0.k8.json","threads":4,"target":"f32","temperature":0.8,"value":1.22921,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.q8_0.k8.json","threads":4,"target":"f32","temperature":0.8,"value":1.14778,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.q8_0.k8.json","threads":4,"target":"f32","temperature":0.8,"value":1,"unit":"ratio","iterations":168}
+BENCH {"name":"spec.tokens_per_pass.q8_0.k8.json","threads":4,"target":"f32","temperature":0.8,"value":8,"unit":"tokens","iterations":24}
+BENCH {"name":"spec.speedup.ngram.k1.json","threads":4,"target":"f32","temperature":0.8,"value":1.53187,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.ngram.k1.json","threads":4,"target":"f32","temperature":0.8,"value":1.59171,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.ngram.k1.json","threads":4,"target":"f32","temperature":0.8,"value":0.999175,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.ngram.k1.json","threads":4,"target":"f32","temperature":0.8,"value":0.539474,"unit":"ratio","iterations":76}
+BENCH {"name":"spec.tokens_per_pass.ngram.k1.json","threads":4,"target":"f32","temperature":0.8,"value":1.27152,"unit":"tokens","iterations":151}
+BENCH {"name":"spec.speedup.ngram.k4.json","threads":4,"target":"f32","temperature":0.8,"value":1.55682,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.ngram.k4.json","threads":4,"target":"f32","temperature":0.8,"value":1.62465,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.ngram.k4.json","threads":4,"target":"f32","temperature":0.8,"value":1.17309,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.ngram.k4.json","threads":4,"target":"f32","temperature":0.8,"value":0.529412,"unit":"ratio","iterations":187}
+BENCH {"name":"spec.tokens_per_pass.ngram.k4.json","threads":4,"target":"f32","temperature":0.8,"value":2.06452,"unit":"tokens","iterations":93}
+BENCH {"name":"spec.speedup.ngram.k8.json","threads":4,"target":"f32","temperature":0.8,"value":1.11711,"unit":"x","iterations":3}
+BENCH {"name":"spec.decode_speedup.ngram.k8.json","threads":4,"target":"f32","temperature":0.8,"value":1.06496,"unit":"x","iterations":3}
+BENCH {"name":"spec.predicted_speedup.ngram.k8.json","threads":4,"target":"f32","temperature":0.8,"value":0.871576,"unit":"x","iterations":1}
+BENCH {"name":"spec.acceptance.ngram.k8.json","threads":4,"target":"f32","temperature":0.8,"value":0.251497,"unit":"ratio","iterations":334}
+BENCH {"name":"spec.tokens_per_pass.ngram.k8.json","threads":4,"target":"f32","temperature":0.8,"value":1.77778,"unit":"tokens","iterations":108}
+BENCH {"name":"memory.weights.target_f32","threads":4,"target":"f32","temperature":0.8,"value":513.134,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.kv.target","threads":4,"target":"f32","temperature":0.8,"value":6.85547,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.weights.draft_q8_0","threads":4,"target":"f32","temperature":0.8,"value":136.4,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.kv.draft_q8_0","threads":4,"target":"f32","temperature":0.8,"value":6.85547,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.peak_rss.target_f32","threads":4,"target":"f32","temperature":0.8,"value":543.375,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.peak_rss.with_drafts","threads":4,"target":"f32","temperature":0.8,"value":678.5,"unit":"MiB","iterations":1}
+# exit 0
+# POST Sun Dec  6 23:48:37 EST 2026 23:48  up 6 days, 11:46, 54 users, load averages: 7.59 7.49 8.69
+#   PID  %CPU COMM
+# 19088  14.8 claude
+#   857   8.5 claude
+# 19512   8.1 claude
+# 99773   4.4 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+# 36863   3.9 claude
+# 37480   3.5 claude
+# 17515   3.3 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared

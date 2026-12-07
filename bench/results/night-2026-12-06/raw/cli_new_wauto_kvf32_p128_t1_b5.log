@@ -1,0 +1,22 @@
+## before 2026-12-06 22:13:22
+22:13  up 6 days, 10:11, 54 users, load averages: 7.05 6.90 7.35
+  PID  %CPU COMM
+99773  10.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+27074   8.3 claude
+19512   4.0 claude
+71799   1.1 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+65219   1.1 claude
+  622   1.1 /usr/libexec/runningboardd
+13731   0.8 claude
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.42 s; bf16 weights (auto: exact in bf16), 269.1 MB; 1 thread(s); f32 KV cache, 11.8 MB
+minillm: stopped at max-tokens after 128 tokens; prompt 127 tokens, first token after 0.36 s, 107.6 tok/s after that
+## after 2026-12-06 22:13:24
+22:13  up 6 days, 10:11, 54 users, load averages: 6.72 6.84 7.32
+  PID  %CPU COMM
+33093   1.9 /Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python
+19088   1.8 claude
+63147   1.7 claude
+99988   1.6 claude
+98608   1.5 /System/Library/PrivateFrameworks/CalendarDaemon.framework/Support/calaccessd
+99773   1.4 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+  963   1.2 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd

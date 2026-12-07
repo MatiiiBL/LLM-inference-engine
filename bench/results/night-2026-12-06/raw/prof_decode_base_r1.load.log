@@ -1,0 +1,20 @@
+## before 2026-12-07 00:01:18
+ 0:01  up 6 days, 11:59, 54 users, load averages: 4.99 6.53 7.54
+  PID  %CPU COMM
+19320  38.6 /System/Library/PrivateFrameworks/XprotectFramework.framework/Versions/A/XPCServices/XprotectService.xpc/Contents/MacOS/XprotectService
+99773  14.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+19321   8.8 /System/Library/CoreServices/ReportCrash
+84043   7.1 claude
+19088   5.1 claude
+    1   4.8 /sbin/launchd
+71799   4.7 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+## after 2026-12-07 00:01:31
+ 0:01  up 6 days, 11:59, 54 users, load averages: 6.13 6.71 7.59
+  PID  %CPU COMM
+99773  10.3 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+31110   3.9 claude
+99988   3.1 claude
+ 6947   1.4 claude
+  857   1.3 claude
+21730   1.2 claude
+19088   1.1 claude

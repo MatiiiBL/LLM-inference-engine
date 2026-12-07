@@ -1,0 +1,20 @@
+## before 2026-12-07 00:03:19
+ 0:03  up 6 days, 12:01, 54 users, load averages: 7.39 6.81 7.51
+  PID  %CPU COMM
+99773  10.0 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+31110   7.2 claude
+36863   4.3 claude
+84043   2.5 claude
+10678   2.5 claude
+71799   2.3 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+ 1242   1.8 /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+## after 2026-12-07 00:03:31
+ 0:03  up 6 days, 12:01, 54 users, load averages: 6.75 6.70 7.46
+  PID  %CPU COMM
+ 7733  16.6 claude
+99773  16.4 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+71799   2.3 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+19088   1.4 claude
+ 7948   0.9 claude
+13731   0.8 claude
+65593   0.6 claude

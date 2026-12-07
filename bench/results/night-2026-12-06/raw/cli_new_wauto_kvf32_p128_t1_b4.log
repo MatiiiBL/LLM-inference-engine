@@ -1,0 +1,22 @@
+## before 2026-12-06 22:10:49
+22:10  up 6 days, 10:08, 54 users, load averages: 7.77 7.37 7.59
+  PID  %CPU COMM
+61337  24.8 /Applications/Orca.app/Contents/MacOS/Orca
+99773  15.1 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+88128  10.1 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-3da8d5a5418450243fccc76f5af5cb670f7fa3c4/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+ 1590   8.6 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-c8282480e9c2972615fba876b212ce247631945c/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+71290   8.4 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-0336ff86df54a9000fc7a09fb591a00d7b0e6c69/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+61546   7.4 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-f3de88b3324cdde7401ea99db980f9e876e891dc/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+11391   5.4 claude
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.51 s; bf16 weights (auto: exact in bf16), 269.1 MB; 1 thread(s); f32 KV cache, 11.8 MB
+minillm: stopped at max-tokens after 128 tokens; prompt 127 tokens, first token after 0.38 s, 87.8 tok/s after that
+## after 2026-12-06 22:10:51
+22:10  up 6 days, 10:08, 54 users, load averages: 7.77 7.37 7.59
+  PID  %CPU COMM
+99773  11.2 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+65219   8.0 claude
+71799   4.7 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+61386   3.2 /Applications/Orca.app/Contents/Frameworks/Orca Helper (Renderer).app/Contents/MacOS/Orca Helper (Renderer)
+  808   3.0 /usr/libexec/searchpartyd
+19088   2.5 claude
+61337   2.4 /Applications/Orca.app/Contents/MacOS/Orca

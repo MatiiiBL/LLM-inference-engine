@@ -1,0 +1,22 @@
+## before 2026-12-06 22:08:38
+22:08  up 6 days, 10:06, 54 users, load averages: 8.41 7.90 7.84
+  PID  %CPU COMM
+99773  19.9 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+11234   7.2 claude
+80891   4.4 claude
+ 1287   3.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+ 1464   3.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared
+71799   2.8 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+73471   1.8 claude
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.51 s; q8_0 weights, 143.0 MB; 1 thread(s)
+minillm: stopped at max-tokens after 128 tokens; prompt 2047 tokens, first token after 9.89 s, 54.4 tok/s after that
+## after 2026-12-06 22:08:51
+22:08  up 6 days, 10:06, 54 users, load averages: 7.27 7.67 7.76
+  PID  %CPU COMM
+99773  22.4 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+19206   6.4 claude
+23029   2.4 /usr/libexec/PerfPowerServices
+19088   2.3 claude
+10678   2.2 claude
+ 1013   1.4 /System/Library/PrivateFrameworks/IMCore.framework/imagent.app/Contents/MacOS/imagent
+95928   1.3 claude

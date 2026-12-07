@@ -1,0 +1,22 @@
+## before 2026-12-06 22:12:34
+22:12  up 6 days, 10:10, 54 users, load averages: 5.17 6.63 7.28
+  PID  %CPU COMM
+99773  14.8 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+19088   3.3 claude
+61337   2.4 /Applications/Orca.app/Contents/MacOS/Orca
+65397   1.8 claude
+71799   1.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+73471   1.3 claude
+88633   1.2 claude
+minillm: loaded /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.61 s; bf16 weights (auto: exact in bf16), 269.1 MB; 4 thread(s); bf16 KV cache, 50.1 MB
+minillm: stopped at max-tokens after 128 tokens; prompt 2047 tokens, first token after 4.43 s, 69.2 tok/s after that
+## after 2026-12-06 22:12:41
+22:12  up 6 days, 10:10, 54 users, load averages: 5.64 6.70 7.30
+  PID  %CPU COMM
+ 2582  74.6 /Applications/Orca.app/Contents/Helpers/Orca Agents.app/Contents/MacOS/Orca Agents
+99773  63.3 /Users/matias/orca/workspaces/vla-atlas/scope-and-slice/.venv/bin/python
+98491  12.3 /usr/libexec/wifip2pd
+19088  11.7 claude
+31110  10.7 claude
+  689   9.9 /usr/libexec/airportd
+  622   8.3 /usr/libexec/runningboardd

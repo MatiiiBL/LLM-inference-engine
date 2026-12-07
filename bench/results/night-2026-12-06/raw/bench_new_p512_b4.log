@@ -1,0 +1,50 @@
+## before 2026-12-06 21:50:41
+21:50  up 6 days,  9:48, 54 users, load averages: 7.29 8.32 8.31
+  PID  %CPU COMM
+71799  20.5 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+11558   8.6 claude
+84366   6.8 claude
+ 7733   2.1 claude
+39072   1.5 claude
+11234   1.5 claude
+    1   1.3 /sbin/launchd
+minillm_bench — release build, clang 21.0.0 (clang-2100.4.1.1), 10 hardware threads
+threads kernels run on 1, 4, 10 thread(s) (--threads)
+pool    --threads 0 resolves to 10; calls below the large-work size use at most 4 (hw.nperflevels 2, 4 of 10 hardware threads in the fastest)
+model   /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M: 30 layers, hidden 576, mlp 1536, heads 9/3 x 64, vocab 49152
+shapes  prefill = 512 tokens; decode = 1 token at context 576
+timing  3 samples per measurement after a warm-up; op samples last >= 50 ms
+
+== whole model — 30 layers, 512-token synthetic prompt, greedy decode ==
+
+                           thr         median    +/-            min            max  runs
+prefill (512 tokens)         1    191.1 tok/s  12.8%    155.8 tok/s    204.7 tok/s     3
+decode (64 tokens)           1     47.3 tok/s   1.1%     46.4 tok/s     47.5 tok/s     3
+prefill (512 tokens)         4    498.5 tok/s   9.5%    405.2 tok/s    499.7 tok/s     3
+decode (64 tokens)           4     60.4 tok/s   3.7%     56.0 tok/s     60.5 tok/s     3
+prefill (512 tokens)        10    549.9 tok/s   1.0%    546.7 tok/s    557.5 tok/s     3
+decode (64 tokens)          10     52.7 tok/s  12.1%     44.3 tok/s     57.0 tok/s     3
+peak RSS                      559.7 MiB  (load + prefill + decode)
+
+peak RSS of the whole run: 559.7 MiB
+
+8 measurement(s), 0 skipped
+
+BENCH {"name":"model.prefill","threads":1,"value":191.07,"unit":"tok/s","iterations":3,"samples":3,"min":155.798,"max":204.688}
+BENCH {"name":"model.decode","threads":1,"value":47.3376,"unit":"tok/s","iterations":3,"samples":3,"min":46.39,"max":47.4636}
+BENCH {"name":"model.prefill","threads":4,"value":498.473,"unit":"tok/s","iterations":3,"samples":3,"min":405.179,"max":499.713}
+BENCH {"name":"model.decode","threads":4,"value":60.391,"unit":"tok/s","iterations":3,"samples":3,"min":56.0242,"max":60.5486}
+BENCH {"name":"model.prefill","threads":10,"value":549.898,"unit":"tok/s","iterations":3,"samples":3,"min":546.675,"max":557.495}
+BENCH {"name":"model.decode","threads":10,"value":52.6959,"unit":"tok/s","iterations":3,"samples":3,"min":44.268,"max":56.9958}
+BENCH {"name":"memory.peak_rss.model","threads":10,"value":559.734,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.peak_rss.process","threads":10,"value":559.734,"unit":"MiB","iterations":1}
+## after 2026-12-06 21:51:17
+21:51  up 6 days,  9:49, 54 users, load averages: 6.38 8.00 8.20
+  PID  %CPU COMM
+98802  67.9 /usr/libexec/networkserviceproxy
+98299  11.3 /usr/libexec/nehelper
+  594   6.4 /usr/libexec/locationd
+ 1003   4.6 /System/Library/Frameworks/Accounts.framework/Versions/A/Support/accountsd
+    1   2.4 /sbin/launchd
+98332   2.2 /usr/libexec/neagent
+  943   2.1 /usr/libexec/secd

@@ -1,0 +1,50 @@
+## before 2026-12-06 21:41:44
+21:41  up 6 days,  9:39, 54 users, load averages: 9.87 9.47 8.31
+  PID  %CPU COMM
+27074  12.6 claude
+97638  12.4 /System/Library/PrivateFrameworks/ScreenTimeCore.framework/Versions/A/ScreenTimeAgent
+ 7948   7.8 claude
+71799   4.6 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+ 9017   3.9 claude
+19349   3.4 claude
+97643   2.2 /System/Library/PrivateFrameworks/DeviceConfiguration.framework/Versions/A/DeviceConfigurationAgent
+minillm_bench — release build, clang 21.0.0 (clang-2100.4.1.1), 10 hardware threads
+threads kernels run on 1, 4, 10 thread(s) (--threads)
+pool    --threads 0 resolves to 10; calls below the large-work size use at most 4 (hw.nperflevels 2, 4 of 10 hardware threads in the fastest)
+model   /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M: 30 layers, hidden 576, mlp 1536, heads 9/3 x 64, vocab 49152
+shapes  prefill = 512 tokens; decode = 1 token at context 576
+timing  3 samples per measurement after a warm-up; op samples last >= 50 ms
+
+== whole model — 30 layers, 512-token synthetic prompt, greedy decode ==
+
+                           thr         median    +/-            min            max  runs
+prefill (512 tokens)         1    171.8 tok/s   5.5%    160.7 tok/s    179.5 tok/s     3
+decode (64 tokens)           1     45.1 tok/s   8.3%     38.7 tok/s     46.3 tok/s     3
+prefill (512 tokens)         4    494.3 tok/s   5.3%    463.0 tok/s    515.2 tok/s     3
+decode (64 tokens)           4     57.7 tok/s   9.6%     56.0 tok/s     67.1 tok/s     3
+prefill (512 tokens)        10    507.6 tok/s  17.8%    423.5 tok/s    603.8 tok/s     3
+decode (64 tokens)          10     46.6 tok/s   9.7%     46.1 tok/s     55.2 tok/s     3
+peak RSS                      603.5 MiB  (load + prefill + decode)
+
+peak RSS of the whole run: 603.5 MiB
+
+8 measurement(s), 0 skipped
+
+BENCH {"name":"model.prefill","threads":1,"value":171.799,"unit":"tok/s","iterations":3,"samples":3,"min":160.707,"max":179.498}
+BENCH {"name":"model.decode","threads":1,"value":45.0815,"unit":"tok/s","iterations":3,"samples":3,"min":38.7372,"max":46.2566}
+BENCH {"name":"model.prefill","threads":4,"value":494.325,"unit":"tok/s","iterations":3,"samples":3,"min":463.044,"max":515.183}
+BENCH {"name":"model.decode","threads":4,"value":57.6553,"unit":"tok/s","iterations":3,"samples":3,"min":56.0459,"max":67.0978}
+BENCH {"name":"model.prefill","threads":10,"value":507.648,"unit":"tok/s","iterations":3,"samples":3,"min":423.477,"max":603.792}
+BENCH {"name":"model.decode","threads":10,"value":46.603,"unit":"tok/s","iterations":3,"samples":3,"min":46.0835,"max":55.1542}
+BENCH {"name":"memory.peak_rss.model","threads":10,"value":603.516,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.peak_rss.process","threads":10,"value":603.516,"unit":"MiB","iterations":1}
+## after 2026-12-06 21:42:21
+21:42  up 6 days,  9:40, 54 users, load averages: 8.80 9.24 8.28
+  PID  %CPU COMM
+71799  18.4 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+61385  14.2 /Applications/Orca.app/Contents/Frameworks/Orca Helper.app/Contents/MacOS/Orca Helper
+ 1590   2.7 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-c8282480e9c2972615fba876b212ce247631945c/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+ 6947   2.5 claude
+ 1091   2.5 /System/Library/CoreServices/MenuBarAgent.app/Contents/MacOS/MenuBarAgent
+88522   2.3 claude
+61386   2.1 /Applications/Orca.app/Contents/Frameworks/Orca Helper (Renderer).app/Contents/MacOS/Orca Helper (Renderer)

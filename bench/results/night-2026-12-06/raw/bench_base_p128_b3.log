@@ -1,0 +1,50 @@
+## before 2026-12-06 21:36:42
+21:36  up 6 days,  9:34, 54 users, load averages: 8.57 9.42 7.82
+  PID  %CPU COMM
+71799  32.9 /Users/matias/orca/workspaces/vla-atlas/camera-robust-finetune/.venv/bin/python
+96609  21.4 /System/Library/PrivateFrameworks/CommerceKit.framework/Versions/A/Resources/commerce
+96583  18.2 /System/Library/PrivateFrameworks/DataAccess.framework/Support/dataaccessd
+  975  17.6 /usr/libexec/trustd
+  622  11.3 /usr/libexec/runningboardd
+96586   5.8 /System/Library/PrivateFrameworks/AOSKit.framework/Versions/A/XPCServices/com.apple.iCloudHelper.xpc/Contents/MacOS/com.apple.iCloudHelper
+  598   4.4 /usr/libexec/dasd
+minillm_bench — release build, clang 21.0.0 (clang-2100.4.1.1), 10 hardware threads
+threads kernels run on 1, 4, 10 thread(s) (--threads)
+pool    --threads 0 resolves to 10; calls below the large-work size use at most 4 (hw.nperflevels 2, 4 of 10 hardware threads in the fastest)
+model   /Users/matias/orca/workspaces/LLMInferenceEngine/inference-spec-decoding/models/SmolLM2-135M: 30 layers, hidden 576, mlp 1536, heads 9/3 x 64, vocab 49152
+shapes  prefill = 128 tokens; decode = 1 token at context 192
+timing  3 samples per measurement after a warm-up; op samples last >= 50 ms
+
+== whole model — 30 layers, 128-token synthetic prompt, greedy decode ==
+
+                           thr         median    +/-            min            max  runs
+prefill (128 tokens)         1    178.8 tok/s  14.8%    134.1 tok/s    187.1 tok/s     3
+decode (64 tokens)           1     45.8 tok/s   3.4%     43.5 tok/s     46.6 tok/s     3
+prefill (128 tokens)         4    573.2 tok/s   6.4%    554.2 tok/s    627.2 tok/s     3
+decode (64 tokens)           4     69.6 tok/s  10.2%     58.8 tok/s     73.0 tok/s     3
+prefill (128 tokens)        10    613.4 tok/s   3.5%    580.5 tok/s    623.6 tok/s     3
+decode (64 tokens)          10     48.0 tok/s   2.3%     47.0 tok/s     49.1 tok/s     3
+peak RSS                      592.9 MiB  (load + prefill + decode)
+
+peak RSS of the whole run: 592.9 MiB
+
+8 measurement(s), 0 skipped
+
+BENCH {"name":"model.prefill","threads":1,"value":178.85,"unit":"tok/s","iterations":3,"samples":3,"min":134.116,"max":187.101}
+BENCH {"name":"model.decode","threads":1,"value":45.7822,"unit":"tok/s","iterations":3,"samples":3,"min":43.5013,"max":46.6219}
+BENCH {"name":"model.prefill","threads":4,"value":573.193,"unit":"tok/s","iterations":3,"samples":3,"min":554.166,"max":627.178}
+BENCH {"name":"model.decode","threads":4,"value":69.6291,"unit":"tok/s","iterations":3,"samples":3,"min":58.7634,"max":72.9822}
+BENCH {"name":"model.prefill","threads":10,"value":613.449,"unit":"tok/s","iterations":3,"samples":3,"min":580.476,"max":623.585}
+BENCH {"name":"model.decode","threads":10,"value":48.0443,"unit":"tok/s","iterations":3,"samples":3,"min":46.9546,"max":49.1467}
+BENCH {"name":"memory.peak_rss.model","threads":10,"value":592.875,"unit":"MiB","iterations":1}
+BENCH {"name":"memory.peak_rss.process","threads":10,"value":592.875,"unit":"MiB","iterations":1}
+## after 2026-12-06 21:37:02
+21:37  up 6 days,  9:35, 54 users, load averages: 7.53 9.12 7.75
+  PID  %CPU COMM
+88633   5.0 claude
+  621   4.5 /System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+65747   3.7 claude
+  751   1.4 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+ 7948   1.2 claude
+88128   1.0 /Users/matias/Library/Application Support/orca/daemon-host/macos/terminal-host-3da8d5a5418450243fccc76f5af5cb670f7fa3c4/app.noindex/Orca Agents.app/Contents/MacOS/Orca Agents
+10678   1.0 claude
