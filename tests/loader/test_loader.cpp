@@ -1790,6 +1790,23 @@ TEST_CASE("load_checkpoint rejects an index that disagrees with its shards") {
     CHECK_THROWS_WITH_AS(load_checkpoint(dir.path()), doctest::Contains("s3.safetensors"),
                          std::runtime_error);
   }
+  SUBCASE("an index that is not valid JSON") {
+    const fs::path index = dir.write("model.safetensors.index.json", R"({"weight_map": {)");
+    CHECK_THROWS_WITH_AS(load_checkpoint(dir.path()), doctest::Contains("not valid JSON"),
+                         std::runtime_error);
+    CHECK_THROWS_WITH_AS(load_checkpoint(dir.path()), doctest::Contains(index.string().c_str()),
+                         std::runtime_error);
+  }
+  SUBCASE("a weight_map entry that is not a file name") {
+    for (const char* value : {"1", "null", R"(["s1.safetensors"])"}) {
+      INFO("weight_map value " << value);
+      dir.write("model.safetensors.index.json",
+                std::string(R"({"weight_map": {"a": )") + value + "}}");
+      CHECK_THROWS_WITH_AS(load_checkpoint(dir.path()),
+                           doctest::Contains("weight_map entry for 'a' must be a shard file name"),
+                           std::runtime_error);
+    }
+  }
   SUBCASE("no weight_map") {
     const fs::path index = dir.write("model.safetensors.index.json", R"({"metadata": {}})");
     CHECK_THROWS_WITH_AS(load_checkpoint(dir.path()), doctest::Contains(index.string().c_str()),

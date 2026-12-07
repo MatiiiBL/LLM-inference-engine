@@ -145,6 +145,20 @@ TEST_CASE("KVCache bounds-checks every access") {
 
   // A zero-length view is legal: it is what the first prefill sees.
   CHECK(cache.k(0, 0).shape() == Shape{0, 1, 2});
+  CHECK_THROWS_AS(cache.k(-1, 1), std::out_of_range);
+  CHECK_THROWS_AS(cache.v(2, 1), std::out_of_range);
+  CHECK_THROWS_AS(cache.v(-1, 1), std::out_of_range);
+  CHECK_THROWS_AS(cache.k(0, -1), std::out_of_range);
+  CHECK_THROWS_AS(cache.k(0, 5), std::out_of_range);
+  CHECK_THROWS_AS(cache.v(0, -1), std::out_of_range);
+
+  // length is inclusive of max_seq_len: the full cache is one view over the
+  // same storage as the slots.
+  CHECK(cache.k(1, 4).shape() == Shape{4, 1, 2});
+  CHECK(cache.v(1, 4).shape() == Shape{4, 1, 2});
+  CHECK(cache.k(1, 4).data() == cache.k_slot(1, 0));
+  CHECK(cache.v(1, 4).data() == cache.v_slot(1, 0));
+  CHECK(cache.v(0, 0).shape() == Shape{0, 1, 2});
 }
 
 TEST_CASE("a default-constructed KVCache is empty") {
