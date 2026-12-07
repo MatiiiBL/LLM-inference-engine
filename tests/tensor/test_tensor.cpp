@@ -553,4 +553,7 @@ TEST_CASE("an empty view is contiguous whatever its strides") {
   CHECK(e.is_contiguous());
   CHECK(e.reshape({0}).shape() == Shape{0});
   CHECK(e.reshape({0, 5}).numel() == 0);
+  const Tensor c = e.copy_contiguous();
+  CHECK(c.shape() == Shape{3, 0});
+  CHECK(c.numel() == 0);
 }

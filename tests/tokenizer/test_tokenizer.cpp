@@ -22,6 +22,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -809,19 +810,27 @@ TEST_CASE("from_file rejects hostile or non-integer ids before allocating for th
     return s;
   };
   const TempDir dir;
-  const std::vector<std::pair<std::string, std::string>> cases = {
+  // The message is part of the check: the gap check further on would also
+  // reject most of these, but only after allocating for the largest id.
+  const std::vector<std::tuple<std::string, std::string, const char*>> cases = {
       // 2^31 - 2 passed the old range check and resized the id table to
       // 2^31 strings (about 64 GB) before the gap check could reject it.
-      {"huge vocab id", with(R"("zz": 268)", R"("zz": 2147483646)")},
-      {"huge added id", with(R"({"id": 268,)", R"({"id": 2147483646,)")},
-      {"id one past the entries", with(R"("zz": 268)", R"("zz": 272)")},
+      {"huge vocab id", with(R"("zz": 268)", R"("zz": 2147483646)"), "id out of range"},
+      {"huge added id", with(R"({"id": 268,)", R"({"id": 2147483646,)"), "id out of range"},
+      // 269 vocab entries + 3 added tokens: 272 is the first id that cannot fit.
+      {"id one past the entries", with(R"("zz": 268)", R"("zz": 272)"), "(272 entries)"},
       // nlohmann would truncate 268.5 to 268 and load it.
-      {"fractional vocab id", with(R"("zz": 268)", R"("zz": 268.5)")},
-      {"float added id", with(R"({"id": 268,)", R"({"id": 1e300,)")},
-      {"string vocab id", with(R"("zz": 268)", R"("zz": "268")")},
+      {"fractional vocab id", with(R"("zz": 268)", R"("zz": 268.5)"), "not an integer"},
+      {"float added id", with(R"({"id": 268,)", R"({"id": 1e300,)"), "not an integer"},
+      {"string vocab id", with(R"("zz": 268)", R"("zz": "268")"), "not an integer"},
   };
-  for (const auto& [what, text] : cases) {
+  for (const auto& [what, text, message] : cases) {
     INFO(what);
-    CHECK_THROWS_AS(Tokenizer::from_file(dir.write("tokenizer.json", text)), std::runtime_error);
+    CHECK_THROWS_WITH_AS(Tokenizer::from_file(dir.write("tokenizer.json", text)),
+                         doctest::Contains(message), std::runtime_error);
   }
+  // 271 is the largest id the bound lets through; the gap check rejects it.
+  CHECK_THROWS_WITH_AS(
+      Tokenizer::from_file(dir.write("tokenizer.json", with(R"("zz": 268)", R"("zz": 271)"))),
+      doctest::Contains("without gaps"), std::runtime_error);
 }

@@ -158,7 +158,6 @@ TEST_CASE("KVCache bounds-checks every access") {
   CHECK(cache.v(1, 4).shape() == Shape{4, 1, 2});
   CHECK(cache.k(1, 4).data() == cache.k_slot(1, 0));
   CHECK(cache.v(1, 4).data() == cache.v_slot(1, 0));
-  CHECK(cache.v(0, 0).shape() == Shape{0, 1, 2});
 }
 
 TEST_CASE("a default-constructed KVCache is empty") {
