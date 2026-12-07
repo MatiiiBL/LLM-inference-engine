@@ -70,6 +70,14 @@
 // tokens (see kSanitized): what a sanitizer can find in the decoder (its
 // buffers, the cache rewinds) every step exercises, and test_model already
 // runs the model's kernels under both.
+//
+// TSan skips the sampling cases on the tiny model (kTsan): tens of thousands
+// of generations on a model so small that every kernel call runs inline on
+// the calling thread, so there is no race in them to find, and they are most
+// of TSan's time, 240 s of 268 on an M-series Mac. Under ASan the Linux
+// runner takes 4 times as long as a Mac over the cases that need no
+// checkpoint (156 s against 37); at that ratio TSan would run past ctest's
+// 600 s limit. ASan, debug and release builds run them.
 
 #include <doctest/doctest.h>
 
@@ -134,6 +142,9 @@ namespace {
 /// Under a sanitizer the SmolLM2 cases run a smaller matrix; see the file
 /// comment.
 constexpr bool kSanitized = MINILLM_TEST_TSAN || MINILLM_TEST_ASAN;
+
+/// TSan skips the sampling cases on the tiny model; see the file comment.
+constexpr bool kTsan = MINILLM_TEST_TSAN;
 
 template <class E, class F>
 std::string thrown(F&& f) {
@@ -1380,7 +1391,7 @@ SpeculativeStats check_sequences(const char* name, const SamplingParams& params,
 
 }  // namespace
 
-TEST_CASE("sampling: a draft model with other weights, at temperature 1") {
+TEST_CASE("sampling: a draft model with other weights, at temperature 1" * doctest::skip(kTsan)) {
   const ModelConfig cfg = small_vocab_config();
   Model draft_model(cfg, spread_weights(cfg, 71), 16);
   Model draft_reference(cfg, spread_weights(cfg, 71), 16);
@@ -1390,7 +1401,8 @@ TEST_CASE("sampling: a draft model with other weights, at temperature 1") {
                   std::vector<std::int32_t>{1, 5, 2}, &draft_reference, draft_params);
 }
 
-TEST_CASE("sampling: top-k and top-p, with an unfiltered draft proposing outside them") {
+TEST_CASE("sampling: top-k and top-p, with an unfiltered draft proposing outside them" *
+          doctest::skip(kTsan)) {
   const ModelConfig cfg = small_vocab_config();
   Model draft_model(cfg, spread_weights(cfg, 72), 16);
   DraftModel draft(draft_model, sampling(1.3f, 0, 1.0f, 1.0f, 7));
@@ -1398,7 +1410,8 @@ TEST_CASE("sampling: top-k and top-p, with an unfiltered draft proposing outside
                   2, std::vector<std::int32_t>{3, 0, 6});
 }
 
-TEST_CASE("sampling: a repetition penalty, with a sampling draft model of other weights") {
+TEST_CASE("sampling: a repetition penalty, with a sampling draft model of other weights" *
+          doctest::skip(kTsan)) {
   // The penalty makes row i's p depend on its history, the context plus the
   // drafts accepted before it, and the draft's own q on the drafts before
   // it. Unlike an n-gram draft, which only copies ids the context already
@@ -1417,7 +1430,8 @@ TEST_CASE("sampling: a repetition penalty, with a sampling draft model of other 
                   mild, 2, std::vector<std::int32_t>{4, 4, 6});
 }
 
-TEST_CASE("sampling: four ids at k = 3, so that a step tests a third draft") {
+TEST_CASE("sampling: four ids at k = 3, so that a step tests a third draft" *
+          doctest::skip(kTsan)) {
   // Every case above drafts at most two tokens per step. With four ids and
   // k = 3 the first step drafts three, and the third is tested against its
   // own p and q rows: 4096 sequences, twice the runs.
@@ -1434,7 +1448,8 @@ TEST_CASE("sampling: four ids at k = 3, so that a step tests a third draft") {
   CHECK(st.tested_at[2] >= kRuns / 4);
 }
 
-TEST_CASE("sampling: one-hot drafts, from n-grams and from a greedy draft model") {
+TEST_CASE("sampling: one-hot drafts, from n-grams and from a greedy draft model" *
+          doctest::skip(kTsan)) {
   // n-gram drafts copy ids from the context, so a repetition penalty
   // penalizes them already; the case above is the one where the history
   // changes which ids are penalized.
@@ -1449,7 +1464,8 @@ TEST_CASE("sampling: one-hot drafts, from n-grams and from a greedy draft model"
                   std::vector<std::int32_t>{7, 4});
 }
 
-TEST_CASE("sampling: a one-token prompt, and a draft that agrees with the target") {
+TEST_CASE("sampling: a one-token prompt, and a draft that agrees with the target" *
+          doctest::skip(kTsan)) {
   const ModelConfig cfg = small_vocab_config();
   Model same(cfg, spread_weights(cfg, 70), 16);
   DraftModel draft(same, sampling(0.7f, 0, 1.0f, 1.0f, 11));
@@ -1457,7 +1473,7 @@ TEST_CASE("sampling: a one-token prompt, and a draft that agrees with the target
                   draft, 2, std::vector<std::int32_t>{2});
 }
 
-TEST_CASE("sampling: the first draft is accepted at exactly 1 - TV(p, q)") {
+TEST_CASE("sampling: the first draft is accepted at exactly 1 - TV(p, q)" * doctest::skip(kTsan)) {
   // With max_tokens = 2, the first step asks for exactly one draft, and only
   // a fully accepted step can end the run: tested_at[0] counts first drafts
   // only, and accepted_at[0] those accepted. p and q are both known exactly.
@@ -1509,7 +1525,8 @@ TEST_CASE("sampling: the first draft is accepted at exactly 1 - TV(p, q)") {
   check_rate(decoder.stats().accepted_at[0], kRuns, p_repeat[2], "n-gram");
 }
 
-TEST_CASE("sampling: draft and decoder made from one set of params, as minillm --draft does") {
+TEST_CASE("sampling: draft and decoder made from one set of params, as minillm --draft does" *
+          doctest::skip(kTsan)) {
   // The CLI hands the DraftModel and the decoder the same SamplingParams,
   // seed included. The rejection rule is exact only if the uniform that tests
   // a draft is independent of the draw that made it: had both RNGs been
