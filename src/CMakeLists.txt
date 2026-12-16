@@ -74,3 +74,17 @@ add_executable(minillm_cli
   cli/main.cpp)
 set_target_properties(minillm_cli PROPERTIES OUTPUT_NAME minillm)
 target_link_libraries(minillm_cli PRIVATE minillm_model minillm_tokenizer minillm_sampling)
+
+# --- mpi: the Communicator over MPI (MINILLM_MPI=ON only) -------------------
+# include/minillm/mpi_communicator.h does not include <mpi.h>, so MPI is a
+# private dependency; a static library still passes it on to the link.
+if(MINILLM_MPI)
+  add_library(minillm_mpi STATIC
+    mpi/mpi_communicator.cpp)
+  target_link_libraries(minillm_mpi PUBLIC minillm_model PRIVATE MPI::MPI_CXX)
+
+  add_executable(minillm_mpi_cli
+    mpi/main.cpp)
+  set_target_properties(minillm_mpi_cli PROPERTIES OUTPUT_NAME minillm-mpi)
+  target_link_libraries(minillm_mpi_cli PRIVATE minillm_mpi minillm_tokenizer MPI::MPI_CXX)
+endif()
