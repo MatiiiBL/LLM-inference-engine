@@ -8,9 +8,12 @@
 // a forward pass into compute and communication. MPI_Wtime around a
 // blocking collective measures two things at once: the wait for the slowest
 // rank to arrive (load imbalance) and the transfer itself. With
-// set_sync_timing(true) each collective is preceded by a timed MPI_Barrier,
-// which separates the two (wait_seconds vs seconds) at the price of one
-// extra barrier per collective; it is a diagnostic mode, off by default.
+// set_sync_timing(true) each collective is preceded by a timed MPI_Barrier:
+// wait_seconds is then the time to the last rank's arrival plus the
+// barrier's own latency (a caller can measure an idle barrier and subtract
+// it per sync), and seconds is the collective started in step, without
+// arrival skew. A diagnostic mode, off by default: it adds one barrier per
+// collective.
 
 #ifndef MINILLM_MPI_COMMUNICATOR_H
 #define MINILLM_MPI_COMMUNICATOR_H
@@ -54,6 +57,7 @@ class MpiCommunicator final : public Communicator {
     std::int64_t bytes = 0;     ///< payload bytes per rank: what each rank contributes
     double seconds = 0.0;       ///< inside the collective
     double wait_seconds = 0.0;  ///< in the barrier before it (sync timing only)
+    std::int64_t syncs = 0;     ///< barriers before it (sync timing only)
   };
   struct Stats {
     OpStats allreduce;

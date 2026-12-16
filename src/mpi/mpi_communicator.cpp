@@ -67,6 +67,7 @@ struct MpiCommunicator::Impl {
     const double t0 = MPI_Wtime();
     check(MPI_Barrier(comm), "MPI_Barrier");
     op.wait_seconds += MPI_Wtime() - t0;
+    op.syncs += 1;
   }
 };
 

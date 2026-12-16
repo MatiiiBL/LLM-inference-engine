@@ -106,7 +106,7 @@ TEST_CASE("MpiCommunicator: allreduce sums, identically on every rank") {
   }
   CHECK(c.stats().allreduce.calls == 1);
   CHECK(c.stats().allreduce.bytes == 4000);
-  CHECK(c.stats().allreduce.seconds >= 0.0);
+  CHECK(c.stats().allreduce.syncs == 0);  // sync timing is off
   CHECK(c.stats().allreduce.wait_seconds == 0.0);
 }
 
@@ -136,12 +136,15 @@ TEST_CASE("MpiCommunicator: allgatherv with uneven counts, and broadcast") {
   }
   CHECK(c.stats().allgather.calls == 1);
   CHECK(c.stats().allgather.bytes == 4 * (me + 2));
-  CHECK(c.stats().allgather.wait_seconds >= 0.0);
+  // Sync timing ran its barrier (a count: MPI_Wtime can be too coarse to
+  // see a barrier's time on one host).
+  CHECK(c.stats().allgather.syncs == 1);
 
   std::int64_t token = me == world - 1 ? 12345 : -1;
   c.broadcast(&token, sizeof(token), world - 1);
   CHECK(token == 12345);
   CHECK(c.stats().broadcast.calls == 1);
+  CHECK(c.stats().broadcast.syncs == 0);  // off again
 }
 
 TEST_CASE("MpiCommunicator: allgatherv with the send buffer at its place in recv (in place)") {
