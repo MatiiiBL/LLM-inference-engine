@@ -89,8 +89,9 @@ struct RankShard {
 /// that qualify, the plan minimizes the largest per-rank cost (query heads +
 /// KV heads, in proportion to the projection work), then the total, so KV
 /// heads are replicated only where balance needs it. Example: SmolLM2's 9
-/// query heads in 3 groups of 3 split 6+3 across 2 ranks (no 5+4 split keeps
-/// each rank a valid GQA layer) and 3+2+2+2 across 4.
+/// query heads in 3 groups of 3 split 3+6 across 2 ranks (no 5+4 split keeps
+/// each rank a valid GQA layer; the tie with 6+3 goes to the lighter rank 0)
+/// and 1+2+3+3 across 4, where ranks 0 and 1 both hold KV head 0.
 ///
 /// The intermediate features and the vocabulary are split evenly, the
 /// features in multiples of 32 when intermediate_size allows (so a Q8_0
@@ -114,10 +115,14 @@ ModelConfig shard_config(const ModelConfig& cfg, const RankShard& shard);
 /// replicated tensors (embedding, norms). A tensor this file does not
 /// recognize is passed through unchanged, for the constructor to reject.
 ///
-/// Slicing a projection and then converting it to BF16 or Q8_0 gives the
-/// same values as converting the whole tensor and slicing that: BF16 rounds
-/// each value on its own, and Q8_0 blocks run along a row in 32s, which
-/// every column cut here respects. So convert the shard, not the checkpoint.
+/// Slicing a projection and then converting it to BF16 gives the same values
+/// as converting the whole tensor and slicing that, since BF16 rounds each
+/// value on its own. So does Q8_0, whose blocks run along a row in 32s, when
+/// every column cut falls on a multiple of 32: down_proj's always do when
+/// intermediate_size allows (the plan cuts features in 32s), o_proj's when
+/// head_dim is a multiple of 32, as it is for SmolLM2 (64). Otherwise a Q8_0
+/// shard can differ from the whole tensor's blocks, or fail to quantize. So
+/// convert the shard, not the checkpoint.
 ///
 /// Throws std::invalid_argument for a projection that is not F32, and
 /// std::runtime_error (Weights::get) for a missing one.

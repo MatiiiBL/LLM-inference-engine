@@ -187,6 +187,14 @@ TEST_CASE("plan: SmolLM2's 9 query heads in 3 groups, at every world size up to 
   std::int64_t total_kv = 0;
   for (const RankShard& r : four) total_kv += r.kv_heads.size();
   CHECK(total_kv == 4);
+  // The plan itself, as docs/distributed.md describes it: 1 + 2 + 3 + 3, KV
+  // head 0 held by ranks 0 and 1.
+  const ShardRange q4[] = {{0, 1}, {1, 3}, {3, 6}, {6, 9}};
+  const ShardRange kv4[] = {{0, 1}, {0, 1}, {1, 2}, {2, 3}};
+  for (std::size_t r = 0; r < 4; ++r) {
+    CHECK(four[r].q_heads == q4[r]);
+    CHECK(four[r].kv_heads == kv4[r]);
+  }
   // 9 ranks: one query head each, its KV head held by the 3 ranks of its group.
   const std::vector<RankShard> nine = plan_tensor_parallel(c, 9);
   for (int r = 0; r < 9; ++r) {

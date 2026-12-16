@@ -380,7 +380,8 @@ Model Model::from_dir(const std::filesystem::path& model_dir, std::int64_t max_s
       plan_tensor_parallel(cfg, comm.size())[static_cast<std::size_t>(comm.rank())];
   Weights weights = shard_weights(load_checkpoint(model_dir), cfg, shard);
   // Converting the shard gives the bytes converting the whole checkpoint
-  // would, sliced (parallel.h); bf16 still refuses a value it cannot hold.
+  // would, sliced, when the cuts fall on Q8_0 blocks (parallel.h); bf16
+  // still refuses a value it cannot hold.
   if (weight_dtype == DType::BF16) convert_weights_bf16(weights, cfg);
   if (weight_dtype == DType::Q8_0) quantize_weights_q8_0(weights, cfg);
   return Model(std::move(cfg), std::move(weights), max_seq_len, comm);
