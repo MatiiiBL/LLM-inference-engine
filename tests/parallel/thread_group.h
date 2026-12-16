@@ -63,6 +63,9 @@ class ThreadGroup {
     std::int64_t waited = 0;       ///< wait
     std::int64_t progress = 0;     ///< progress
     std::int64_t outstanding = 0;  ///< started, not yet waited for
+    std::int64_t max_outstanding = 0;  ///< the most ever in flight at once
+    /// progress calls made while some request was outstanding
+    std::int64_t progress_in_flight = 0;
   };
   Counts counts(int rank) const { return comms_[static_cast<std::size_t>(rank)]->counts; }
   void reset_counts() {
@@ -123,6 +126,7 @@ class ThreadGroup {
     Request start_allreduce_sum(float* data, std::int64_t count) override {
       ++counts.started;
       ++counts.outstanding;
+      counts.max_outstanding = std::max(counts.max_outstanding, counts.outstanding);
       if (!group.defer_) return Communicator::start_allreduce_sum(data, count);
       pending.push_back({data, count, next_id});
       return Request{next_id++};
@@ -142,7 +146,10 @@ class ThreadGroup {
       reduce(p.data, p.count);
     }
 
-    void progress() override { ++counts.progress; }
+    void progress() override {
+      ++counts.progress;
+      if (counts.outstanding > 0) ++counts.progress_in_flight;
+    }
 
     void reduce(float* data, std::int64_t count) {
       group.post(me, data);

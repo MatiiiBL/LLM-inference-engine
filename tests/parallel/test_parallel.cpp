@@ -701,6 +701,11 @@ TEST_CASE("overlap, ranks as threads: K in {2, 3, 7} matches the non-overlapped 
             CHECK(n.waited == chunks);
             CHECK(n.outstanding == 0);
             CHECK(n.progress == chunks);  // once per chunk, after its matmul
+            // Every chunk of a projection is in flight before the first wait,
+            // and progress() runs while the earlier chunks are: all but the
+            // first chunk's call find a request outstanding.
+            CHECK(n.max_outstanding == k);
+            CHECK(n.progress_in_flight == per_pass * kOverlapPasses * (k - 1));
             // Deferred, nothing reduces outside wait(); synchronous, each
             // start is the base class's allreduce_sum.
             CHECK(n.allreduce == (defer ? 0 : chunks));
@@ -771,6 +776,8 @@ TEST_CASE("overlap: K past the units cuts one chunk per unit; K <= 1 is the defa
   const GroupRun many = overlap_run(c, full, 2, DType::F32, 64, true);
   for (std::size_t r = 0; r < 2; ++r) {
     CHECK(many.counts[r].started == per_pass * (7 + 8 * kOverlapSteps));
+    CHECK(many.counts[r].progress == many.counts[r].started);
+    CHECK(many.counts[r].max_outstanding == 8);
     CHECK(many.counts[r].outstanding == 0);
     CHECK(many.runs[r].ids == off.runs[r].ids);
     for (std::size_t s = 0; s < many.runs[r].logits.size(); ++s) {
