@@ -20,6 +20,14 @@
 // needed.
 //
 // Single-threaded on purpose: any parallelism lives inside the ops.
+//
+// Tensor parallelism (parallel.h) is the same pass on narrower tensors: a
+// rank's q/attn/gate/up buffers, KV cache and LM head cover its shard only,
+// and three collectives stitch the shards together: an allreduce after
+// o_proj and after down_proj (each rank's output is a partial sum over its
+// heads or features), and an allgather of the logits. A single-process
+// model is a one-rank shard with no communicator and makes none of those
+// calls.
 
 #include <cstddef>
 #include <cstring>
@@ -135,34 +143,71 @@ struct LayerWeights {
   Tensor down_proj;   ///< [hidden, intermediate]
 };
 
+/// Every head, feature and vocabulary row: a single-process model's shard.
+RankShard whole_model(const ModelConfig& cfg) {
+  return {{0, cfg.num_attention_heads}, {0, cfg.num_key_value_heads},
+          {0, cfg.intermediate_size}, {0, cfg.vocab_size}};
+}
+
+model_detail::ScratchDims scratch_dims(const ModelConfig& cfg, const RankShard& shard) {
+  model_detail::ScratchDims d = model_detail::ScratchDims::of(cfg);
+  d.q_heads = shard.q_heads.size();
+  d.ffn = shard.ffn.size();
+  d.vocab_shard = shard.vocab.size();
+  return d;
+}
+
 }  // namespace
 
 struct Model::Impl {
-  Impl(ModelConfig cfg, std::int64_t max_seq_len)
+  Impl(ModelConfig cfg, std::int64_t max_seq_len, const RankShard& rank_shard, Communicator* c)
       : config(std::move(cfg)),
-        cache(KVCache::for_model(config, max_seq_len)),
-        arena(model_detail::scratch_bytes(config, max_seq_len)),
+        shard(rank_shard),
+        comm(c),
+        dims(scratch_dims(config, shard)),
+        cache(config.num_hidden_layers, max_seq_len, shard.kv_heads.size(), config.head_dim),
+        arena(model_detail::scratch_bytes(dims, max_seq_len)),
         attention_scale(config.attention_scale()) {}
 
-  ModelConfig config;
+  ModelConfig config;  ///< the whole model's
+  RankShard shard;
+  Communicator* comm;  ///< nullptr for a single-process model
+  model_detail::ScratchDims dims;
+  /// allgatherv's layout of the logits: rank r's vocabulary rows.
+  std::vector<std::int64_t> vocab_counts, vocab_displs;
   Tensor embed_tokens;  ///< [vocab, hidden]
   std::vector<LayerWeights> layers;
   Tensor final_norm;  ///< [hidden]
-  Tensor lm_head;     ///< [vocab, hidden]; the embed_tokens handle itself when tied
+  /// [vocab_shard, hidden]; when tied, the embed_tokens handle itself, or a
+  /// view of its rows for a tensor-parallel shard
+  Tensor lm_head;
   KVCache cache;
   Arena arena;
   float attention_scale;
   Model::HiddenStateHook hook;
 };
 
-Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len) {
+Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len)
+    : Model(std::move(cfg), std::move(weights), max_seq_len, nullptr) {}
+
+Model::Model(ModelConfig cfg, Weights shard, std::int64_t max_seq_len, Communicator& comm)
+    : Model(std::move(cfg), std::move(shard), max_seq_len, &comm) {}
+
+Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, Communicator* comm) {
   check_config(cfg);
   const std::int64_t seq_len = checked_max_seq_len(cfg, max_seq_len);
+  RankShard shard = whole_model(cfg);
+  if (comm != nullptr) {
+    const std::vector<RankShard> plan = plan_tensor_parallel(cfg, comm->size());
+    shard = plan[static_cast<std::size_t>(comm->rank())];
+  }
+  const ModelConfig local = shard_config(cfg, shard);
 
   // Every tensor is checked before the cache and the arena are allocated, so
-  // a bad checkpoint fails before claiming any more memory.
+  // a bad checkpoint fails before claiming any more memory. A shard's layer
+  // tensors are those of the model `local` describes.
   const std::int64_t hidden = cfg.hidden_size;
-  const std::int64_t inter = cfg.intermediate_size;
+  const std::int64_t inter = local.intermediate_size;
   constexpr Stored kWeight = Stored::kWeight;
   TensorBinder bind(weights);
   Tensor embed_tokens =
@@ -172,10 +217,10 @@ Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len) {
     const std::string p = "model.layers." + std::to_string(i) + ".";
     LayerWeights& lw = layers[static_cast<std::size_t>(i)];
     lw.input_norm = bind.require(p + "input_layernorm.weight", Shape{hidden});
-    lw.q_proj = bind.require(p + "self_attn.q_proj.weight", Shape{cfg.q_dim(), hidden}, kWeight);
-    lw.k_proj = bind.require(p + "self_attn.k_proj.weight", Shape{cfg.kv_dim(), hidden}, kWeight);
-    lw.v_proj = bind.require(p + "self_attn.v_proj.weight", Shape{cfg.kv_dim(), hidden}, kWeight);
-    lw.o_proj = bind.require(p + "self_attn.o_proj.weight", Shape{hidden, cfg.q_dim()}, kWeight);
+    lw.q_proj = bind.require(p + "self_attn.q_proj.weight", Shape{local.q_dim(), hidden}, kWeight);
+    lw.k_proj = bind.require(p + "self_attn.k_proj.weight", Shape{local.kv_dim(), hidden}, kWeight);
+    lw.v_proj = bind.require(p + "self_attn.v_proj.weight", Shape{local.kv_dim(), hidden}, kWeight);
+    lw.o_proj = bind.require(p + "self_attn.o_proj.weight", Shape{hidden, local.q_dim()}, kWeight);
     lw.post_norm = bind.require(p + "post_attention_layernorm.weight", Shape{hidden});
     lw.gate_proj = bind.require(p + "mlp.gate_proj.weight", Shape{inter, hidden}, kWeight);
     lw.up_proj = bind.require(p + "mlp.up_proj.weight", Shape{inter, hidden}, kWeight);
@@ -192,21 +237,28 @@ Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len) {
   // disagree about the model, and picking either one silently computes
   // plausible but wrong logits. An accepted copy is dropped with the rest of `weights` when the
   // constructor returns.
+  //
+  // A tensor-parallel shard holds the LM head's vocabulary rows only: an
+  // untied lm_head.weight is already cut to them (shard_weights), and a tied
+  // one is a view of those rows of the replicated embedding.
   Tensor lm_head;
   const std::string lm_head_name = "lm_head.weight";
+  const Shape lm_head_shape{shard.vocab.size(), hidden};
   if (!cfg.tie_word_embeddings) {
-    lm_head = bind.require(lm_head_name, Shape{cfg.vocab_size, hidden}, kWeight);
+    lm_head = bind.require(lm_head_name, lm_head_shape, kWeight);
   } else {
-    lm_head = embed_tokens;
+    lm_head = shard.vocab.size() == cfg.vocab_size
+                  ? embed_tokens
+                  : embed_tokens.slice(0, shard.vocab.begin, shard.vocab.size());
     if (const Tensor* extra = weights.find(lm_head_name)) {
-      TensorBinder::check(lm_head_name, *extra, embed_tokens.shape(), kWeight);
+      TensorBinder::check(lm_head_name, *extra, lm_head_shape, kWeight);
       if (extra->dtype() != embed_tokens.dtype()) {
         fail("tie_word_embeddings is true, but the checkpoint's lm_head.weight is " +
              std::string(dtype_name(extra->dtype())) + " and model.embed_tokens.weight " +
              dtype_name(embed_tokens.dtype()));
       }
-      if (extra->data() != embed_tokens.data() &&
-          std::memcmp(extra->data(), embed_tokens.data(), embed_tokens.nbytes()) != 0) {
+      if (extra->data() != lm_head.data() &&
+          std::memcmp(extra->data(), lm_head.data(), lm_head.nbytes()) != 0) {
         fail("tie_word_embeddings is true, but the checkpoint's lm_head.weight differs from "
              "model.embed_tokens.weight; the config and the checkpoint disagree");
       }
@@ -221,7 +273,13 @@ Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len) {
   // as rotary_emb.inv_freq — this engine computes RoPE from rope_theta.
   bind.reject_unused();
 
-  impl_ = std::make_unique<Impl>(std::move(cfg), seq_len);
+  impl_ = std::make_unique<Impl>(std::move(cfg), seq_len, shard, comm);
+  if (comm != nullptr) {
+    for (const RankShard& r : plan_tensor_parallel(impl_->config, comm->size())) {
+      impl_->vocab_counts.push_back(r.vocab.size());
+      impl_->vocab_displs.push_back(r.vocab.begin);
+    }
+  }
   impl_->embed_tokens = std::move(embed_tokens);
   impl_->layers = std::move(layers);
   impl_->final_norm = std::move(final_norm);
@@ -307,6 +365,27 @@ Model Model::from_dir(const std::filesystem::path& model_dir, std::int64_t max_s
   return Model(std::move(cfg), std::move(weights), max_seq_len);
 }
 
+Model Model::from_dir(const std::filesystem::path& model_dir, std::int64_t max_seq_len,
+                      DType weight_dtype, Communicator& comm) {
+  if (weight_dtype != DType::F32 && weight_dtype != DType::BF16 && weight_dtype != DType::Q8_0) {
+    bad_argument("from_dir: weight_dtype must be f32, bf16 or q8_0, got " +
+                 std::string(dtype_name(weight_dtype)));
+  }
+  ModelConfig cfg = ModelConfig::from_json_file(model_dir / "config.json");
+  check_config(cfg);
+  checked_max_seq_len(cfg, max_seq_len);
+  // Planned before the read too, so a world size the model cannot split
+  // fails at once.
+  const RankShard shard =
+      plan_tensor_parallel(cfg, comm.size())[static_cast<std::size_t>(comm.rank())];
+  Weights weights = shard_weights(load_checkpoint(model_dir), cfg, shard);
+  // Converting the shard gives the bytes converting the whole checkpoint
+  // would, sliced (parallel.h); bf16 still refuses a value it cannot hold.
+  if (weight_dtype == DType::BF16) convert_weights_bf16(weights, cfg);
+  if (weight_dtype == DType::Q8_0) quantize_weights_q8_0(weights, cfg);
+  return Model(std::move(cfg), std::move(weights), max_seq_len, comm);
+}
+
 std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std::int64_t start_pos) {
   Impl& m = *impl_;
   const ModelConfig& cfg = m.config;
@@ -337,17 +416,25 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
   }
 
   m.arena.reset();
-  model_detail::Scratch s = model_detail::carve(m.arena, cfg, n);
+  model_detail::Scratch s = model_detail::carve(m.arena, m.dims, n);
   for (std::int64_t t = 0; t < n; ++t) s.positions[t] = start_pos + t;
   const std::span<const std::int64_t> positions(s.positions, static_cast<std::size_t>(n));
 
   const std::int64_t len = start_pos + n;
   const std::int64_t n_layers = cfg.num_hidden_layers;
-  const Shape kv_rows{n, cfg.kv_dim()};
-  const Shape kv_heads{n, cfg.num_key_value_heads, cfg.head_dim};
+  // This rank's heads: all of them without tensor parallelism.
+  const std::int64_t q_dim = m.shard.q_heads.size() * cfg.head_dim;
+  const std::int64_t kv_heads_here = m.shard.kv_heads.size();
+  const Shape kv_rows{n, kv_heads_here * cfg.head_dim};
+  const Shape kv_heads{n, kv_heads_here, cfg.head_dim};
   // matmul sees q and the attention output as [n, n_heads * head_dim] rows.
-  Tensor q_rows = s.q.reshape(Shape{n, cfg.q_dim()});
-  const Tensor attn_rows = s.attn.reshape(Shape{n, cfg.q_dim()});
+  Tensor q_rows = s.q.reshape(Shape{n, q_dim});
+  const Tensor attn_rows = s.attn.reshape(Shape{n, q_dim});
+  // A row-parallel projection's output is this rank's partial sum; the
+  // allreduce makes it the whole sum on every rank.
+  const auto reduce = [&](Tensor& t) {
+    if (m.comm != nullptr) m.comm->allreduce_sum(t.f32(), t.numel());
+  };
 
   ops::embedding(m.embed_tokens, tokens, s.h);
   for (std::int64_t l = 0; l < n_layers; ++l) {
@@ -366,6 +453,7 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
     ops::rope(s.q, &k_rot, positions, cfg.rope_theta);
     ops::attention(s.q, cache.k(l, len), cache.v(l, len), start_pos, m.attention_scale, s.attn);
     ops::matmul(attn_rows, lw.o_proj, s.x);
+    reduce(s.x);
     ops::add(s.h, s.x, s.h);
 
     // ---- MLP block (SwiGLU) ----
@@ -374,6 +462,7 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
     ops::matmul(s.x, lw.up_proj, s.up);
     ops::silu_mul(s.gate, s.up, s.gate);
     ops::matmul(s.gate, lw.down_proj, s.x);
+    reduce(s.x);
     ops::add(s.h, s.x, s.h);
   }
   cache.set_seq_len(len);
@@ -382,11 +471,18 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
   // row goes through the LM head.
   ops::rmsnorm(s.h, m.final_norm, cfg.rms_norm_eps, s.h);
   if (m.hook) m.hook(n_layers, s.h);
-  ops::matmul(s.h.slice(0, n - 1, 1), m.lm_head, s.logits);
+  ops::matmul(s.h.slice(0, n - 1, 1), m.lm_head, s.logits_shard);
+  if (m.comm != nullptr) {
+    m.comm->allgatherv(s.logits_shard.f32(), s.logits.f32(), m.vocab_counts, m.vocab_displs);
+  }
   return {s.logits.f32(), static_cast<std::size_t>(cfg.vocab_size)};
 }
 
 const ModelConfig& Model::config() const { return impl_->config; }
+
+const RankShard& Model::shard() const { return impl_->shard; }
+
+Communicator* Model::communicator() const { return impl_->comm; }
 
 KVCache& Model::kv_cache() { return impl_->cache; }
 

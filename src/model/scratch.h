@@ -29,51 +29,83 @@ namespace minillm::model_detail {
 /// padding before each buffer depends only on the sizes before it.
 inline constexpr std::size_t kScratchAlign = 64;
 
+/// The widths a pass works at. A single-process model's are the config's; a
+/// tensor-parallel rank's are its shard's (src/model/model.cpp), except
+/// `hidden` and `vocab`, which every rank holds in full.
+struct ScratchDims {
+  std::int64_t hidden = 0;
+  std::int64_t q_heads = 0;      ///< query heads this rank computes
+  std::int64_t head_dim = 0;
+  std::int64_t ffn = 0;          ///< intermediate features this rank computes
+  std::int64_t vocab = 0;        ///< the whole vocabulary
+  std::int64_t vocab_shard = 0;  ///< LM head rows this rank computes; == vocab without TP
+
+  static ScratchDims of(const ModelConfig& cfg) {
+    return {cfg.hidden_size, cfg.num_attention_heads, cfg.head_dim,
+            cfg.intermediate_size, cfg.vocab_size, cfg.vocab_size};
+  }
+};
+
 /// The per-pass buffers for n tokens. All are views into the arena, valid
 /// until its next reset().
 struct Scratch {
   std::int64_t* positions;  ///< [n] absolute positions start_pos + t
   Tensor h;                 ///< [n, hidden] the residual stream
   Tensor x;                 ///< [n, hidden] a block's normed input, then its output
-  Tensor q;                 ///< [n, n_heads, head_dim] queries, RoPE'd in place
-  Tensor attn;              ///< [n, n_heads, head_dim] attention output
-  Tensor gate;              ///< [n, intermediate] gate_proj, then silu(gate) * up
-  Tensor up;                ///< [n, intermediate] up_proj
+  Tensor q;                 ///< [n, q_heads, head_dim] queries, RoPE'd in place
+  Tensor attn;              ///< [n, q_heads, head_dim] attention output
+  Tensor gate;              ///< [n, ffn] gate_proj, then silu(gate) * up
+  Tensor up;                ///< [n, ffn] up_proj
   Tensor logits;            ///< [1, vocab] the last token's logits
+  /// [1, vocab_shard] this rank's LM head rows' logits; the same view as
+  /// `logits` when vocab_shard == vocab, so a single-process pass carves
+  /// nothing extra.
+  Tensor logits_shard;
 };
 
 /// Bytes an arena needs to carve() a Scratch for n tokens, padding included.
-inline std::size_t scratch_bytes(const ModelConfig& cfg, std::int64_t n) {
+inline std::size_t scratch_bytes(const ScratchDims& d, std::int64_t n) {
   const auto floats = [](std::int64_t count) { return static_cast<std::size_t>(count) * sizeof(float); };
   const std::size_t sizes[] = {
-      static_cast<std::size_t>(n) * sizeof(std::int64_t),  // positions
-      floats(n * cfg.hidden_size),                         // h
-      floats(n * cfg.hidden_size),                         // x
-      floats(n * cfg.q_dim()),                             // q
-      floats(n * cfg.q_dim()),                             // attn
-      floats(n * cfg.intermediate_size),                   // gate
-      floats(n * cfg.intermediate_size),                   // up
-      floats(cfg.vocab_size),                              // logits
+      static_cast<std::size_t>(n) * sizeof(std::int64_t),     // positions
+      floats(n * d.hidden),                                   // h
+      floats(n * d.hidden),                                   // x
+      floats(n * d.q_heads * d.head_dim),                     // q
+      floats(n * d.q_heads * d.head_dim),                     // attn
+      floats(n * d.ffn),                                      // gate
+      floats(n * d.ffn),                                      // up
+      floats(d.vocab),                                        // logits
+      d.vocab_shard == d.vocab ? 0 : floats(d.vocab_shard),  // logits_shard
   };
   std::size_t used = 0;
   for (const std::size_t size : sizes) {
+    if (size == 0) continue;
     used = (used + kScratchAlign - 1) / kScratchAlign * kScratchAlign + size;
   }
   return used;
 }
 
 /// Carves the buffers for n tokens out of `arena`, in scratch_bytes() order.
-inline Scratch carve(Arena& arena, const ModelConfig& cfg, std::int64_t n) {
+inline Scratch carve(Arena& arena, const ScratchDims& d, std::int64_t n) {
   Scratch s;
   s.positions = arena.allocate_array<std::int64_t>(static_cast<std::size_t>(n));
-  s.h = arena.tensor(Shape{n, cfg.hidden_size});
-  s.x = arena.tensor(Shape{n, cfg.hidden_size});
-  s.q = arena.tensor(Shape{n, cfg.num_attention_heads, cfg.head_dim});
-  s.attn = arena.tensor(Shape{n, cfg.num_attention_heads, cfg.head_dim});
-  s.gate = arena.tensor(Shape{n, cfg.intermediate_size});
-  s.up = arena.tensor(Shape{n, cfg.intermediate_size});
-  s.logits = arena.tensor(Shape{1, cfg.vocab_size});
+  s.h = arena.tensor(Shape{n, d.hidden});
+  s.x = arena.tensor(Shape{n, d.hidden});
+  s.q = arena.tensor(Shape{n, d.q_heads, d.head_dim});
+  s.attn = arena.tensor(Shape{n, d.q_heads, d.head_dim});
+  s.gate = arena.tensor(Shape{n, d.ffn});
+  s.up = arena.tensor(Shape{n, d.ffn});
+  s.logits = arena.tensor(Shape{1, d.vocab});
+  s.logits_shard = d.vocab_shard == d.vocab ? s.logits : arena.tensor(Shape{1, d.vocab_shard});
   return s;
+}
+
+/// The single-process model's scratch.
+inline std::size_t scratch_bytes(const ModelConfig& cfg, std::int64_t n) {
+  return scratch_bytes(ScratchDims::of(cfg), n);
+}
+inline Scratch carve(Arena& arena, const ModelConfig& cfg, std::int64_t n) {
+  return carve(arena, ScratchDims::of(cfg), n);
 }
 
 }  // namespace minillm::model_detail
