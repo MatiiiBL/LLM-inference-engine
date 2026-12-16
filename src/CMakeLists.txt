@@ -65,7 +65,8 @@ target_link_libraries(minillm_sampling PUBLIC minillm_common)
 
 # --- model: the forward pass, assembled from the modules above -------------
 add_library(minillm_model STATIC
-  model/model.cpp)
+  model/model.cpp
+  model/parallel.cpp)
 target_link_libraries(minillm_model PUBLIC minillm_loader minillm_attention)
 
 # --- cli: the `minillm` executable (workflow 09) ---------------------------
