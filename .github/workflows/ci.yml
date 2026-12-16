@@ -146,6 +146,85 @@ jobs:
             build/*/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
 
+  # Tensor parallelism over MPI (optional, so not part of the pipeline): the
+  # mpi preset (release + MINILLM_MPI=ON) with zero warnings, then test_mpi
+  # under mpiexec at 1, 2 and 4 ranks with zero skipped oracle checks and the
+  # release-only tensor-parallel KL gate. One OS and one MPI (GCC + Open MPI)
+  # keep the optional path from rotting at the price of a single release build.
+  mpi:
+    name: mpi (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+      CCACHE_MAXSIZE: 250M
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build tools and Open MPI
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build ccache libopenmpi-dev openmpi-bin
+
+      - name: Tool versions
+        run: |
+          cmake --version | head -n 1
+          echo "ninja $(ninja --version)"
+          c++ --version | head -n 1
+          mpiexec --version | head -n 1
+
+      # The pipeline job's FetchContent and oracle keys, restore only: that
+      # job saves them, and two jobs saving one key race for it.
+      - name: FetchContent cache key
+        id: deps
+        run: echo "key=$(grep -E '^[[:space:]]*URL(_HASH)?[[:space:]]' CMakeLists.txt | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore FetchContent sources
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/fetchcontent
+          key: fetchcontent-${{ runner.os }}-${{ steps.deps.outputs.key }}
+
+      # A release build of its own, so a ccache of its own.
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .cache/ccache
+          key: ccache-mpi-${{ runner.os }}-${{ github.sha }}
+          restore-keys: ccache-mpi-${{ runner.os }}-
+
+      - name: Restore oracle data and model
+        id: oracle
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            oracle/data
+            models
+          key: oracle-${{ runner.os }}-${{ hashFiles('oracle/generate.py', 'oracle/requirements.txt') }}
+
+      - name: Set up Python (oracle cache miss)
+        if: steps.oracle.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Generate oracle data (oracle cache miss)
+        if: steps.oracle.outputs.cache-hit != 'true'
+        run: ci/run.sh oracle
+
+      - name: MPI — zero warnings, ctest -L mpi at 1, 2 and 4 ranks, zero oracle skips, KL gate
+        run: ci/run.sh mpi
+
+      - name: Upload build and test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-mpi-ubuntu-24.04
+          path: |
+            build/*/ci-build.log
+            build/*/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
   # The README's promise, checked literally: a fresh clone with no oracle data
   # and no caches builds and tests green, with the oracle checks skipping
   # loudly rather than failing.
