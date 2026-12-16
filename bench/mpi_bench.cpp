@@ -1,0 +1,501 @@
+// minillm_mpi_bench — the tensor-parallel performance study (docs/distributed.md).
+//
+// Run it under mpirun, once per rank count; bench/mpi/run_study.sh drives
+// the whole study. Rank 0 prints a readable summary and one machine-readable
+// line per measurement:
+//
+//   MPIBENCH {"mode":"model","np":4,"threads":1,"phase":"decode",...}
+//
+// Modes:
+//
+//   model      SmolLM2-135M, strong scaling: the same model and the same
+//              128-token prefill + 64-token greedy decode at every rank
+//              count. Per phase: wall time (the slowest rank), and each
+//              rank's time inside collectives, by kind, from the
+//              MpiCommunicator's MPI_Wtime counters. With --sync-timing a
+//              barrier before each collective splits "waiting for the
+//              slowest rank" from the transfer itself.
+//   synthetic  weak scaling: a random-weight Llama whose heads, MLP width
+//              and vocabulary grow with the rank count, so every rank's
+//              shard (and so its compute) stays the same while the
+//              allreduce message (n_tokens x hidden) does too.
+//   allreduce  MPI_Allreduce of 4 B .. 64 MiB of floats, OSU-style: a
+//              timed loop per size, the slowest rank's mean per call, min
+//              over repetitions; plus each rank's concurrent memcpy
+//              bandwidth at the same size, the shared-memory transport's
+//              ceiling. Feeds the alpha-beta fit and the roofline figure.
+//
+// Like minillm_bench, it refuses to run from a sanitizer or unoptimized
+// build. Each rank uses --threads kernel threads (default 1).
+
+#include <mpi.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include "minillm/config.h"
+#include "minillm/loader.h"
+#include "minillm/model.h"
+#include "minillm/mpi_communicator.h"
+#include "minillm/ops.h"
+#include "minillm/parallel.h"
+#include "minillm/runtime.h"
+
+namespace {
+
+using namespace minillm;
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define MINILLM_MPI_BENCH_SANITIZED 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define MINILLM_MPI_BENCH_SANITIZED 1
+#endif
+
+struct Options {
+  std::string mode = "model";
+  std::filesystem::path model_dir = "models/SmolLM2-135M";
+  std::string weights = "bf16";
+  std::int64_t prompt_tokens = 128;
+  std::int64_t decode_tokens = 64;
+  int reps = 5;
+  int warmup = 1;
+  int threads = 1;
+  bool sync_timing = false;
+  bool plain = false;  ///< np 1 only: a single-process Model, no communicator at all
+  std::string label;
+  // synthetic, per rank
+  std::int64_t syn_layers = 16;
+  std::int64_t syn_hidden = 1024;
+  std::int64_t syn_heads = 4;
+  std::int64_t syn_kv = 1;
+  std::int64_t syn_ffn = 1024;
+  std::int64_t syn_vocab = 8192;
+  // allreduce
+  std::int64_t min_bytes = 4;
+  std::int64_t max_bytes = std::int64_t{64} << 20;
+  double target_ms = 40.0;
+};
+
+constexpr std::string_view kUsage = R"(usage: mpirun -np N minillm_mpi_bench [options]
+
+  --mode model|synthetic|allreduce   (default model)
+  --model-dir DIR       checkpoint for --mode model (default models/SmolLM2-135M)
+  --weights F           f32, bf16 or q8_0 (default bf16)
+  --prompt-tokens N     prefill length (default 128)
+  --decode-tokens N     greedy steps after it (default 64)
+  --reps N              timed repetitions (default 5), after --warmup N (default 1)
+  --threads N           kernel threads per rank (default 1)
+  --sync-timing         barrier before each collective: split wait from transfer
+  --plain               np 1 only: a plain single-process Model, no communicator
+  --label TEXT          copied into every MPIBENCH line
+  --syn-layers/-hidden/-heads/-kv/-ffn/-vocab N
+                        synthetic model, per rank (defaults 16/1024/4/1/1024/8192;
+                        hidden and layers are the same at every rank count)
+  --min-bytes N --max-bytes N --target-ms MS   allreduce sweep (4 B .. 64 MiB, 40 ms)
+)";
+
+std::int64_t parse_int(const std::string& s) {
+  std::size_t used = 0;
+  const long long v = std::stoll(s, &used);
+  if (used != s.size()) throw std::invalid_argument("not an integer: " + s);
+  return v;
+}
+
+Options parse(int argc, char** argv) {
+  Options o;
+  for (int i = 1; i < argc; ++i) {
+    const std::string a = argv[i];
+    const auto value = [&]() -> std::string {
+      if (i + 1 >= argc) throw std::invalid_argument(a + " needs a value");
+      return argv[++i];
+    };
+    if (a == "--mode") o.mode = value();
+    else if (a == "--model-dir") o.model_dir = value();
+    else if (a == "--weights") o.weights = value();
+    else if (a == "--prompt-tokens") o.prompt_tokens = parse_int(value());
+    else if (a == "--decode-tokens") o.decode_tokens = parse_int(value());
+    else if (a == "--reps") o.reps = static_cast<int>(parse_int(value()));
+    else if (a == "--warmup") o.warmup = static_cast<int>(parse_int(value()));
+    else if (a == "--threads") o.threads = static_cast<int>(parse_int(value()));
+    else if (a == "--sync-timing") o.sync_timing = true;
+    else if (a == "--plain") o.plain = true;
+    else if (a == "--label") o.label = value();
+    else if (a == "--syn-layers") o.syn_layers = parse_int(value());
+    else if (a == "--syn-hidden") o.syn_hidden = parse_int(value());
+    else if (a == "--syn-heads") o.syn_heads = parse_int(value());
+    else if (a == "--syn-kv") o.syn_kv = parse_int(value());
+    else if (a == "--syn-ffn") o.syn_ffn = parse_int(value());
+    else if (a == "--syn-vocab") o.syn_vocab = parse_int(value());
+    else if (a == "--min-bytes") o.min_bytes = parse_int(value());
+    else if (a == "--max-bytes") o.max_bytes = parse_int(value());
+    else if (a == "--target-ms") o.target_ms = static_cast<double>(parse_int(value()));
+    else if (a == "--help" || a == "-h") throw std::invalid_argument("");
+    else throw std::invalid_argument("unknown argument '" + a + "'");
+  }
+  if (o.mode != "model" && o.mode != "synthetic" && o.mode != "allreduce") {
+    throw std::invalid_argument("--mode must be model, synthetic or allreduce");
+  }
+  if (o.weights != "f32" && o.weights != "bf16" && o.weights != "q8_0") {
+    throw std::invalid_argument("--weights must be f32, bf16 or q8_0");
+  }
+  if (o.reps < 1 || o.warmup < 0 || o.threads < 1 || o.prompt_tokens < 1 || o.decode_tokens < 1) {
+    throw std::invalid_argument("--reps, --threads, --prompt-tokens, --decode-tokens must be >= 1");
+  }
+  return o;
+}
+
+DType dtype_of(const std::string& w) {
+  return w == "f32" ? DType::F32 : w == "bf16" ? DType::BF16 : DType::Q8_0;
+}
+
+/// Load average, for the record: a number measured at load 20 is not one
+/// measured at load 2.
+double load_average() {
+  double l[3] = {0, 0, 0};
+  return getloadavg(l, 3) > 0 ? l[0] : -1.0;
+}
+
+/// The common head of every MPIBENCH line.
+std::string head(const Options& o, const char* mode, int np) {
+  char buf[256];
+  std::snprintf(buf, sizeof(buf),
+                "{\"mode\":\"%s\",\"np\":%d,\"threads\":%d,\"weights\":\"%s\",\"sync_timing\":%s,"
+                "\"plain\":%s,\"label\":\"%s\",\"load1\":%.2f",
+                mode, np, o.threads, o.weights.c_str(), o.sync_timing ? "true" : "false",
+                o.plain ? "true" : "false", o.label.c_str(), load_average());
+  return buf;
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic weights (weak scaling)
+// ---------------------------------------------------------------------------
+
+/// splitmix64: a fixed, fast stream per (name, rank).
+std::uint64_t mix(std::uint64_t& s) {
+  std::uint64_t z = (s += 0x9e3779b97f4a7c15ull);
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+  return z ^ (z >> 31);
+}
+
+std::uint64_t seed_of(const std::string& name, int rank) {
+  std::uint64_t h = 1469598103934665603ull ^ static_cast<std::uint64_t>(rank);
+  for (const char c : name) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+  return h;
+}
+
+/// Uniform in [-scale, scale) (or [1 - scale, 1 + scale) for a norm), as F32
+/// and then in `dtype`.
+Tensor random_weight(const std::string& name, const Shape& shape, int rank, DType dtype,
+                     bool norm) {
+  Tensor t = Tensor::zeros(shape);
+  std::uint64_t s = seed_of(name, rank);
+  const float scale = norm ? 0.2f : 1.0f / std::sqrt(static_cast<float>(shape[shape.ndim() - 1]));
+  for (std::int64_t i = 0; i < t.numel(); ++i) {
+    const float u = static_cast<float>(mix(s) >> 40) / static_cast<float>(1u << 24);  // [0, 1)
+    t.f32()[i] = (norm ? 1.0f : 0.0f) + scale * (2.0f * u - 1.0f);
+  }
+  if (norm || dtype == DType::F32) return t;
+  return dtype == DType::BF16 ? convert_to_bf16(t) : quantize_q8_0(t);
+}
+
+/// The synthetic model at `np` ranks: per-rank widths times np, hidden and
+/// depth fixed.
+ModelConfig synthetic_config(const Options& o, int np) {
+  ModelConfig c;
+  c.vocab_size = o.syn_vocab * np;
+  c.hidden_size = o.syn_hidden;
+  c.intermediate_size = o.syn_ffn * np;
+  c.num_hidden_layers = o.syn_layers;
+  c.num_attention_heads = o.syn_heads * np;
+  c.num_key_value_heads = o.syn_kv * np;
+  c.head_dim = 64;
+  c.max_position_embeddings = 4096;
+  c.rms_norm_eps = 1e-5f;
+  c.rope_theta = 10000.0f;
+  c.tie_word_embeddings = true;
+  c.model_type = "llama";
+  return c;
+}
+
+/// This rank's shard of the synthetic model, generated directly: the full
+/// model at 8 ranks would not fit in one rank's memory, and nothing needs
+/// it. Replicated tensors (embedding, norms) are seeded by name alone, so
+/// every rank holds the same ones, as the replicated residual stream needs.
+Weights synthetic_shard(const ModelConfig& c, const RankShard& shard, int rank, DType dtype) {
+  const ModelConfig local = shard_config(c, shard);
+  const std::int64_t h = c.hidden_size;
+  Weights w;
+  w.insert("model.embed_tokens.weight",
+           random_weight("model.embed_tokens.weight", Shape{c.vocab_size, h}, 0, dtype, false));
+  for (std::int64_t i = 0; i < c.num_hidden_layers; ++i) {
+    const std::string p = "model.layers." + std::to_string(i) + ".";
+    const auto add = [&](const std::string& n, const Shape& shape, bool replicated, bool norm) {
+      w.insert(p + n, random_weight(p + n, shape, replicated ? 0 : rank + 1, dtype, norm));
+    };
+    add("input_layernorm.weight", Shape{h}, true, true);
+    add("self_attn.q_proj.weight", Shape{local.q_dim(), h}, false, false);
+    add("self_attn.k_proj.weight", Shape{local.kv_dim(), h}, false, false);
+    add("self_attn.v_proj.weight", Shape{local.kv_dim(), h}, false, false);
+    add("self_attn.o_proj.weight", Shape{h, local.q_dim()}, false, false);
+    add("post_attention_layernorm.weight", Shape{h}, true, true);
+    add("mlp.gate_proj.weight", Shape{local.intermediate_size, h}, false, false);
+    add("mlp.up_proj.weight", Shape{local.intermediate_size, h}, false, false);
+    add("mlp.down_proj.weight", Shape{h, local.intermediate_size}, false, false);
+  }
+  w.insert("model.norm.weight", random_weight("model.norm.weight", Shape{h}, 0, dtype, true));
+  return w;
+}
+
+// ---------------------------------------------------------------------------
+// Prefill + decode timing (model and synthetic)
+// ---------------------------------------------------------------------------
+
+/// One rank's numbers for one phase of one repetition.
+struct PhaseSample {
+  double seconds = 0;
+  double allreduce = 0, allgather = 0, broadcast = 0;  ///< inside collectives
+  double wait = 0;                                     ///< sync-timing barriers
+  double allreduce_calls = 0;
+  double allreduce_bytes = 0;
+  double allgather_bytes = 0;
+};
+constexpr int kFields = 8;
+
+void record(PhaseSample& s, const MpiCommunicator::Stats& st) {
+  s.allreduce = st.allreduce.seconds;
+  s.allgather = st.allgather.seconds;
+  s.broadcast = st.broadcast.seconds;
+  s.wait = st.allreduce.wait_seconds + st.allgather.wait_seconds + st.broadcast.wait_seconds;
+  s.allreduce_calls = static_cast<double>(st.allreduce.calls);
+  s.allreduce_bytes = static_cast<double>(st.allreduce.bytes);
+  s.allgather_bytes = static_cast<double>(st.allgather.bytes);
+}
+
+/// Prints one phase of one repetition: the slowest rank's wall time, and
+/// the mean and max over ranks of the time in collectives.
+void emit_phase(const Options& o, const char* mode, int np, int rep, const char* phase,
+                std::int64_t tokens, const PhaseSample& mine, MPI_Comm world,
+                const std::string& extra) {
+  const double fields[kFields] = {mine.seconds,         mine.allreduce,       mine.allgather,
+                                  mine.broadcast,       mine.wait,            mine.allreduce_calls,
+                                  mine.allreduce_bytes, mine.allgather_bytes};
+  int rank = 0;
+  MPI_Comm_rank(world, &rank);
+  std::vector<double> all(static_cast<std::size_t>(np) * kFields);
+  MPI_Gather(fields, kFields, MPI_DOUBLE, all.data(), kFields, MPI_DOUBLE, 0, world);
+  if (rank != 0) return;
+  const auto stat = [&](int f, bool max) {
+    double v = max ? 0.0 : 0.0;
+    for (int r = 0; r < np; ++r) {
+      const double x = all[static_cast<std::size_t>(r * kFields + f)];
+      v = max ? std::max(v, x) : v + x / np;
+    }
+    return v;
+  };
+  const double wall = stat(0, true);
+  std::printf(
+      "MPIBENCH %s,\"rep\":%d,\"phase\":\"%s\",\"tokens\":%lld,\"wall_s\":%.6f,\"tok_s\":%.3f,"
+      "\"rank_s\":[",
+      head(o, mode, np).c_str(), rep, phase, static_cast<long long>(tokens), wall,
+      static_cast<double>(tokens) / wall);
+  for (int r = 0; r < np; ++r) std::printf("%s%.6f", r ? "," : "", all[static_cast<std::size_t>(r * kFields)]);
+  std::printf(
+      "],\"allreduce_s_mean\":%.6f,\"allreduce_s_max\":%.6f,\"allgather_s_mean\":%.6f,"
+      "\"broadcast_s_mean\":%.6f,\"wait_s_mean\":%.6f,\"wait_s_max\":%.6f,\"allreduce_calls\":%.0f,"
+      "\"allreduce_bytes\":%.0f,\"allgather_bytes\":%.0f%s}\n",
+      stat(1, false), stat(1, true), stat(2, false), stat(3, false), stat(4, false), stat(4, true),
+      stat(5, true), stat(6, true), stat(7, true), extra.c_str());
+  std::fflush(stdout);
+}
+
+/// Times prefill and decode on `model`; `comm` is null for --plain.
+void time_model(const Options& o, const char* mode, Model& model, MpiCommunicator* comm,
+                int np, const std::string& extra) {
+  const std::int64_t vocab = model.config().vocab_size;
+  std::vector<std::int32_t> prompt(static_cast<std::size_t>(o.prompt_tokens));
+  for (std::size_t i = 0; i < prompt.size(); ++i) {
+    prompt[i] = static_cast<std::int32_t>((static_cast<std::int64_t>(i) * 7919 + 13) % vocab);
+  }
+  MPI_Comm world = MPI_COMM_WORLD;
+  const auto stats = [&]() { return comm ? comm->stats() : MpiCommunicator::Stats{}; };
+  for (int rep = -o.warmup; rep < o.reps; ++rep) {
+    PhaseSample pre, dec;
+    model.reset();
+    MPI_Barrier(world);
+    if (comm) comm->reset_stats();
+    double t0 = MPI_Wtime();
+    std::span<const float> logits = model.forward(prompt, 0);
+    pre.seconds = MPI_Wtime() - t0;
+    record(pre, stats());
+
+    MPI_Barrier(world);
+    if (comm) comm->reset_stats();
+    t0 = MPI_Wtime();
+    for (std::int64_t i = 0; i < o.decode_tokens; ++i) {
+      const Tensor row = Tensor::wrap(const_cast<float*>(logits.data()), Shape{vocab});
+      const std::int32_t next = ops::argmax(row);
+      logits = model.forward(std::span(&next, 1), o.prompt_tokens + i);
+    }
+    dec.seconds = MPI_Wtime() - t0;
+    record(dec, stats());
+    if (rep < 0) continue;
+    emit_phase(o, mode, np, rep, "prefill", o.prompt_tokens, pre, world, extra);
+    emit_phase(o, mode, np, rep, "decode", o.decode_tokens, dec, world, extra);
+  }
+}
+
+std::string shard_note(const Model& m) {
+  const RankShard& s = m.shard();
+  char buf[160];
+  std::snprintf(buf, sizeof(buf), ",\"rank0_q_heads\":%lld,\"rank0_kv_heads\":%lld,\"rank0_ffn\":%lld",
+                static_cast<long long>(s.q_heads.size()), static_cast<long long>(s.kv_heads.size()),
+                static_cast<long long>(s.ffn.size()));
+  return buf;
+}
+
+void run_model(const Options& o, int rank, int np) {
+  const std::int64_t max_seq = o.prompt_tokens + o.decode_tokens;
+  if (o.plain) {
+    if (np != 1) throw std::invalid_argument("--plain needs exactly one rank");
+    Model m = Model::from_dir(o.model_dir, max_seq, dtype_of(o.weights));
+    time_model(o, "model", m, nullptr, np, shard_note(m));
+    return;
+  }
+  MpiCommunicator comm;
+  comm.set_sync_timing(o.sync_timing);
+  Model m = Model::from_dir(o.model_dir, max_seq, dtype_of(o.weights), comm);
+  if (rank == 0) {
+    std::fprintf(stderr, "minillm_mpi_bench: model, %d ranks x %d threads, %s, rank 0 holds %lld query heads\n",
+                 np, o.threads, o.weights.c_str(), static_cast<long long>(m.shard().q_heads.size()));
+  }
+  time_model(o, "model", m, &comm, np, shard_note(m));
+}
+
+void run_synthetic(const Options& o, int rank, int np) {
+  const ModelConfig c = synthetic_config(o, np);
+  const RankShard shard = plan_tensor_parallel(c, np)[static_cast<std::size_t>(rank)];
+  MpiCommunicator comm;
+  comm.set_sync_timing(o.sync_timing);
+  Weights w = synthetic_shard(c, shard, rank, dtype_of(o.weights));
+  const double shard_mb = static_cast<double>(w.bytes()) / 1e6;
+  Model m(c, std::move(w), o.prompt_tokens + o.decode_tokens, comm);
+  char extra[200];
+  std::snprintf(extra, sizeof(extra),
+                ",\"layers\":%lld,\"hidden\":%lld,\"heads\":%lld,\"ffn\":%lld,\"vocab\":%lld,"
+                "\"shard_mb\":%.1f",
+                static_cast<long long>(c.num_hidden_layers), static_cast<long long>(c.hidden_size),
+                static_cast<long long>(c.num_attention_heads),
+                static_cast<long long>(c.intermediate_size), static_cast<long long>(c.vocab_size),
+                shard_mb);
+  if (rank == 0) {
+    std::fprintf(stderr, "minillm_mpi_bench: synthetic, %d ranks, %lld heads, ffn %lld, %.1f MB per rank\n",
+                 np, static_cast<long long>(c.num_attention_heads),
+                 static_cast<long long>(c.intermediate_size), shard_mb);
+  }
+  time_model(o, "synthetic", m, &comm, np, extra);
+}
+
+// ---------------------------------------------------------------------------
+// Allreduce sweep
+// ---------------------------------------------------------------------------
+
+void run_allreduce(const Options& o, int rank, int np) {
+  MPI_Comm world = MPI_COMM_WORLD;
+  const std::int64_t max_count = o.max_bytes / 4;
+  std::vector<float> buf(static_cast<std::size_t>(max_count), 0.0f);
+  std::vector<float> src(static_cast<std::size_t>(max_count), 0.0f), dst(buf.size(), 0.0f);
+  for (std::int64_t bytes = o.min_bytes; bytes <= o.max_bytes; bytes *= 2) {
+    const int count = static_cast<int>(bytes / 4);
+    // Calibrate on rank 0 so every rank runs the same number of calls.
+    int iters = 1;
+    for (int i = 0; i < 5; ++i) MPI_Allreduce(MPI_IN_PLACE, buf.data(), count, MPI_FLOAT, MPI_SUM, world);
+    MPI_Barrier(world);
+    double t0 = MPI_Wtime();
+    for (int i = 0; i < 10; ++i) MPI_Allreduce(MPI_IN_PLACE, buf.data(), count, MPI_FLOAT, MPI_SUM, world);
+    double per = (MPI_Wtime() - t0) / 10.0;
+    iters = static_cast<int>(std::clamp(o.target_ms * 1e-3 / std::max(per, 1e-9), 10.0, 100000.0));
+    MPI_Bcast(&iters, 1, MPI_INT, 0, world);
+
+    std::vector<double> means;
+    for (int r = 0; r < o.reps; ++r) {
+      MPI_Barrier(world);
+      t0 = MPI_Wtime();
+      for (int i = 0; i < iters; ++i) MPI_Allreduce(MPI_IN_PLACE, buf.data(), count, MPI_FLOAT, MPI_SUM, world);
+      double mine = (MPI_Wtime() - t0) / iters, slowest = 0;
+      MPI_Reduce(&mine, &slowest, 1, MPI_DOUBLE, MPI_MAX, 0, world);
+      means.push_back(slowest);
+    }
+    // Every rank copying `bytes` at once: what the memory system gives each.
+    int copies = std::max(1, iters / 4);
+    MPI_Barrier(world);
+    t0 = MPI_Wtime();
+    for (int i = 0; i < copies; ++i) {
+      std::memcpy(dst.data(), src.data(), static_cast<std::size_t>(bytes));
+      src[static_cast<std::size_t>(i) % src.size()] = dst[0];  // keep the copy live
+    }
+    double copy_mine = (MPI_Wtime() - t0) / copies, copy_slowest = 0;
+    MPI_Reduce(&copy_mine, &copy_slowest, 1, MPI_DOUBLE, MPI_MAX, 0, world);
+    if (rank != 0) continue;
+    std::sort(means.begin(), means.end());
+    const double best = means.front(), median = means[means.size() / 2];
+    // NCCL's convention: algbw = bytes / t; busbw = algbw * 2(p-1)/p, the
+    // per-rank traffic of a bandwidth-optimal allreduce.
+    const double algbw = static_cast<double>(bytes) / best / 1e9;
+    const double busbw = np > 1 ? algbw * 2.0 * (np - 1) / np : 0.0;
+    std::printf(
+        "MPIBENCH %s,\"bytes\":%lld,\"iters\":%d,\"t_min_us\":%.4f,\"t_median_us\":%.4f,"
+        "\"algbw_gbs\":%.4f,\"busbw_gbs\":%.4f,\"memcpy_us\":%.4f,\"memcpy_gbs\":%.4f}\n",
+        head(o, "allreduce", np).c_str(), static_cast<long long>(bytes), iters, best * 1e6,
+        median * 1e6, algbw, busbw, copy_slowest * 1e6,
+        static_cast<double>(bytes) / copy_slowest / 1e9);
+    std::fflush(stdout);
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  MpiSession mpi(&argc, &argv);
+  Options o;
+  try {
+    o = parse(argc, argv);
+  } catch (const std::exception& e) {
+    if (mpi.rank() == 0) {
+      if (*e.what() != '\0') std::fprintf(stderr, "minillm_mpi_bench: %s\n\n", e.what());
+      std::fwrite(kUsage.data(), 1, kUsage.size(), stderr);
+    }
+    return 2;
+  }
+#if defined(MINILLM_MPI_BENCH_SANITIZED) || !defined(NDEBUG)
+  if (mpi.rank() == 0) {
+    std::fprintf(stderr, "minillm_mpi_bench: refusing to time a sanitizer or unoptimized build\n");
+  }
+  return 2;
+#endif
+  try {
+    set_num_threads(o.threads);
+    if (o.mode == "model") run_model(o, mpi.rank(), mpi.size());
+    if (o.mode == "synthetic") run_synthetic(o, mpi.rank(), mpi.size());
+    if (o.mode == "allreduce") run_allreduce(o, mpi.rank(), mpi.size());
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "minillm_mpi_bench: rank %d: %s\n", mpi.rank(), e.what());
+    MPI_Abort(MPI_COMM_WORLD, 1);
+  }
+  return 0;
+}
