@@ -1,7 +1,6 @@
 // `minillm-mpi`: greedy generation with the model split across MPI ranks.
 //
-//   mpirun -np 4 build/mpi/src/minillm-mpi --model models/SmolLM2-135M \
-//       --prompt "The capital of France is"
+//   mpirun -np 4 build/mpi/src/minillm-mpi --model DIR --prompt "The capital of France is"
 //
 // Every rank loads the checkpoint, keeps its tensor-parallel shard and runs
 // every forward pass; rank 0 alone streams the text to stdout and the
