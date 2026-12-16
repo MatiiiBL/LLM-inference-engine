@@ -2,7 +2,8 @@
 // under mpirun at 1, 2 and 4 ranks (tests/CMakeLists.txt).
 //
 //   * MpiCommunicator: allreduce, allgatherv with uneven counts, broadcast,
-//     the per-kind counters and sync timing.
+//     the per-kind counters and sync timing; the non-blocking allreduce
+//     (several in flight, progress, wait) and its own counters.
 //   * A tiny random model against the single-process model each rank also
 //     builds: logits at every step, greedy ids, bit-identical replicated
 //     state across ranks.
@@ -10,6 +11,10 @@
 //     single-process tolerances: every hidden state, the logits, greedy ids
 //     id for id, and each rank's KV-cache slice against torch's keys and
 //     values; from_dir(..., comm) against the in-memory shard.
+//   * Overlap (Model::set_overlap_chunks): the tiny model with K in
+//     {2, 3, 7} against the non-overlapped tensor-parallel model, every
+//     format, prefill and decode; SmolLM2 f32 with overlap on against the
+//     oracle, greedy ids id for id.
 //   * Release only: the Q8_0 KL gate of tests/model, with the Q8_0 engine
 //     tensor-parallel and the fp32 engine single-process on rank 0, against
 //     the same budget.
@@ -163,6 +168,57 @@ TEST_CASE("MpiCommunicator: allgatherv with the send buffer at its place in recv
   }
 }
 
+TEST_CASE("MpiCommunicator: non-blocking allreduces in flight together, then waited for") {
+  MpiCommunicator& c = comm();
+  const int world = c.size();
+  const int me = c.rank();
+  // Three pieces of one buffer, of uneven sizes, against one blocking
+  // allreduce of a copy of the whole.
+  const std::vector<std::int64_t> cuts = {0, 333, 334, 1000};
+  std::vector<float> x(1000);
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    x[i] = std::ldexp(1.0f + 0.001f * static_cast<float>(i), me * 7) / 3.0f;
+  }
+  std::vector<float> blocking = x;
+  c.allreduce_sum(blocking.data(), static_cast<std::int64_t>(blocking.size()));
+
+  c.reset_stats();
+  std::vector<Communicator::Request> requests;
+  for (std::size_t j = 0; j + 1 < cuts.size(); ++j) {
+    requests.push_back(c.start_allreduce_sum(x.data() + cuts[j], cuts[j + 1] - cuts[j]));
+    c.progress();
+  }
+  CHECK(c.outstanding() == 3);
+  for (const Communicator::Request& r : requests) c.wait(r);
+  CHECK(c.outstanding() == 0);
+
+  const std::vector<std::uint64_t> bits = gather(bits_of(x));
+  CHECK(all_equal(bits));
+  // Two ranks' sum has one rounding, whatever the algorithm; more ranks'
+  // order may depend on the message size.
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    CHECK(std::fabs(x[i] - blocking[i]) <= 1e-6f * std::fabs(blocking[i]));
+  }
+  if (world <= 2) CHECK(x == blocking);
+  MESSAGE(at_rank() << ": non-blocking pieces " << std::string(x == blocking ? "match" : "differ from")
+                    << " the blocking allreduce bit for bit");
+
+  const MpiCommunicator::Stats& st = c.stats();
+  CHECK(st.iallreduce.calls == 3);
+  CHECK(st.iallreduce.bytes == 4000);
+  CHECK(st.iallreduce.start_seconds >= 0.0);
+  CHECK(st.iallreduce.progress_seconds >= 0.0);
+  CHECK(st.iallreduce.wait_seconds >= 0.0);
+  CHECK(st.iallreduce.done_before_wait <= 3);
+  CHECK(st.allreduce.calls == 0);  // the blocking counters are apart
+  CHECK(st.total_seconds() >= st.iallreduce.seconds());
+
+  // A request is waited for once; an unknown one is an error, locally.
+  CHECK_THROWS_AS(c.wait(requests[0]), std::invalid_argument);
+  CHECK_THROWS_AS(c.wait(Communicator::Request{}), std::invalid_argument);
+  CHECK_THROWS_AS(c.wait(Communicator::Request{99}), std::invalid_argument);
+}
+
 // ===========================================================================
 // A tiny random model
 // ===========================================================================
@@ -263,6 +319,57 @@ TEST_CASE("MPI tensor parallel: the tiny model matches the single-process model 
   }
 }
 
+TEST_CASE("MPI overlap: the tiny model with K in {2, 3, 7} matches the non-overlapped model") {
+  const std::vector<std::int32_t> prompt = {3, 17, 5, 29, 11, 0, 38};
+  constexpr int kSteps = 6;
+  int bitwise = 0, compared = 0;
+  for (const DType dtype : {DType::F32, DType::BF16, DType::Q8_0}) {
+    const ModelConfig c = tiny_config(true);
+    const Weights full = tiny_weights(c);
+    const RankShard shard = plan_tensor_parallel(c, comm().size())[static_cast<std::size_t>(comm().rank())];
+    // Each model's logits at every step, greedy from its own logits.
+    const auto run = [&](int k) {
+      Model m(c, converted_shard(full, c, shard, dtype), 32, comm());
+      m.set_overlap_chunks(k);
+      std::vector<std::vector<float>> steps;
+      std::span<const float> logits = m.forward(prompt, 0);
+      steps.emplace_back(logits.begin(), logits.end());
+      for (int s = 0; s < kSteps; ++s) {
+        const std::int32_t next = argmax_of(logits);
+        logits = m.forward(std::span(&next, 1), m.kv_cache().seq_len());
+        steps.emplace_back(logits.begin(), logits.end());
+      }
+      return steps;
+    };
+    const std::vector<std::vector<float>> off = run(1);
+    for (const int k : {2, 3, 7}) {
+      comm().reset_stats();
+      const std::vector<std::vector<float>> on = run(k);
+      const MpiCommunicator::Stats st = comm().stats();
+      std::uint64_t h = 0;
+      for (const auto& row : on) h = h * 31 + bits_of(row);
+      const std::vector<std::uint64_t> all = gather(h);
+
+      const std::string label = at_rank() + " " + dtype_name(dtype) + " K " + std::to_string(k);
+      CHECK_MESSAGE(all_equal(all), label << ": ranks disagree on the logits");
+      // 2 projections x 2 layers x K chunks, for the prefill and each step;
+      // no blocking allreduce at all.
+      CHECK(st.iallreduce.calls == 4 * k * (1 + kSteps));
+      CHECK(st.allreduce.calls == 0);
+      CHECK(comm().outstanding() == 0);
+      REQUIRE(on.size() == off.size());
+      for (std::size_t s = 0; s < on.size(); ++s) {
+        assert_allclose(on[s], off[s], tol::kMatmul, label + " step " + std::to_string(s));
+        CHECK(argmax_of(on[s]) == argmax_of(off[s]));
+      }
+      ++compared;
+      if (on == off) ++bitwise;
+    }
+  }
+  MESSAGE(at_rank() << ": overlap vs off, " << bitwise << " of " << compared
+                    << " runs bit-identical (a prefill's row chunks may round differently)");
+}
+
 // ===========================================================================
 // SmolLM2-135M against the oracle
 // ===========================================================================
@@ -283,6 +390,29 @@ void check_smollm2(const Format& format) {
 
 TEST_CASE("MPI SmolLM2 f32: every hidden state, the logits, greedy ids and the KV cache") {
   check_smollm2(kF32);
+}
+
+TEST_CASE("MPI SmolLM2 f32 with overlap (K 7): every hidden state, the logits, greedy ids") {
+  if (skip_without_checkpoint()) return;
+  MINILLM_SKIP_WITHOUT_ORACLE((oracle_workload_files(kF32)));
+  Model model = smollm2_rank(kF32, comm());
+  // 576 features are 72 granules of 8 and the prompts 6-15 rows: every
+  // pass cuts 7 uneven chunks, or one per row.
+  model.set_overlap_chunks(7);
+  comm().reset_stats();
+  const RankResults results = run_oracle_workload(model, kF32);
+  const MpiCommunicator::Stats st = comm().stats();
+  const std::vector<std::uint64_t> prints = gather(fingerprint(results));
+  CHECK_MESSAGE(all_equal(prints), at_rank() << ": ranks disagree on the replicated state");
+  CHECK(st.allreduce.calls == 0);
+  CHECK(st.iallreduce.calls > 0);
+  CHECK(comm().outstanding() == 0);
+  check_rank_results(results, kF32, "MPI overlap 7 " + at_rank());
+  MESSAGE(at_rank() << ": " << st.iallreduce.calls << " non-blocking allreduces, "
+                    << st.iallreduce.done_before_wait << " complete before their wait(), "
+                    << st.iallreduce.wait_seconds << " s in wait(), "
+                    << st.iallreduce.start_seconds + st.iallreduce.progress_seconds
+                    << " s starting and testing");
 }
 
 TEST_CASE("MPI SmolLM2 bf16: the fp32 oracle, id for id") { check_smollm2(kBf16); }
