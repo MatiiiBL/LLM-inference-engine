@@ -172,8 +172,7 @@ constexpr std::int64_t kOverlapFeatureGranule = 8;
 
 /// Where chunk j of `total` items cut into `chunks` pieces begins, in whole
 /// `granule`s except that the last piece takes the remainder; j == chunks
-/// gives `total`. Pieces may be empty when there are fewer granules than
-/// chunks.
+/// gives `total`. No piece is empty when chunks <= max(1, total / granule).
 std::int64_t chunk_begin(std::int64_t total, std::int64_t granule, std::int64_t chunks,
                          std::int64_t j) {
   if (j >= chunks) return total;
@@ -195,21 +194,23 @@ void row_parallel_overlapped(const Tensor& x, const Tensor& w, Tensor& out, std:
   requests.clear();
   if (n == 1) {
     const std::int64_t width = out.dim(1);
+    // One chunk per granule at most: the same cuts a larger k would make,
+    // without visiting its empty pieces.
+    chunks = std::min(chunks, std::max<std::int64_t>(1, width / kOverlapFeatureGranule));
     float* row = out.f32();
     for (std::int64_t j = 0; j < chunks; ++j) {
       const std::int64_t c0 = chunk_begin(width, kOverlapFeatureGranule, chunks, j);
       const std::int64_t c1 = chunk_begin(width, kOverlapFeatureGranule, chunks, j + 1);
-      if (c1 == c0) continue;
       Tensor piece = Tensor::wrap(row + c0, Shape{1, c1 - c0});
       ops::matmul(x, w.slice(0, c0, c1 - c0), piece);
       comm.progress();
       requests.push_back(comm.start_allreduce_sum(row + c0, c1 - c0));
     }
   } else {
+    chunks = std::min(chunks, n);  // one chunk per row at most
     for (std::int64_t j = 0; j < chunks; ++j) {
       const std::int64_t r0 = chunk_begin(n, 1, chunks, j);
       const std::int64_t r1 = chunk_begin(n, 1, chunks, j + 1);
-      if (r1 == r0) continue;
       Tensor piece = out.slice(0, r0, r1 - r0);
       ops::matmul(x.slice(0, r0, r1 - r0), w, piece);
       comm.progress();
