@@ -213,8 +213,15 @@ TEST_CASE("MpiCommunicator: non-blocking allreduces in flight together, then wai
   CHECK(st.allreduce.calls == 0);  // the blocking counters are apart
   CHECK(st.total_seconds() >= st.iallreduce.seconds());
 
-  // A request is waited for once; an unknown one is an error, locally.
+  // A request is waited for once; an unknown one is an error, locally,
+  // even after a newer request has taken over its slot.
   CHECK_THROWS_AS(c.wait(requests[0]), std::invalid_argument);
+  float one = 1.0f;
+  const Communicator::Request newer = c.start_allreduce_sum(&one, 1);
+  CHECK(newer.id != requests[0].id);
+  CHECK_THROWS_AS(c.wait(requests[0]), std::invalid_argument);
+  c.wait(newer);
+  CHECK(one == static_cast<float>(world));
   CHECK_THROWS_AS(c.wait(Communicator::Request{}), std::invalid_argument);
   CHECK_THROWS_AS(c.wait(Communicator::Request{99}), std::invalid_argument);
 }
@@ -396,7 +403,7 @@ TEST_CASE("MPI SmolLM2 f32 with overlap (K 7): every hidden state, the logits, g
   if (skip_without_checkpoint()) return;
   MINILLM_SKIP_WITHOUT_ORACLE((oracle_workload_files(kF32)));
   Model model = smollm2_rank(kF32, comm());
-  // 576 features are 72 granules of 8 and the prompts 6-15 rows: every
+  // 576 features are 72 granules of 8 and the prompts 5-15 rows: every
   // pass cuts 7 uneven chunks, or one per row.
   model.set_overlap_chunks(7);
   comm().reset_stats();

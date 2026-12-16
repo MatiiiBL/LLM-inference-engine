@@ -29,7 +29,9 @@
 //              K chunks and overlaps each chunk's allreduce with the next
 //              chunk's compute (Model::set_overlap_chunks); the line then
 //              carries the non-blocking allreduce's counters, the time
-//              blocked in wait() among them.
+//              blocked in wait() among them (the communication compute did
+//              not hide, plus any wait for a slower rank: --sync-timing
+//              barriers only the blocking collectives).
 //   allreduce  MPI_Allreduce of 4 B .. 64 MiB of floats, OSU-style: a
 //              timed loop per size, the slowest rank's mean per call, min
 //              over repetitions; plus every rank's concurrent memcpy rate
@@ -309,7 +311,7 @@ struct PhaseSample {
   double iallreduce_calls = 0;
   double iallreduce_bytes = 0;
   double iallreduce_issue = 0;  ///< inside MPI_Iallreduce and progress()'s MPI_Test
-  double iallreduce_wait = 0;   ///< blocked in wait(): the communication not hidden
+  double iallreduce_wait = 0;   ///< blocked in wait(): communication not hidden, and rank skew
   double iallreduce_done_before_wait = 0;
 };
 constexpr int kFields = 14;

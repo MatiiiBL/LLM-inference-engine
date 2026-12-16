@@ -19,8 +19,9 @@
 // Model::set_overlap_chunks uses) is MPI_Iallreduce, MPI_Test and MPI_Wait,
 // and is counted apart from the blocking one: time inside each of the three
 // calls, so a caller sees how long it was blocked in wait() (the
-// communication its compute did not hide) next to the blocking allreduce
-// time. Open MPI moves a non-blocking collective forward only inside MPI
+// communication its compute did not hide, plus any wait for a slower rank
+// to start the same allreduce, which sync timing does not split here) next
+// to the blocking allreduce time. Open MPI moves a non-blocking collective forward only inside MPI
 // calls, which is what progress() is for. Sync timing does not apply to
 // it: a barrier before every chunk would hold each rank at the very point
 // the overlap is meant to let it run past.
@@ -75,7 +76,9 @@ class MpiCommunicator final : public Communicator {
     std::int64_t bytes = 0;          ///< payload bytes per rank, as OpStats::bytes
     double start_seconds = 0.0;      ///< inside MPI_Iallreduce
     double progress_seconds = 0.0;   ///< inside progress()'s MPI_Test calls
-    double wait_seconds = 0.0;       ///< blocked in wait(): inside MPI_Wait
+    /// Blocked in wait(), inside MPI_Wait: the communication compute did not
+    /// hide, and any wait for a slower rank to start the same allreduce.
+    double wait_seconds = 0.0;
     /// Requests that progress() found complete, so their wait() did not block.
     std::int64_t done_before_wait = 0;
     /// All the time spent inside MPI for these allreduces.
@@ -113,8 +116,9 @@ class MpiCommunicator final : public Communicator {
   /// MPI_Iallreduce(MPI_IN_PLACE, MPI_FLOAT, MPI_SUM). Throws
   /// std::invalid_argument for a count over INT_MAX.
   Request start_allreduce_sum(float* data, std::int64_t count) override;
-  /// MPI_Wait. Throws std::invalid_argument for a request this communicator
-  /// did not start or has already waited for.
+  /// MPI_Wait. Throws std::invalid_argument for a request that is not
+  /// outstanding here: one already waited for, or one this communicator never
+  /// started (ids count up from 0 per communicator and are never reused).
   void wait(Request request) override;
   /// MPI_Test on every outstanding request.
   void progress() override;
