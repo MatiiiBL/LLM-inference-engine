@@ -17,7 +17,7 @@ if(MINILLM_MPI)
   # libmpi's: it prints MPIPROF lines at MPI_Finalize, an account of the MPI
   # traffic that does not rely on MpiCommunicator's own timers.
   add_library(minillm_pmpi OBJECT mpi/pmpi_profile.cpp)
-  target_link_libraries(minillm_pmpi PRIVATE MPI::MPI_CXX)
+  target_link_libraries(minillm_pmpi PRIVATE minillm_common MPI::MPI_CXX)
   add_executable(minillm_mpi_bench_pmpi
     mpi_bench.cpp
     $<TARGET_OBJECTS:minillm_pmpi>)

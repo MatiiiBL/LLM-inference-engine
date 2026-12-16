@@ -7,9 +7,11 @@
 #
 # Every measurement is one mpirun invocation of minillm_mpi_bench; its
 # MPIBENCH lines (minus the prefix) are appended to the output file, one
-# JSON object per line. Configurations are interleaved round by round
-# (round 1: every configuration once; round 2: again; ...) so that a change
-# in background load hits every configuration alike instead of one.
+# JSON object per line. Within a section, configurations are interleaved
+# round by round (round 1: every configuration once; round 2: again; ...)
+# so that a change in background load hits every configuration alike
+# instead of one. Every comparison drawn from the results is within one
+# section: a section that needs a baseline measures its own.
 #
 # This machine is shared: every run is `nice -n 15`, and the script refuses
 # to start a run outside 08:00-21:30 local time (other jobs own the machine
@@ -53,7 +55,11 @@ run() {
   fi
   [[ $np -le $MAX_NP ]] || return 0
   printf '%s np=%s %s (load %s)\n' "$(date +%H:%M:%S)" "$np" "$*" "$(sysctl -n vm.loadavg)" | tee -a "$LOG" >&2
-  nice -n 15 "$MPIRUN" --oversubscribe -np "$np" "$@" 2>>"$LOG" | sed -n 's/^MPIBENCH //p; s/^MPIPROF \(.*\)}$/\1,"mode":"pmpi"}/p' >>"$OUT"
+  # A failed run is logged and skipped, not fatal: the study goes on.
+  if ! nice -n 15 "$MPIRUN" --oversubscribe -np "$np" "$@" 2>>"$LOG" |
+    sed -n 's/^MPIBENCH //p; s/^MPIPROF \(.*\)}$/\1,"mode":"pmpi"}/p' >>"$OUT"; then
+    echo "run_study.sh: FAILED: np=$np $* (see $LOG)" | tee -a "$LOG" >&2
+  fi
 }
 
 section_allreduce() {
@@ -82,10 +88,12 @@ section_strong() {
 }
 
 section_sync() {
-  # The breakdown: a barrier before each collective splits wait from transfer.
+  # The breakdown: a barrier before each collective splits wait from
+  # transfer; the no-MPI baseline is measured in the same rounds.
   local r np
   for r in $(seq "$ROUNDS"); do
-    for np in 2 3 4 8; do run "$np" "$BENCH" --mode model --threads 1 --sync-timing --label "round$r"; done
+    run 1 "$BENCH" --mode model --plain --threads 1 --label "sync-round$r"
+    for np in 2 3 4 8; do run "$np" "$BENCH" --mode model --threads 1 --sync-timing --label "sync-round$r"; done
   done
 }
 
@@ -101,8 +109,8 @@ section_weak() {
 section_formats() {
   local r np w
   for r in $(seq "$ROUNDS"); do
-    for w in f32 q8_0; do
-      for np in 1 2 4; do run "$np" "$BENCH" --mode model --weights "$w" --threads 1 --label "round$r"; done
+    for w in f32 bf16 q8_0; do
+      for np in 1 2 4; do run "$np" "$BENCH" --mode model --weights "$w" --threads 1 --label "fmt-round$r"; done
     done
   done
 }

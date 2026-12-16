@@ -13,16 +13,24 @@
 //              count. Per phase: wall time (the slowest rank), and each
 //              rank's time inside collectives, by kind, from the
 //              MpiCommunicator's MPI_Wtime counters. With --sync-timing a
-//              barrier before each collective splits "waiting for the
-//              slowest rank" from the transfer itself.
+//              barrier before each collective splits the wait for the
+//              slowest rank from the transfer itself; the barrier's own
+//              latency, measured idle once per run (barrier_us), is
+//              reported so it can be told apart from imbalance.
 //   synthetic  weak scaling: a random-weight Llama whose heads, MLP width
-//              and vocabulary grow with the rank count, so every rank's
-//              shard (and so its compute) stays the same while the
-//              allreduce message (n_tokens x hidden) does too.
+//              and vocabulary grow with the rank count, so the weights each
+//              rank streams per token (its layer slices and its LM-head
+//              rows: streamed_mb) stay the same, and so does the allreduce
+//              message (n_tokens x hidden). What grows with the rank count:
+//              the replicated embedding each rank keeps (resident only, one
+//              row read per token), the logits allgather (vocab floats per
+//              token) and the argmax over them.
 //   allreduce  MPI_Allreduce of 4 B .. 64 MiB of floats, OSU-style: a
 //              timed loop per size, the slowest rank's mean per call, min
-//              over repetitions; plus each rank's concurrent memcpy
-//              bandwidth at the same size, the shared-memory transport's
+//              over repetitions; plus every rank's concurrent memcpy rate
+//              at the same size, timed the same way. A copy-in/copy-out
+//              shared-memory transport moves each byte at least twice, so
+//              memcpy is a loose upper bound on its bandwidth, not its
 //              ceiling. Feeds the alpha-beta fit and the roofline figure.
 //
 // Like minillm_bench, it refuses to run from a sanitizer or unoptimized
@@ -38,6 +46,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -155,6 +164,13 @@ Options parse(int argc, char** argv) {
   }
   if (o.reps < 1 || o.warmup < 0 || o.threads < 1 || o.prompt_tokens < 1 || o.decode_tokens < 1) {
     throw std::invalid_argument("--reps, --threads, --prompt-tokens, --decode-tokens must be >= 1");
+  }
+  // Sizes are whole floats, doubling from min to max, and a count MPI's int
+  // can hold.
+  if (o.min_bytes < 4 || o.min_bytes % 4 != 0 || o.max_bytes < o.min_bytes ||
+      o.max_bytes / 4 > std::numeric_limits<int>::max()) {
+    throw std::invalid_argument("--min-bytes must be a positive multiple of 4, at most --max-bytes, "
+                                "and --max-bytes / 4 must fit an int");
   }
   return o;
 }
@@ -274,8 +290,9 @@ struct PhaseSample {
   double allreduce_calls = 0;
   double allreduce_bytes = 0;
   double allgather_bytes = 0;
+  double syncs = 0;  ///< sync-timing barriers
 };
-constexpr int kFields = 8;
+constexpr int kFields = 9;
 
 void record(PhaseSample& s, const MpiCommunicator::Stats& st) {
   s.allreduce = st.allreduce.seconds;
@@ -285,6 +302,7 @@ void record(PhaseSample& s, const MpiCommunicator::Stats& st) {
   s.allreduce_calls = static_cast<double>(st.allreduce.calls);
   s.allreduce_bytes = static_cast<double>(st.allreduce.bytes);
   s.allgather_bytes = static_cast<double>(st.allgather.bytes);
+  s.syncs = static_cast<double>(st.allreduce.syncs + st.allgather.syncs + st.broadcast.syncs);
 }
 
 /// Prints one phase of one repetition: the slowest rank's wall time, and
@@ -294,7 +312,7 @@ void emit_phase(const Options& o, const char* mode, int np, int rep, const char*
                 const std::string& extra) {
   const double fields[kFields] = {mine.seconds,         mine.allreduce,       mine.allgather,
                                   mine.broadcast,       mine.wait,            mine.allreduce_calls,
-                                  mine.allreduce_bytes, mine.allgather_bytes};
+                                  mine.allreduce_bytes, mine.allgather_bytes, mine.syncs};
   int rank = 0;
   MPI_Comm_rank(world, &rank);
   std::vector<double> all(static_cast<std::size_t>(np) * kFields);
@@ -318,9 +336,9 @@ void emit_phase(const Options& o, const char* mode, int np, int rep, const char*
   std::printf(
       "],\"allreduce_s_mean\":%.6f,\"allreduce_s_max\":%.6f,\"allgather_s_mean\":%.6f,"
       "\"broadcast_s_mean\":%.6f,\"wait_s_mean\":%.6f,\"wait_s_max\":%.6f,\"allreduce_calls\":%.0f,"
-      "\"allreduce_bytes\":%.0f,\"allgather_bytes\":%.0f%s}\n",
+      "\"allreduce_bytes\":%.0f,\"allgather_bytes\":%.0f,\"syncs\":%.0f%s}\n",
       stat(1, false), stat(1, true), stat(2, false), stat(3, false), stat(4, false), stat(4, true),
-      stat(5, true), stat(6, true), stat(7, true), extra.c_str());
+      stat(5, true), stat(6, true), stat(7, true), stat(8, true), extra.c_str());
   std::fflush(stdout);
 }
 
@@ -334,6 +352,20 @@ void time_model(const Options& o, const char* mode, Model& model, MpiCommunicato
   }
   MPI_Comm world = MPI_COMM_WORLD;
   const auto stats = [&]() { return comm ? comm->stats() : MpiCommunicator::Stats{}; };
+  // An idle barrier's latency, the slowest rank's mean over many: part of
+  // every sync-timing wait even when the ranks arrive together.
+  double barrier = 0;
+  {
+    for (int i = 0; i < 100; ++i) MPI_Barrier(world);
+    constexpr int kBarriers = 2000;
+    const double t0 = MPI_Wtime();
+    for (int i = 0; i < kBarriers; ++i) MPI_Barrier(world);
+    const double mine = (MPI_Wtime() - t0) / kBarriers;
+    MPI_Allreduce(&mine, &barrier, 1, MPI_DOUBLE, MPI_MAX, world);
+  }
+  char note[64];
+  std::snprintf(note, sizeof(note), ",\"barrier_us\":%.4f", barrier * 1e6);
+  const std::string tail = extra + note;
   for (int rep = -o.warmup; rep < o.reps; ++rep) {
     PhaseSample pre, dec;
     model.reset();
@@ -355,8 +387,8 @@ void time_model(const Options& o, const char* mode, Model& model, MpiCommunicato
     dec.seconds = MPI_Wtime() - t0;
     record(dec, stats());
     if (rep < 0) continue;
-    emit_phase(o, mode, np, rep, "prefill", o.prompt_tokens, pre, world, extra);
-    emit_phase(o, mode, np, rep, "decode", o.decode_tokens, dec, world, extra);
+    emit_phase(o, mode, np, rep, "prefill", o.prompt_tokens, pre, world, tail);
+    emit_phase(o, mode, np, rep, "decode", o.decode_tokens, dec, world, tail);
   }
 }
 
@@ -394,15 +426,22 @@ void run_synthetic(const Options& o, int rank, int np) {
   comm.set_sync_timing(o.sync_timing);
   Weights w = synthetic_shard(c, shard, rank, dtype_of(o.weights));
   const double shard_mb = static_cast<double>(w.bytes()) / 1e6;
+  // What a decode step reads: everything but the replicated embedding, plus
+  // the embedding rows this rank's LM head (tied) multiplies by.
+  const double embed = static_cast<double>(w.get("model.embed_tokens.weight").nbytes());
+  const double streamed_mb =
+      (static_cast<double>(w.bytes()) - embed +
+       embed * static_cast<double>(shard.vocab.size()) / static_cast<double>(c.vocab_size)) /
+      1e6;
   Model m(c, std::move(w), o.prompt_tokens + o.decode_tokens, comm);
   char extra[200];
   std::snprintf(extra, sizeof(extra),
                 ",\"layers\":%lld,\"hidden\":%lld,\"heads\":%lld,\"ffn\":%lld,\"vocab\":%lld,"
-                "\"shard_mb\":%.1f",
+                "\"shard_mb\":%.1f,\"streamed_mb\":%.1f",
                 static_cast<long long>(c.num_hidden_layers), static_cast<long long>(c.hidden_size),
                 static_cast<long long>(c.num_attention_heads),
                 static_cast<long long>(c.intermediate_size), static_cast<long long>(c.vocab_size),
-                shard_mb);
+                shard_mb, streamed_mb);
   if (rank == 0) {
     std::fprintf(stderr, "minillm_mpi_bench: synthetic, %d ranks, %lld heads, ffn %lld, %.1f MB per rank\n",
                  np, static_cast<long long>(c.num_attention_heads),
@@ -441,16 +480,22 @@ void run_allreduce(const Options& o, int rank, int np) {
       MPI_Reduce(&mine, &slowest, 1, MPI_DOUBLE, MPI_MAX, 0, world);
       means.push_back(slowest);
     }
-    // Every rank copying `bytes` at once: what the memory system gives each.
-    int copies = std::max(1, iters / 4);
-    MPI_Barrier(world);
-    t0 = MPI_Wtime();
-    for (int i = 0; i < copies; ++i) {
-      std::memcpy(dst.data(), src.data(), static_cast<std::size_t>(bytes));
-      src[static_cast<std::size_t>(i) % src.size()] = dst[0];  // keep the copy live
+    // Every rank copying `bytes` at once, timed like the allreduce: a warm
+    // copy, then reps timed loops, the slowest rank's mean, min over reps.
+    const int copies = std::max(1, iters / 2);
+    std::memcpy(dst.data(), src.data(), static_cast<std::size_t>(bytes));
+    double copy_slowest = 1e300;
+    for (int r = 0; r < o.reps; ++r) {
+      MPI_Barrier(world);
+      t0 = MPI_Wtime();
+      for (int i = 0; i < copies; ++i) {
+        std::memcpy(dst.data(), src.data(), static_cast<std::size_t>(bytes));
+        src[static_cast<std::size_t>(i) % src.size()] = dst[0];  // keep the copy live
+      }
+      double copy_mine = (MPI_Wtime() - t0) / copies, slowest = 0;
+      MPI_Reduce(&copy_mine, &slowest, 1, MPI_DOUBLE, MPI_MAX, 0, world);
+      copy_slowest = std::min(copy_slowest, slowest);
     }
-    double copy_mine = (MPI_Wtime() - t0) / copies, copy_slowest = 0;
-    MPI_Reduce(&copy_mine, &copy_slowest, 1, MPI_DOUBLE, MPI_MAX, 0, world);
     if (rank != 0) continue;
     std::sort(means.begin(), means.end());
     const double best = means.front(), median = means[means.size() / 2];
