@@ -144,6 +144,22 @@ TEST_CASE("MpiCommunicator: allgatherv with uneven counts, and broadcast") {
   CHECK(c.stats().broadcast.calls == 1);
 }
 
+TEST_CASE("MpiCommunicator: allgatherv with the send buffer at its place in recv (in place)") {
+  // What a rank holding the whole vocabulary would pass; MPI forbids it as
+  // an aliased send, so the communicator must use MPI_IN_PLACE.
+  MpiCommunicator& c = comm();
+  const int world = c.size();
+  const int me = c.rank();
+  std::vector<std::int64_t> counts(static_cast<std::size_t>(world), 3), displs;
+  for (int r = 0; r < world; ++r) displs.push_back(3 * r);
+  std::vector<float> buf(static_cast<std::size_t>(3 * world), -1.0f);
+  for (int i = 0; i < 3; ++i) buf[static_cast<std::size_t>(3 * me + i)] = static_cast<float>(10 * me + i);
+  c.allgatherv(buf.data() + 3 * me, buf.data(), counts, displs);
+  for (int r = 0; r < world; ++r) {
+    for (int i = 0; i < 3; ++i) CHECK(buf[static_cast<std::size_t>(3 * r + i)] == static_cast<float>(10 * r + i));
+  }
+}
+
 // ===========================================================================
 // A tiny random model
 // ===========================================================================

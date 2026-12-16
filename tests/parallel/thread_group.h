@@ -15,6 +15,7 @@
 #ifndef MINILLM_TESTS_PARALLEL_THREAD_GROUP_H
 #define MINILLM_TESTS_PARALLEL_THREAD_GROUP_H
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -103,6 +104,15 @@ class ThreadGroup {
 
     void allgatherv(const float* send, float* recv, std::span<const std::int64_t> counts,
                     std::span<const std::int64_t> displs) override {
+      // The contract (parallel.h) forbids overlapping send and recv, as MPI
+      // does; enforce it here so the tests catch a caller that breaks it.
+      std::int64_t total = 0;
+      for (std::size_t r = 0; r < counts.size(); ++r) total = std::max(total, displs[r] + counts[r]);
+      const auto at = [](const float* p) { return reinterpret_cast<std::uintptr_t>(p); };
+      const std::uintptr_t s0 = at(send), s1 = at(send + counts[static_cast<std::size_t>(me)]);
+      if (s0 < at(recv + total) && at(recv) < s1) {
+        throw std::logic_error("ThreadGroup::allgatherv: send overlaps recv");
+      }
       group.post(me, send);
       group.barrier();
       for (int r = 0; r < group.world_; ++r) {

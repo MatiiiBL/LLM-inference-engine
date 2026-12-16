@@ -472,7 +472,10 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
   ops::rmsnorm(s.h, m.final_norm, cfg.rms_norm_eps, s.h);
   if (m.hook) m.hook(n_layers, s.h);
   ops::matmul(s.h.slice(0, n - 1, 1), m.lm_head, s.logits_shard);
-  if (m.comm != nullptr) {
+  // A rank that holds the whole vocabulary (world 1) already has every
+  // logit: its shard is the logits buffer itself, and gathering a buffer
+  // into itself is an aliased send and receive, which MPI forbids.
+  if (m.comm != nullptr && s.logits_shard.f32() != s.logits.f32()) {
     m.comm->allgatherv(s.logits_shard.f32(), s.logits.f32(), m.vocab_counts, m.vocab_displs);
   }
   return {s.logits.f32(), static_cast<std::size_t>(cfg.vocab_size)};

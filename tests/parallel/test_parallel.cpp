@@ -561,6 +561,17 @@ TEST_CASE("ThreadGroup: a rank that throws aborts the others' collectives instea
                        "rank 1 failed", std::logic_error);
 }
 
+TEST_CASE("ThreadGroup: allgatherv refuses a send buffer inside recv, as MPI does") {
+  ThreadGroup group(2);
+  CHECK_THROWS_WITH_AS(group.run([&](int rank) {
+                         std::vector<float> recv(4, 0.0f);
+                         const std::int64_t counts[] = {2, 2}, displs[] = {0, 2};
+                         group.comm(rank).allgatherv(recv.data() + 2 * rank, recv.data(), counts,
+                                                     displs);
+                       }),
+                       "ThreadGroup::allgatherv: send overlaps recv", std::logic_error);
+}
+
 // ===========================================================================
 // SmolLM2-135M against the oracle
 // ===========================================================================

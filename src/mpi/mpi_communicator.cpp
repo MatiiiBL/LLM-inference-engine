@@ -115,10 +115,14 @@ void MpiCommunicator::allgatherv(const float* send, float* recv,
     m.displs[r] = to_int(displs[r], "allgatherv displacement");
   }
   const int mine = m.counts[static_cast<std::size_t>(m.rank)];
+  // A send buffer that is already this rank's place in recv is MPI's
+  // in-place case; passed as itself it would alias recv, which MPI forbids
+  // (MPICH-family libraries reject it).
+  const bool in_place = send == recv + m.displs[static_cast<std::size_t>(m.rank)];
   m.wait(m.stats.allgather);
   const double t0 = MPI_Wtime();
-  check(MPI_Allgatherv(send, mine, MPI_FLOAT, recv, m.counts.data(), m.displs.data(), MPI_FLOAT,
-                       m.comm),
+  check(MPI_Allgatherv(in_place ? MPI_IN_PLACE : send, mine, MPI_FLOAT, recv, m.counts.data(),
+                       m.displs.data(), MPI_FLOAT, m.comm),
         "MPI_Allgatherv");
   OpStats& op = m.stats.allgather;
   op.seconds += MPI_Wtime() - t0;
