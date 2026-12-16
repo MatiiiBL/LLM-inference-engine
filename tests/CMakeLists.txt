@@ -86,3 +86,9 @@ minillm_add_test(model
 minillm_add_test(cli
   SOURCES cli/test_cli.cpp
   LIBS minillm_tokenizer minillm_sampling)
+
+# --- tensor parallelism: the plan, the slicing, ranks as threads -----------
+minillm_add_test(parallel
+  SOURCES parallel/test_parallel.cpp
+  LIBS minillm_model)
+
