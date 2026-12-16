@@ -14,6 +14,16 @@
 // it per sync), and seconds is the collective started in step, without
 // arrival skew. A diagnostic mode, off by default: it adds one barrier per
 // collective.
+//
+// The non-blocking allreduce (start_allreduce_sum, progress, wait: what
+// Model::set_overlap_chunks uses) is MPI_Iallreduce, MPI_Test and MPI_Wait,
+// and is counted apart from the blocking one: time inside each of the three
+// calls, so a caller sees how long it was blocked in wait() (the
+// communication its compute did not hide) next to the blocking allreduce
+// time. Open MPI moves a non-blocking collective forward only inside MPI
+// calls, which is what progress() is for. Sync timing does not apply to
+// it: a barrier before every chunk would hold each rank at the very point
+// the overlap is meant to let it run past.
 
 #ifndef MINILLM_MPI_COMMUNICATOR_H
 #define MINILLM_MPI_COMMUNICATOR_H
@@ -59,13 +69,27 @@ class MpiCommunicator final : public Communicator {
     double wait_seconds = 0.0;  ///< in the barrier before it (sync timing only)
     std::int64_t syncs = 0;     ///< barriers before it (sync timing only)
   };
+  /// The non-blocking allreduce's counters since the last reset_stats().
+  struct AsyncStats {
+    std::int64_t calls = 0;          ///< allreduces started
+    std::int64_t bytes = 0;          ///< payload bytes per rank, as OpStats::bytes
+    double start_seconds = 0.0;      ///< inside MPI_Iallreduce
+    double progress_seconds = 0.0;   ///< inside progress()'s MPI_Test calls
+    double wait_seconds = 0.0;       ///< blocked in wait(): inside MPI_Wait
+    /// Requests that progress() found complete, so their wait() did not block.
+    std::int64_t done_before_wait = 0;
+    /// All the time spent inside MPI for these allreduces.
+    double seconds() const { return start_seconds + progress_seconds + wait_seconds; }
+  };
   struct Stats {
-    OpStats allreduce;
+    OpStats allreduce;      ///< blocking allreduce_sum only
+    AsyncStats iallreduce;  ///< start_allreduce_sum / progress / wait
     OpStats allgather;
     OpStats broadcast;
     double total_seconds() const {
-      return allreduce.seconds + allreduce.wait_seconds + allgather.seconds +
-             allgather.wait_seconds + broadcast.seconds + broadcast.wait_seconds;
+      return allreduce.seconds + allreduce.wait_seconds + iallreduce.seconds() +
+             allgather.seconds + allgather.wait_seconds + broadcast.seconds +
+             broadcast.wait_seconds;
     }
   };
 
@@ -85,6 +109,17 @@ class MpiCommunicator final : public Communicator {
                   std::span<const std::int64_t> displs) override;
   /// MPI_Bcast of MPI_BYTE.
   void broadcast(void* data, std::int64_t bytes, int root) override;
+
+  /// MPI_Iallreduce(MPI_IN_PLACE, MPI_FLOAT, MPI_SUM). Throws
+  /// std::invalid_argument for a count over INT_MAX.
+  Request start_allreduce_sum(float* data, std::int64_t count) override;
+  /// MPI_Wait. Throws std::invalid_argument for a request this communicator
+  /// did not start or has already waited for.
+  void wait(Request request) override;
+  /// MPI_Test on every outstanding request.
+  void progress() override;
+  /// Requests started and not yet waited for.
+  std::int64_t outstanding() const;
 
   /// MPI_Barrier, untimed.
   void barrier();
