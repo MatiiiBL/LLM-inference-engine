@@ -482,7 +482,10 @@ void run_allreduce(const Options& o, int rank, int np) {
     }
     // Every rank copying `bytes` at once, timed like the allreduce: a warm
     // copy, then reps timed loops, the slowest rank's mean, min over reps.
-    const int copies = std::max(1, iters / 2);
+    // At least 1 MiB copied per timed loop, so that a loop of tiny copies
+    // still spans many MPI_Wtime ticks.
+    const int copies = static_cast<int>(
+        std::max<std::int64_t>({1, iters / 2, ((std::int64_t{1} << 20) + bytes - 1) / bytes}));
     std::memcpy(dst.data(), src.data(), static_cast<std::size_t>(bytes));
     double copy_slowest = 1e300;
     for (int r = 0; r < o.reps; ++r) {
@@ -508,7 +511,7 @@ void run_allreduce(const Options& o, int rank, int np) {
         "\"algbw_gbs\":%.4f,\"busbw_gbs\":%.4f,\"memcpy_us\":%.4f,\"memcpy_gbs\":%.4f}\n",
         head(o, "allreduce", np).c_str(), static_cast<long long>(bytes), iters, best * 1e6,
         median * 1e6, algbw, busbw, copy_slowest * 1e6,
-        static_cast<double>(bytes) / copy_slowest / 1e9);
+        copy_slowest > 0 ? static_cast<double>(bytes) / copy_slowest / 1e9 : 0.0);
     std::fflush(stdout);
   }
 }
