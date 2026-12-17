@@ -24,8 +24,10 @@ against the reference. Nothing gets faster before it is right.
 include/minillm/   the interfaces — nine headers, no implementation
 src/ops_ref/       naive scalar reference ops (the in-repo oracle)
 src/ops/           the optimized kernels
+src/mpi/           optional: MPI communicator and the minillm-mpi CLI
 oracle/            generate.py: the PyTorch golden data
 bench/             minillm_bench: ops:: vs ref::, prefill/decode tok/s, peak RSS
+                   (bench/mpi/: the tensor-parallel scaling study)
 ci/                run.sh: the whole CI pipeline as one local command
 ```
 
@@ -75,8 +77,9 @@ summary.
 - Python 3.10+ for the oracle generator
 - `ccache` is used automatically if it is on `PATH`
 
-doctest and nlohmann/json are fetched by CMake. There are no other
-dependencies and there will not be any.
+doctest and nlohmann/json are fetched by CMake. The only other dependency
+is optional: an MPI library (Open MPI or MPICH) for the distributed build,
+off by default; see [Distributed (MPI)](#distributed-mpi).
 
 ## Build and test
 
@@ -86,7 +89,7 @@ cmake --build --preset asan    # build
 ctest --preset asan            # test
 ```
 
-Four presets, each with a matching build and test preset:
+Five presets, each with a matching build and test preset:
 
 | Preset | What it is | When |
 | --- | --- | --- |
@@ -94,6 +97,7 @@ Four presets, each with a matching build and test preset:
 | `asan` | `-O2 -g`, ASan + UBSan, UB aborts | **the default** — develop here |
 | `tsan` | `-O2 -g`, ThreadSanitizer | anything threaded |
 | `release` | `-O3 -DNDEBUG` | the only preset to quote timings from |
+| `mpi` | `release` + `MINILLM_MPI=ON` | the distributed build; needs MPI |
 
 Build trees go in `build/<preset>/`. The build must be **warning-free**:
 `-Wall -Wextra -Wpedantic` everywhere, and a warning is treated as a bug.
@@ -139,6 +143,50 @@ the load time and the thread counts depend on the machine:
 ```
 minillm: loaded models/SmolLM2-135M (llama, 30 layers, hidden 576, vocab 49152) in 0.15 s; bf16 weights (auto: exact in bf16), 269.1 MB; up to 10 threads, 4 for small calls
 ```
+
+## Distributed (MPI)
+
+With `-DMINILLM_MPI=ON` (the `mpi` preset), `minillm-mpi` splits the model
+across MPI ranks with Megatron-style tensor parallelism. Each rank holds a
+slice of every layer: its own attention heads, with their slice of the KV
+cache, its own MLP features and its own vocabulary rows. The ranks combine
+their partial sums with two `MPI_Allreduce` calls per layer and gather the
+logits with one `MPI_Allgatherv`. A planner splits SmolLM2's 9 query heads
+in 3 KV groups across any number of ranks up to 9, replicating a KV head
+only where balance needs it.
+
+```sh
+brew install open-mpi            # or: apt install libopenmpi-dev openmpi-bin
+cmake --preset mpi && cmake --build --preset mpi
+ctest --preset mpi -L mpi        # test_mpi under mpiexec at 1, 2 and 4 ranks
+mpirun -np 4 build/mpi/src/minillm-mpi --model models/SmolLM2-135M --prompt "The capital of France is"
+```
+
+The tensor-parallel model is held to the same PyTorch oracle as the
+single-process one: identical greedy tokens at 1, 2 and 4 ranks in f32,
+bf16 and q8_0 (and at 3 ranks in q8_0), and a q8_0 KL divergence within
+2e-8 nats of the single-process one. The sharding is also
+tested without MPI, with ranks as threads, in every build, including ASan
+and TSan (on a shorter workload there).
+
+Measured on one M4 laptop over shared memory, not a cluster (bf16
+weights, 1 thread per rank; tok/s is the best of 45 repetitions; the
+allreduce time is the median over 9 isolated sweeps, interpolated between
+the measured 2 KB and 4 KB sizes):
+
+| | 1 process | 2 ranks | 3 ranks | 4 ranks | 8 ranks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| decode tok/s | 175 | 231 | 245 | 242 | 201 |
+| prefill tok/s (128 tokens) | 505 | 823 | 1149 | 1253 | 1159 |
+| one 2.3 KB allreduce (a decode step makes 60) | | 0.6 us | | 2.0 us | 4.8 us |
+
+What limits decode here is memory bandwidth, not MPI: all ranks read their
+weights from the same memory and top out near 65 GB/s together, and
+threads in one process stop at the same point.
+
+[docs/distributed.md](docs/distributed.md) has the design, the correctness
+results, the scaling study with its figures, a model of the cluster case
+and the limitations.
 
 ## Generating the oracle
 
@@ -206,6 +254,14 @@ A run fails on:
 A second job, `fresh clone, no oracle`, runs the three commands from
 [Build and test](#build-and-test) verbatim, with no oracle and no caches. It
 checks that the oracle checks skip there instead of failing.
+
+A third job, `mpi (ubuntu-24.04)`, installs Open MPI and runs
+`ci/run.sh mpi`, a stage that no default run includes. It builds the `mpi`
+preset with zero warnings and runs the tensor-parallel tests in release:
+`test_mpi` under `mpiexec` at 1, 2 and 4 ranks, and `test_parallel` with
+its full oracle workload, which the sanitizer builds cut to one prompt. It
+fails unless each rank count printed the tensor-parallel q8_0 KL gate's
+three results.
 
 CI caches `oracle/data/` + `models/` (key: `oracle/generate.py` +
 `oracle/requirements.txt`), the FetchContent sources in `.cache/fetchcontent/`
