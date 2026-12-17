@@ -52,13 +52,25 @@
         "CMAKE_BUILD_TYPE": "Release",
         "MINILLM_SANITIZER": "none"
       }
+    },
+    {
+      "name": "mpi",
+      "inherits": "base",
+      "displayName": "Release + MPI",
+      "description": "release with MINILLM_MPI=ON: tensor parallelism over MPI, its tests (mpiexec at 1, 2 and 4 ranks) and minillm_mpi_bench.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "MINILLM_SANITIZER": "none",
+        "MINILLM_MPI": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "asan", "configurePreset": "asan" },
     { "name": "tsan", "configurePreset": "tsan" },
-    { "name": "release", "configurePreset": "release" }
+    { "name": "release", "configurePreset": "release" },
+    { "name": "mpi", "configurePreset": "mpi" }
   ],
   "testPresets": [
     {
@@ -70,6 +82,7 @@
     { "name": "debug", "inherits": "test-base", "configurePreset": "debug" },
     { "name": "asan", "inherits": "test-base", "configurePreset": "asan" },
     { "name": "tsan", "inherits": "test-base", "configurePreset": "tsan" },
-    { "name": "release", "inherits": "test-base", "configurePreset": "release" }
+    { "name": "release", "inherits": "test-base", "configurePreset": "release" },
+    { "name": "mpi", "inherits": "test-base", "configurePreset": "mpi" }
   ]
 }

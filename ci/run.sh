@@ -3,8 +3,9 @@
 #
 # One command, from a clean clone:
 #
-#   ci/run.sh               every stage: oracle asan tsan bench
+#   ci/run.sh               every default stage: oracle asan tsan bench
 #   ci/run.sh asan bench    just these stages, in this order
+#   ci/run.sh mpi           the optional MPI stage, which no default run needs
 #
 # .github/workflows/ci.yml runs exactly these stages, so a green local run is
 # a green CI run on the same compiler.
@@ -17,6 +18,14 @@
 #   tsan    the same for the tsan preset
 #   bench   build the release preset with zero warnings and run minillm_bench;
 #           results land in build/release/bench-{output.txt,results.jsonl}
+#   mpi     not a default stage: needs MPI (mpiexec on PATH). Build the mpi
+#           preset (release + MINILLM_MPI=ON) with zero warnings, run the
+#           tensor-parallel tests with the same skip audit: test_mpi under
+#           mpiexec at 1, 2 and 4 ranks (mpi_np1, mpi_np2, mpi_np4) and
+#           test_parallel (ranks as threads) with the full oracle workload,
+#           which the sanitizer stages cut short; then fail unless the
+#           release-only tensor-parallel KL gate printed its 3 KL means in
+#           each of mpi_np1, mpi_np2, mpi_np4
 #
 # Environment:
 #   MINILLM_ALLOW_ORACLE_SKIPS=1  report those skips instead of failing
@@ -139,11 +148,15 @@ build_preset() {
 # stub" is deliberately absent: if it shows up again, that is a regression.
 PENDING_SKIPS=()
 
+# test_preset <preset> [ctest arguments...]: the arguments narrow the run,
+# e.g. `test_preset mpi -L mpi`. The audit reads LastTest.log, which ctest
+# rewrites on every run, so it covers exactly the tests that just ran.
 test_preset() {
   local preset=$1
+  shift
   local test_log="build/$preset/Testing/Temporary/LastTest.log"
-  log "test $preset"
-  ctest --preset "$preset"
+  log "test $preset${*:+ ($*)}"
+  ctest --preset "$preset" "$@"
 
   local skips reason re pending="" counted="" n=0
   skips=$(awk '
@@ -246,6 +259,46 @@ stage_bench() {
     "$(grep -c . build/release/bench-results.jsonl)"
 }
 
+# The tensor-parallel Q8_0 KL gate (tests/mpi) is the tests/model gate with
+# the Q8_0 engine split across the ranks. It is a doctest case that skips
+# itself outside a release build, and the skip audit cannot see that kind of
+# skip: it is not one of minillm's oracle skips. So this checks its output
+# instead. Rank 0 prints one line per evaluation set (oracle prompts +
+# continuations, prose, code),
+#
+#   ...: MESSAGE: tensor-parallel q8_0 (4 ranks) vs f32, prose: 1060 positions, KL mean ...
+#
+# and each of mpi_np1, mpi_np2 and mpi_np4 must have printed all three, with
+# its own rank count: a gate that was skipped, renamed, or run at the wrong
+# world size fails the stage rather than passing it unseen.
+check_mpi_kl_gate() {
+  local test_log=build/mpi/Testing/Temporary/LastTest.log np lines n
+  log "tensor-parallel Q8_0 KL gate"
+  # mpiexec gives the ranks a pty, so doctest colours its output: esc lets
+  # the awk strip the colour codes from the lines it prints.
+  for np in 1 2 4; do
+    lines=$(awk -v test="mpi_np$np" -v ranks="($np ranks)" -v esc="$(printf '\033')" '
+      /^[0-9]+\/[0-9]+ Test: / { current = $3 }
+      current == test && index($0, "tensor-parallel q8_0 " ranks " vs f32, ") &&
+        / [0-9]+ positions, KL mean [0-9]/ {
+          gsub(esc "\\[[0-9;]*m", ""); sub(/.*MESSAGE: /, ""); print
+        }
+    ' "$test_log")
+    n=$(printf '%s' "$lines" | grep -c .) || true
+    [[ $n -eq 3 ]] ||
+      die "mpi_np$np: the tensor-parallel KL gate printed $n of its 3 'KL mean' lines; see $test_log"
+    printf 'mpi_np%s:\n%s\n' "$np" "$lines" | sed '2,$s/^/  /'
+  done
+}
+
+stage_mpi() {
+  build_preset mpi
+  # One ctest run, so that LastTest.log, which the audit and the gate check
+  # read, holds all of it.
+  test_preset mpi -R '^(parallel|mpi_np[0-9]+)$'
+  check_mpi_kl_gate
+}
+
 main() {
   local stages=("$@")
   [[ ${#stages[@]} -gt 0 ]] || stages=(oracle asan tsan bench)
@@ -253,7 +306,9 @@ main() {
   for stage in "${stages[@]}"; do
     case $stage in
       oracle | asan | tsan | bench) ;;
-      *) die "unknown stage '$stage' (stages: oracle asan tsan bench)" ;;
+      # Checked here, so `ci/run.sh asan mpi` fails before asan, not after.
+      mpi) require_tools mpiexec ;;
+      *) die "unknown stage '$stage' (stages: oracle asan tsan bench mpi)" ;;
     esac
   done
   require_tools cmake ninja ctest curl tar awk

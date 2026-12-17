@@ -86,3 +86,23 @@ minillm_add_test(model
 minillm_add_test(cli
   SOURCES cli/test_cli.cpp
   LIBS minillm_tokenizer minillm_sampling)
+
+# --- tensor parallelism: the plan, the slicing, ranks as threads -----------
+minillm_add_test(parallel
+  SOURCES parallel/test_parallel.cpp
+  LIBS minillm_model)
+
+# --- tensor parallelism over MPI (MINILLM_MPI=ON only) ---------------------
+# One executable, run under mpiexec at 1, 2 and 4 ranks. Its own main()
+# (mpi/mpi_main.cpp) initializes MPI and makes every rank agree on the exit
+# status. Labelled `mpi`: `ctest -L mpi` runs just these.
+if(MINILLM_MPI)
+  add_executable(test_mpi mpi/test_mpi.cpp mpi/mpi_main.cpp)
+  target_link_libraries(test_mpi PRIVATE minillm_test_common minillm_mpi MPI::MPI_CXX)
+  foreach(np 1 2 4)
+    add_test(NAME mpi_np${np}
+             COMMAND "${MPIEXEC_EXECUTABLE}" ${MPIEXEC_NUMPROC_FLAG} ${np} ${MINILLM_MPIEXEC_FLAGS}
+                     ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi> ${MPIEXEC_POSTFLAGS})
+    set_tests_properties(mpi_np${np} PROPERTIES TIMEOUT 600 LABELS mpi PROCESSORS ${np})
+  endforeach()
+endif()

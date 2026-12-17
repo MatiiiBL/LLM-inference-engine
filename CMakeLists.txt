@@ -15,6 +15,11 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(MINILLM_BUILD_TESTS "Build the test executables" ON)
 option(MINILLM_BUILD_BENCH "Build the benchmark executable" ON)
+# Tensor parallelism over MPI: the minillm_mpi library, the minillm-mpi
+# executable, test_mpi (run by ctest under mpiexec at 1, 2 and 4 ranks) and
+# minillm_mpi_bench. Off by default: the engine itself never needs MPI, and
+# the single-process build and CI are the same with it off.
+option(MINILLM_MPI "Build the MPI tensor-parallel targets (needs an MPI installation)" OFF)
 
 set(MINILLM_SANITIZER "none" CACHE STRING "Sanitizer: none | address | thread")
 set_property(CACHE MINILLM_SANITIZER PROPERTY STRINGS none address thread)
@@ -96,6 +101,27 @@ set(MINILLM_ORACLE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/oracle/data"
     CACHE PATH "Directory holding the generated oracle .npy files")
 set(MINILLM_MODELS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/models"
     CACHE PATH "Directory holding downloaded model checkpoints")
+
+# ---------------------------------------------------------------------------
+# MPI (optional). Only the C API is used, so FindMPI is told to skip the
+# deprecated C++ bindings. mpi.h comes in through MPI::MPI_CXX's imported
+# include directories, which CMake treats as system headers, so -Wpedantic
+# does not apply to it.
+# ---------------------------------------------------------------------------
+if(MINILLM_MPI)
+  set(MPI_CXX_SKIP_MPICXX ON)
+  find_package(MPI 3.0 REQUIRED COMPONENTS CXX)
+  # Open MPI refuses to start more ranks than it counts cores (CI runners
+  # have 2-4) unless told it may oversubscribe; MPICH's mpiexec has no limit
+  # to lift. Tests pass --threads 1 per rank, so oversubscribing is cheap.
+  execute_process(COMMAND "${MPIEXEC_EXECUTABLE}" --version
+                  OUTPUT_VARIABLE minillm_mpiexec_version ERROR_QUIET)
+  set(MINILLM_MPIEXEC_FLAGS "")
+  if(minillm_mpiexec_version MATCHES "Open MPI|OpenRTE")
+    set(MINILLM_MPIEXEC_FLAGS --oversubscribe)
+  endif()
+  message(STATUS "minillm: MPI          ${MPI_CXX_VERSION} (${MPIEXEC_EXECUTABLE} ${MINILLM_MPIEXEC_FLAGS})")
+endif()
 
 add_subdirectory(src)
 
