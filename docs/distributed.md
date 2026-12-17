@@ -35,6 +35,11 @@ In short:
   predicts most of it.** At 2 ranks the uneven 3 + 6 split leaves the
   lighter rank waiting 0.61 ms per token (0.54 ms predicted from the
   weights each rank reads); at 3 ranks no rank waits more than 0.08 ms.
+- **Overlapping the allreduces with compute (`MPI_Iallreduce`, in K
+  chunks) did not help.** At 2 ranks each step up in K was slower (0.91x
+  at K 8). The transfer it can hide is small, and Open MPI makes no
+  progress between MPI calls. Every extra message pays the fixed
+  per-message cost.
 - **A synchronous program on a shared machine pays for every stray
   process.** At 8 ranks the median run is a third slower than the best,
   and from 3 ranks on the slowest tenth of runs fall to 0.4-0.6 of it.
@@ -452,7 +457,7 @@ macOS supports neither pinning nor core reservation.
 `minillm_mpi_bench_pmpi` is the same benchmark linked with
 [`bench/mpi/pmpi_profile.cpp`](../bench/mpi/pmpi_profile.cpp). That file
 defines `MPI_Allreduce`, `MPI_Allgatherv`, `MPI_Bcast`, `MPI_Barrier`,
-`MPI_Iallreduce` and `MPI_Wait`, times each one and forwards it to its
+`MPI_Iallreduce`, `MPI_Test` and `MPI_Wait`, times each one and forwards it to its
 `PMPI_` twin. This is the MPI standard's profiling interface, the
 mechanism tools like mpiP use. It counts independently of the engine's own
 counters.
@@ -477,6 +482,75 @@ Per rank, over 4 repetitions (1 warmup + 3 timed), it counted:
     0.19-0.23 s per run inside decode-sized allreduces and the other
     0.02 s. That is consistent with the rank with 3 heads waiting inside
     each call for the rank with 6.
+
+### Overlapping the allreduce with compute
+
+`Model::set_overlap_chunks(K)` (`--overlap K` in the bench) cuts o_proj
+and down_proj into K chunks:
+
+- in decode, by output features, in granules of 8 floats;
+- in prefill, by token rows.
+
+Each chunk's `MPI_Iallreduce` starts as soon as the chunk is computed.
+`MPI_Test` drives progress between chunks, and every request is waited
+for before the residual add. Decode is bit-identical to the blocking path.
+Prefill is within the matmul tolerance, because the kernels tile by row
+count. The tests cover 1-4 ranks, and SmolLM2 at K 7 against the oracle.
+
+The overlap section of the study ran twice, 25-55 repetitions per
+configuration, with the K order alternating between rounds. Results are
+pooled:
+
+| Ranks | K | Allreduces per decode token | Decode tok/s, best (median) | vs K 1 | Inside allreduce calls, ms/token | Done before wait | Prefill tok/s, best (median) | vs K 1 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 1 | 60 | 228 (201) | 1.00x | 0.46 | - | 826 (625) | 1.00x |
+| 2 | 2 | 120 | 223 (197) | 0.98x | 0.54 | 0% | 791 (620) | 0.96x |
+| 2 | 4 | 240 | 214 (191) | 0.94x | 0.64 | 22% | 768 (622) | 0.93x |
+| 2 | 8 | 480 | 208 (182) | 0.91x | 0.85 | 48% | 750 (584) | 0.91x |
+| 4 | 1 | 60 | 215 (134) | 1.00x | 2.25 | - | 1121 (693) | 1.00x |
+| 4 | 2 | 120 | 233 (141) | 1.08x | 2.23 | 0% | 1243 (720) | 1.11x |
+| 4 | 4 | 240 | 234 (135) | 1.09x | 2.44 | 14% | 1223 (668) | 1.09x |
+| 4 | 8 | 480 | 213 (128) | 0.99x | 2.92 | 28% | 1101 (683) | 0.98x |
+| 8 | 1 | 60 | 196 (111) | 1.00x | 3.81 | - | 1149 (786) | 1.00x |
+| 8 | 2 | 120 | 161 (104) | 0.83x | 4.58 | 0% | 984 (794) | 0.86x |
+| 8 | 4 | 240 | 165 (112) | 0.84x | 4.40 | 5% | 1066 (703) | 0.93x |
+| 8 | 8 | 480 | 136 (91) | 0.70x | 6.09 | 20% | 1077 (725) | 0.94x |
+
+**Overlap did not help on this machine.**
+
+- **2 ranks:** these runs are the steadiest, and each step up in K is
+  slower. The time inside allreduce calls grows from 0.46 to 0.85 ms per
+  token.
+- **4 ranks:** the differences are inside the noise. The medians differ
+  by at most 10%. The baseline's best here is 215 tok/s, against 242 in the
+  strong-scaling runs, so the +8-9% bests are not a gain.
+- **8 ranks:** every K is slower.
+
+Three reasons, each visible in the table:
+
+- **There is little to hide.** At 2-4 ranks the transfer is 0.05-0.11 ms
+  of a 4.3-4.5 ms token. The rest of the time in collectives is waiting
+  for a slower rank, and overlap cannot hide that: no rank can finish a
+  reduction before its peers have computed their part of it.
+- **Nothing advances between MPI calls.** Open MPI moves a non-blocking
+  collective forward only inside an MPI call on the same rank, here
+  `MPI_Test` at chunk boundaries and the final `MPI_Wait`. Under
+  `MPI_THREAD_FUNNELED` there is no progress thread. At K 2, not one
+  request had completed by its wait. At K 8, 48% had at 2 ranks and 20%
+  at 8.
+- **Every extra message pays the fixed per-message cost.** At K 8 a
+  decode token makes 480 allreduces of 288 B instead of 60 of 2.3 KB. In
+  the allreduce sweep a 288 B message costs about a third as much as a
+  2.3 KB one, so the eight together cost about 3 times as much. Prefill also reads each weight once per chunk, and its
+  smaller row blocks run slower kernels.
+
+Overlap would pay where those three conditions reverse:
+
+- the transfer, not waiting, is the cost: wider models and slower
+  networks;
+- the network makes progress on its own: RDMA offload, or an MPI progress
+  thread;
+- messages stay large enough after chunking, as in prefill on a cluster.
 
 ## What a cluster would change
 
@@ -549,7 +623,8 @@ What the model leaves out:
   would make the real numbers worse;
 - interference and OS noise, which the noise section above shows matter,
   and which would also make them worse;
-- overlap of communication with compute, which would make them better;
+- overlap of communication with compute, which could make them better on
+  a network with its own progress (it did not help here; see above);
 - the fact that real nodes are not this laptop.
 
 ## Limitations
@@ -616,7 +691,7 @@ ctest --preset mpi -L mpi                   # mpi_np1, mpi_np2, mpi_np4
 mpirun -np 4 build/mpi/src/minillm-mpi --model models/SmolLM2-135M \
   --prompt "The capital of France is" --max-tokens 24
 
-bench/mpi/run_study.sh bench/results/mine.jsonl   # about 8 minutes
+bench/mpi/run_study.sh bench/results/mine.jsonl   # about 11 minutes
 python3 bench/mpi/plot.py bench/results/mine.jsonl --out docs/figures
 ```
 
@@ -626,6 +701,10 @@ outside 08:00-21:30, because other jobs own this machine overnight. The raw resu
 the study,
 [`bench/results/mpi-study1.jsonl`](../bench/results/mpi-study1.jsonl),
 [`-study2`](../bench/results/mpi-study2.jsonl) and
-[`-study3`](../bench/results/mpi-study3.jsonl). Each holds one JSON object
+[`-study3`](../bench/results/mpi-study3.jsonl), and the overlap
+section's two runs,
+[`mpi-overlap1`](../bench/results/mpi-overlap1.jsonl) and
+[`-overlap2`](../bench/results/mpi-overlap2.jsonl). Each holds one JSON object
 per measurement, with the load average at the time. The figures come from
-`python3 bench/mpi/plot.py bench/results/mpi-study{1,2,3}.jsonl`.
+`python3 bench/mpi/plot.py bench/results/mpi-study{1,2,3}.jsonl`, and the
+overlap table from `bench/results/mpi-overlap{1,2}.jsonl`.
