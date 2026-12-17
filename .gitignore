@@ -22,8 +22,11 @@ __pycache__/
 
 # Local-only: the workflow briefs and architecture notes are not shared.
 # Untracked files never appear in a new worktree on their own, so working
-# copies that need these get them symlinked in rather than from git.
-docs/
+# copies that need these get them symlinked in rather than from git. The
+# exceptions are the published write-ups and their figures.
+/docs/*
+!/docs/distributed.md
+!/docs/figures/
 
 # Editors / OS
 .vscode/

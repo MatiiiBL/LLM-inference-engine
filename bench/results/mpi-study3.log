@@ -1,0 +1,166 @@
+# Wed Dec 16 19:13:54 EST 2026 arm64 Apple M4
+mpirun (Open MPI) 5.0.11
+2d4d8bc
+19:13:54 np=2 build/mpi/bench/minillm_mpi_bench --mode allreduce --reps 5 --label round1 (load { 2.94 6.21 8.52 })
+19:13:59 np=4 build/mpi/bench/minillm_mpi_bench --mode allreduce --reps 5 --label round1 (load { 2.86 6.14 8.48 })
+19:14:07 np=8 build/mpi/bench/minillm_mpi_bench --mode allreduce --reps 5 --label round1 (load { 3.03 6.12 8.46 })
+19:14:19 np=2 build/mpi/bench/minillm_mpi_bench --mode allreduce --reps 5 --label round2 (load { 5.17 6.44 8.54 })
+19:14:23 np=4 build/mpi/bench/minillm_mpi_bench --mode allreduce --reps 5 --label round2 (load { 5.00 6.38 8.50 })
+19:14:30 np=8 build/mpi/bench/minillm_mpi_bench --mode allreduce --reps 5 --label round2 (load { 5.48 6.46 8.52 })
+19:14:41 np=2 build/mpi/bench/minillm_mpi_bench --mode allreduce --reps 5 --label round3 (load { 5.99 6.54 8.52 })
+19:14:46 np=4 build/mpi/bench/minillm_mpi_bench --mode allreduce --reps 5 --label round3 (load { 5.91 6.51 8.50 })
+19:14:53 np=8 build/mpi/bench/minillm_mpi_bench --mode allreduce --reps 5 --label round3 (load { 6.32 6.59 8.52 })
+19:15:04 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 1 --label round1 (load { 6.37 6.58 8.48 })
+19:15:08 np=1 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round1 (load { 6.02 6.50 8.44 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, bf16, rank 0 holds 9 query heads
+19:15:13 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round1 (load { 6.02 6.50 8.44 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:15:16 np=3 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round1 (load { 5.69 6.43 8.40 })
+minillm_mpi_bench: model, 3 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:15:20 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round1 (load { 5.56 6.39 8.37 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:15:23 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round1 (load { 5.99 6.46 8.39 })
+minillm_mpi_bench: model, 8 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:15:31 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 2 --label round1 (load { 6.39 6.54 8.40 })
+19:15:34 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 4 --label round1 (load { 6.04 6.46 8.37 })
+19:15:36 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 2 --label round1 (load { 6.04 6.46 8.37 })
+minillm_mpi_bench: model, 2 ranks x 2 threads, bf16, rank 0 holds 3 query heads
+19:15:39 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 1 --label round2 (load { 6.36 6.52 8.38 })
+19:15:43 np=1 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round2 (load { 5.93 6.43 8.33 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, bf16, rank 0 holds 9 query heads
+19:15:48 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round2 (load { 5.70 6.37 8.30 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:15:51 np=3 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round2 (load { 5.70 6.37 8.30 })
+minillm_mpi_bench: model, 3 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:15:54 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round2 (load { 5.56 6.33 8.28 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:15:57 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round2 (load { 5.56 6.33 8.28 })
+minillm_mpi_bench: model, 8 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:16:02 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 2 --label round2 (load { 6.31 6.47 8.32 })
+19:16:05 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 4 --label round2 (load { 5.97 6.40 8.28 })
+19:16:07 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 2 --label round2 (load { 5.97 6.40 8.28 })
+minillm_mpi_bench: model, 2 ranks x 2 threads, bf16, rank 0 holds 3 query heads
+19:16:10 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 1 --label round3 (load { 6.37 6.48 8.29 })
+19:16:14 np=1 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round3 (load { 5.94 6.38 8.25 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, bf16, rank 0 holds 9 query heads
+19:16:19 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round3 (load { 5.79 6.34 8.23 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:16:22 np=3 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round3 (load { 5.79 6.34 8.23 })
+minillm_mpi_bench: model, 3 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:16:25 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round3 (load { 5.64 6.31 8.20 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:16:28 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --label round3 (load { 5.51 6.27 8.18 })
+minillm_mpi_bench: model, 8 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:16:33 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 2 --label round3 (load { 5.79 6.31 8.18 })
+19:16:37 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 4 --label round3 (load { 5.79 6.31 8.18 })
+19:16:40 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 2 --label round3 (load { 5.65 6.27 8.16 })
+minillm_mpi_bench: model, 2 ranks x 2 threads, bf16, rank 0 holds 3 query heads
+19:16:43 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 1 --label sync-round1 (load { 5.67 6.27 8.14 })
+19:16:47 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round1 (load { 5.67 6.27 8.14 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:16:51 np=3 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round1 (load { 5.46 6.21 8.11 })
+minillm_mpi_bench: model, 3 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:16:54 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round1 (load { 5.34 6.18 8.09 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:16:57 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round1 (load { 5.34 6.18 8.09 })
+minillm_mpi_bench: model, 8 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:17:05 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 1 --label sync-round2 (load { 5.86 6.25 8.09 })
+19:17:09 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round2 (load { 5.87 6.25 8.08 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:17:12 np=3 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round2 (load { 5.87 6.25 8.08 })
+minillm_mpi_bench: model, 3 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:17:15 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round2 (load { 5.88 6.25 8.07 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:17:18 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round2 (load { 5.73 6.21 8.04 })
+minillm_mpi_bench: model, 8 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:17:25 np=1 build/mpi/bench/minillm_mpi_bench --mode model --plain --threads 1 --label sync-round3 (load { 5.91 6.24 8.04 })
+19:17:29 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round3 (load { 5.76 6.20 8.02 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:17:32 np=3 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round3 (load { 5.76 6.20 8.02 })
+minillm_mpi_bench: model, 3 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:17:36 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round3 (load { 5.70 6.18 8.00 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:17:39 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --sync-timing --label sync-round3 (load { 5.56 6.14 7.98 })
+minillm_mpi_bench: model, 8 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:17:44 np=1 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round1 (load { 5.75 6.17 7.98 })
+minillm_mpi_bench: synthetic, 1 ranks, 4 heads, ffn 1024, 138.5 MB per rank
+19:17:47 np=2 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round1 (load { 5.75 6.17 7.98 })
+minillm_mpi_bench: synthetic, 2 ranks, 8 heads, ffn 2048, 155.3 MB per rank
+19:17:50 np=4 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round1 (load { 5.53 6.12 7.95 })
+minillm_mpi_bench: synthetic, 4 ranks, 16 heads, ffn 4096, 188.9 MB per rank
+19:17:57 np=8 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round1 (load { 5.57 6.12 7.94 })
+minillm_mpi_bench: synthetic, 8 ranks, 32 heads, ffn 8192, 256.0 MB per rank
+19:18:10 np=1 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round2 (load { 8.52 6.75 8.13 })
+minillm_mpi_bench: synthetic, 1 ranks, 4 heads, ffn 1024, 138.5 MB per rank
+19:18:13 np=2 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round2 (load { 8.00 6.67 8.09 })
+minillm_mpi_bench: synthetic, 2 ranks, 8 heads, ffn 2048, 155.3 MB per rank
+19:18:17 np=4 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round2 (load { 8.00 6.67 8.09 })
+minillm_mpi_bench: synthetic, 4 ranks, 16 heads, ffn 4096, 188.9 MB per rank
+19:18:22 np=8 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round2 (load { 7.68 6.62 8.07 })
+minillm_mpi_bench: synthetic, 8 ranks, 32 heads, ffn 8192, 256.0 MB per rank
+19:18:37 np=1 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round3 (load { 8.35 6.82 8.11 })
+minillm_mpi_bench: synthetic, 1 ranks, 4 heads, ffn 1024, 138.5 MB per rank
+19:18:40 np=2 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round3 (load { 7.92 6.76 8.08 })
+minillm_mpi_bench: synthetic, 2 ranks, 8 heads, ffn 2048, 155.3 MB per rank
+19:18:43 np=4 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round3 (load { 7.60 6.71 8.06 })
+minillm_mpi_bench: synthetic, 4 ranks, 16 heads, ffn 4096, 188.9 MB per rank
+19:18:49 np=8 build/mpi/bench/minillm_mpi_bench --mode synthetic --threads 1 --label round3 (load { 7.40 6.68 8.04 })
+minillm_mpi_bench: synthetic, 8 ranks, 32 heads, ffn 8192, 256.0 MB per rank
+19:19:02 np=1 build/mpi/bench/minillm_mpi_bench --mode model --weights f32 --threads 1 --label fmt-round1 (load { 7.79 6.79 8.06 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, f32, rank 0 holds 9 query heads
+19:19:09 np=2 build/mpi/bench/minillm_mpi_bench --mode model --weights f32 --threads 1 --label fmt-round1 (load { 7.13 6.68 8.01 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, f32, rank 0 holds 3 query heads
+19:19:13 np=4 build/mpi/bench/minillm_mpi_bench --mode model --weights f32 --threads 1 --label fmt-round1 (load { 6.88 6.64 7.99 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, f32, rank 0 holds 1 query heads
+19:19:18 np=1 build/mpi/bench/minillm_mpi_bench --mode model --weights bf16 --threads 1 --label fmt-round1 (load { 6.65 6.59 7.96 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, bf16, rank 0 holds 9 query heads
+19:19:22 np=2 build/mpi/bench/minillm_mpi_bench --mode model --weights bf16 --threads 1 --label fmt-round1 (load { 6.65 6.59 7.96 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:19:25 np=4 build/mpi/bench/minillm_mpi_bench --mode model --weights bf16 --threads 1 --label fmt-round1 (load { 6.28 6.52 7.93 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:19:29 np=1 build/mpi/bench/minillm_mpi_bench --mode model --weights q8_0 --threads 1 --label fmt-round1 (load { 8.58 6.99 8.08 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, q8_0, rank 0 holds 9 query heads
+19:19:34 np=2 build/mpi/bench/minillm_mpi_bench --mode model --weights q8_0 --threads 1 --label fmt-round1 (load { 8.13 6.92 8.05 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, q8_0, rank 0 holds 3 query heads
+19:19:37 np=4 build/mpi/bench/minillm_mpi_bench --mode model --weights q8_0 --threads 1 --label fmt-round1 (load { 8.13 6.92 8.05 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, q8_0, rank 0 holds 1 query heads
+19:19:40 np=1 build/mpi/bench/minillm_mpi_bench --mode model --weights f32 --threads 1 --label fmt-round2 (load { 7.80 6.87 8.03 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, f32, rank 0 holds 9 query heads
+19:19:47 np=2 build/mpi/bench/minillm_mpi_bench --mode model --weights f32 --threads 1 --label fmt-round2 (load { 7.33 6.79 8.00 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, f32, rank 0 holds 3 query heads
+19:19:51 np=4 build/mpi/bench/minillm_mpi_bench --mode model --weights f32 --threads 1 --label fmt-round2 (load { 7.07 6.75 7.97 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, f32, rank 0 holds 1 query heads
+19:19:56 np=1 build/mpi/bench/minillm_mpi_bench --mode model --weights bf16 --threads 1 --label fmt-round2 (load { 6.82 6.70 7.95 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, bf16, rank 0 holds 9 query heads
+19:20:00 np=2 build/mpi/bench/minillm_mpi_bench --mode model --weights bf16 --threads 1 --label fmt-round2 (load { 7.08 6.76 7.96 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:20:04 np=4 build/mpi/bench/minillm_mpi_bench --mode model --weights bf16 --threads 1 --label fmt-round2 (load { 6.75 6.69 7.93 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:20:08 np=1 build/mpi/bench/minillm_mpi_bench --mode model --weights q8_0 --threads 1 --label fmt-round2 (load { 7.01 6.75 7.94 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, q8_0, rank 0 holds 9 query heads
+19:20:14 np=2 build/mpi/bench/minillm_mpi_bench --mode model --weights q8_0 --threads 1 --label fmt-round2 (load { 6.77 6.70 7.92 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, q8_0, rank 0 holds 3 query heads
+19:20:18 np=4 build/mpi/bench/minillm_mpi_bench --mode model --weights q8_0 --threads 1 --label fmt-round2 (load { 6.77 6.70 7.92 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, q8_0, rank 0 holds 1 query heads
+19:20:22 np=1 build/mpi/bench/minillm_mpi_bench --mode model --weights f32 --threads 1 --label fmt-round3 (load { 6.55 6.66 7.90 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, f32, rank 0 holds 9 query heads
+19:20:29 np=2 build/mpi/bench/minillm_mpi_bench --mode model --weights f32 --threads 1 --label fmt-round3 (load { 5.85 6.50 7.83 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, f32, rank 0 holds 3 query heads
+19:20:34 np=4 build/mpi/bench/minillm_mpi_bench --mode model --weights f32 --threads 1 --label fmt-round3 (load { 5.94 6.51 7.82 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, f32, rank 0 holds 1 query heads
+19:20:40 np=1 build/mpi/bench/minillm_mpi_bench --mode model --weights bf16 --threads 1 --label fmt-round3 (load { 5.86 6.49 7.80 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, bf16, rank 0 holds 9 query heads
+19:20:45 np=2 build/mpi/bench/minillm_mpi_bench --mode model --weights bf16 --threads 1 --label fmt-round3 (load { 5.63 6.43 7.78 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:20:49 np=4 build/mpi/bench/minillm_mpi_bench --mode model --weights bf16 --threads 1 --label fmt-round3 (load { 6.14 6.52 7.80 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, rank 0 holds 1 query heads
+19:20:53 np=1 build/mpi/bench/minillm_mpi_bench --mode model --weights q8_0 --threads 1 --label fmt-round3 (load { 6.21 6.53 7.80 })
+minillm_mpi_bench: model, 1 ranks x 1 threads, q8_0, rank 0 holds 9 query heads
+19:21:00 np=2 build/mpi/bench/minillm_mpi_bench --mode model --weights q8_0 --threads 1 --label fmt-round3 (load { 6.11 6.50 7.78 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, q8_0, rank 0 holds 3 query heads
+19:21:04 np=4 build/mpi/bench/minillm_mpi_bench --mode model --weights q8_0 --threads 1 --label fmt-round3 (load { 6.43 6.56 7.79 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, q8_0, rank 0 holds 1 query heads
+19:21:08 np=2 build/mpi/bench/minillm_mpi_bench_pmpi --mode model --threads 1 --reps 3 --label pmpi (load { 6.43 6.56 7.79 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, rank 0 holds 3 query heads
+19:21:10 np=4 build/mpi/bench/minillm_mpi_bench_pmpi --mode model --threads 1 --reps 3 --label pmpi (load { 6.55 6.58 7.79 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, rank 0 holds 1 query heads
