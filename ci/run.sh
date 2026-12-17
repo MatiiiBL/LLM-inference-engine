@@ -19,10 +19,13 @@
 #   bench   build the release preset with zero warnings and run minillm_bench;
 #           results land in build/release/bench-{output.txt,results.jsonl}
 #   mpi     not a default stage: needs MPI (mpiexec on PATH). Build the mpi
-#           preset (release + MINILLM_MPI=ON) with zero warnings, run ctest
-#           -L mpi (test_mpi under mpiexec at 1, 2 and 4 ranks) with the same
-#           skip audit, and fail unless the release-only tensor-parallel KL
-#           gate printed its 3 KL means in each of mpi_np1, mpi_np2, mpi_np4
+#           preset (release + MINILLM_MPI=ON) with zero warnings, run the
+#           tensor-parallel tests with the same skip audit: test_mpi under
+#           mpiexec at 1, 2 and 4 ranks (mpi_np1, mpi_np2, mpi_np4) and
+#           test_parallel (ranks as threads) with the full oracle workload,
+#           which the sanitizer stages cut short; then fail unless the
+#           release-only tensor-parallel KL gate printed its 3 KL means in
+#           each of mpi_np1, mpi_np2, mpi_np4
 #
 # Environment:
 #   MINILLM_ALLOW_ORACLE_SKIPS=1  report those skips instead of failing
@@ -290,7 +293,9 @@ check_mpi_kl_gate() {
 
 stage_mpi() {
   build_preset mpi
-  test_preset mpi -L mpi
+  # One ctest run, so that LastTest.log, which the audit and the gate check
+  # read, holds all of it.
+  test_preset mpi -R '^(parallel|mpi_np[0-9]+)$'
   check_mpi_kl_gate
 }
 

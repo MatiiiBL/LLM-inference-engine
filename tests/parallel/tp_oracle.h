@@ -64,6 +64,7 @@ namespace minillm::test::tp {
 #endif
 
 inline constexpr bool kTsan = MINILLM_TP_TSAN;
+inline constexpr bool kSanitized = MINILLM_TP_TSAN || MINILLM_TP_ASAN;
 inline constexpr bool kRelease = MINILLM_TP_RELEASE;
 
 inline const char* const kModel = "SmolLM2-135M";
@@ -159,13 +160,16 @@ inline std::vector<std::int32_t> prompt_ids(int p, const std::string& section) {
   return oracle_npy(prompt_file(p, "input_ids", section)).as_i32_narrowing();
 }
 
-/// Under TSan only p2, the longest prompt, and 16 greedy tokens, as in
-/// tests/model: TSan runs the forward pass ~40x slower than release.
+/// Under a sanitizer only p2, the longest prompt, and 16 greedy tokens, as
+/// tests/model does under TSan: TSan runs the forward pass ~40x slower than
+/// release, and ASan on a 4-vCPU CI runner, with up to 4 rank threads, took
+/// 250 s for the full workload. The release build (the mpi CI job runs this
+/// test from it) checks every prompt and all 64 tokens.
 inline std::vector<int> prompts_to_check() {
-  if (kTsan) return {2};
+  if (kSanitized) return {2};
   return {0, 1, 2};
 }
-inline std::int64_t greedy_tokens_to_check() { return kTsan ? 16 : kGenerate; }
+inline std::int64_t greedy_tokens_to_check() { return kSanitized ? 16 : kGenerate; }
 
 /// What one prefill shows: every hidden state the hook sees, and the logits.
 struct Pass {
