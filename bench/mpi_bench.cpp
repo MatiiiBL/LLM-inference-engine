@@ -25,6 +25,13 @@
 //              the replicated embedding each rank keeps (resident only, one
 //              row read per token), the logits allgather (vocab floats per
 //              token) and the argmax over them.
+//              --overlap K (both modes) cuts each row-parallel matmul into
+//              K chunks and overlaps each chunk's allreduce with the next
+//              chunk's compute (Model::set_overlap_chunks); the line then
+//              carries the non-blocking allreduce's counters, the time
+//              blocked in wait() among them (the communication compute did
+//              not hide, plus any wait for a slower rank: --sync-timing
+//              barriers only the blocking collectives).
 //   allreduce  MPI_Allreduce of 4 B .. 64 MiB of floats, OSU-style: a
 //              timed loop per size, the slowest rank's mean per call, min
 //              over repetitions; plus every rank's concurrent memcpy rate
@@ -86,6 +93,7 @@ struct Options {
   int threads = 1;
   bool sync_timing = false;
   bool plain = false;  ///< np 1 only: a single-process Model, no communicator at all
+  int overlap = 1;     ///< Model::set_overlap_chunks; 1 is off
   std::string label;
   // synthetic, per rank
   std::int64_t syn_layers = 16;
@@ -109,7 +117,9 @@ constexpr std::string_view kUsage = R"(usage: mpirun -np N minillm_mpi_bench [op
   --decode-tokens N     greedy steps after it (default 64)
   --reps N              timed repetitions (default 5), after --warmup N (default 1)
   --threads N           kernel threads per rank (default 1)
-  --sync-timing         barrier before each collective: split wait from transfer
+  --sync-timing         barrier before each blocking collective: split wait from transfer
+  --overlap K           cut each row-parallel matmul into K chunks and overlap
+                        their allreduces with compute (default 1: off)
   --plain               np 1 only: a plain single-process Model, no communicator
   --label TEXT          copied into every MPIBENCH line
   --syn-layers/-hidden/-heads/-kv/-ffn/-vocab N
@@ -143,6 +153,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--threads") o.threads = static_cast<int>(parse_int(value()));
     else if (a == "--sync-timing") o.sync_timing = true;
     else if (a == "--plain") o.plain = true;
+    else if (a == "--overlap") o.overlap = static_cast<int>(parse_int(value()));
     else if (a == "--label") o.label = value();
     else if (a == "--syn-layers") o.syn_layers = parse_int(value());
     else if (a == "--syn-hidden") o.syn_hidden = parse_int(value());
@@ -162,8 +173,13 @@ Options parse(int argc, char** argv) {
   if (o.weights != "f32" && o.weights != "bf16" && o.weights != "q8_0") {
     throw std::invalid_argument("--weights must be f32, bf16 or q8_0");
   }
-  if (o.reps < 1 || o.warmup < 0 || o.threads < 1 || o.prompt_tokens < 1 || o.decode_tokens < 1) {
-    throw std::invalid_argument("--reps, --threads, --prompt-tokens, --decode-tokens must be >= 1");
+  if (o.reps < 1 || o.warmup < 0 || o.threads < 1 || o.prompt_tokens < 1 || o.decode_tokens < 1 ||
+      o.overlap < 1) {
+    throw std::invalid_argument(
+        "--reps, --threads, --prompt-tokens, --decode-tokens, --overlap must be >= 1");
+  }
+  if (o.plain && o.overlap > 1) {
+    throw std::invalid_argument("--overlap needs a communicator: it cannot go with --plain");
   }
   // Sizes are whole floats, doubling from min to max, and a count MPI's int
   // can hold.
@@ -188,12 +204,12 @@ double load_average() {
 
 /// The common head of every MPIBENCH line.
 std::string head(const Options& o, const char* mode, int np) {
-  char buf[256];
+  char buf[512];
   std::snprintf(buf, sizeof(buf),
                 "{\"mode\":\"%s\",\"np\":%d,\"threads\":%d,\"weights\":\"%s\",\"sync_timing\":%s,"
-                "\"plain\":%s,\"label\":\"%s\",\"load1\":%.2f",
+                "\"plain\":%s,\"overlap\":%d,\"label\":\"%s\",\"load1\":%.2f",
                 mode, np, o.threads, o.weights.c_str(), o.sync_timing ? "true" : "false",
-                o.plain ? "true" : "false", o.label.c_str(), load_average());
+                o.plain ? "true" : "false", o.overlap, o.label.c_str(), load_average());
   return buf;
 }
 
@@ -285,14 +301,20 @@ Weights synthetic_shard(const ModelConfig& c, const RankShard& shard, int rank, 
 /// One rank's numbers for one phase of one repetition.
 struct PhaseSample {
   double seconds = 0;
-  double allreduce = 0, allgather = 0, broadcast = 0;  ///< inside collectives
+  double allreduce = 0, allgather = 0, broadcast = 0;  ///< inside blocking collectives
   double wait = 0;                                     ///< sync-timing barriers
   double allreduce_calls = 0;
   double allreduce_bytes = 0;
   double allgather_bytes = 0;
   double syncs = 0;  ///< sync-timing barriers
+  // The non-blocking allreduce (--overlap):
+  double iallreduce_calls = 0;
+  double iallreduce_bytes = 0;
+  double iallreduce_issue = 0;  ///< inside MPI_Iallreduce and progress()'s MPI_Test
+  double iallreduce_wait = 0;   ///< blocked in wait(): communication not hidden, and rank skew
+  double iallreduce_done_before_wait = 0;
 };
-constexpr int kFields = 9;
+constexpr int kFields = 14;
 
 void record(PhaseSample& s, const MpiCommunicator::Stats& st) {
   s.allreduce = st.allreduce.seconds;
@@ -303,6 +325,11 @@ void record(PhaseSample& s, const MpiCommunicator::Stats& st) {
   s.allreduce_bytes = static_cast<double>(st.allreduce.bytes);
   s.allgather_bytes = static_cast<double>(st.allgather.bytes);
   s.syncs = static_cast<double>(st.allreduce.syncs + st.allgather.syncs + st.broadcast.syncs);
+  s.iallreduce_calls = static_cast<double>(st.iallreduce.calls);
+  s.iallreduce_bytes = static_cast<double>(st.iallreduce.bytes);
+  s.iallreduce_issue = st.iallreduce.start_seconds + st.iallreduce.progress_seconds;
+  s.iallreduce_wait = st.iallreduce.wait_seconds;
+  s.iallreduce_done_before_wait = static_cast<double>(st.iallreduce.done_before_wait);
 }
 
 /// Prints one phase of one repetition: the slowest rank's wall time, and
@@ -310,9 +337,11 @@ void record(PhaseSample& s, const MpiCommunicator::Stats& st) {
 void emit_phase(const Options& o, const char* mode, int np, int rep, const char* phase,
                 std::int64_t tokens, const PhaseSample& mine, MPI_Comm world,
                 const std::string& extra) {
-  const double fields[kFields] = {mine.seconds,         mine.allreduce,       mine.allgather,
-                                  mine.broadcast,       mine.wait,            mine.allreduce_calls,
-                                  mine.allreduce_bytes, mine.allgather_bytes, mine.syncs};
+  const double fields[kFields] = {mine.seconds,          mine.allreduce,       mine.allgather,
+                                  mine.broadcast,        mine.wait,            mine.allreduce_calls,
+                                  mine.allreduce_bytes,  mine.allgather_bytes, mine.syncs,
+                                  mine.iallreduce_calls, mine.iallreduce_bytes, mine.iallreduce_issue,
+                                  mine.iallreduce_wait,  mine.iallreduce_done_before_wait};
   int rank = 0;
   MPI_Comm_rank(world, &rank);
   std::vector<double> all(static_cast<std::size_t>(np) * kFields);
@@ -336,9 +365,12 @@ void emit_phase(const Options& o, const char* mode, int np, int rep, const char*
   std::printf(
       "],\"allreduce_s_mean\":%.6f,\"allreduce_s_max\":%.6f,\"allgather_s_mean\":%.6f,"
       "\"broadcast_s_mean\":%.6f,\"wait_s_mean\":%.6f,\"wait_s_max\":%.6f,\"allreduce_calls\":%.0f,"
-      "\"allreduce_bytes\":%.0f,\"allgather_bytes\":%.0f,\"syncs\":%.0f%s}\n",
+      "\"allreduce_bytes\":%.0f,\"allgather_bytes\":%.0f,\"syncs\":%.0f,\"iallreduce_calls\":%.0f,"
+      "\"iallreduce_bytes\":%.0f,\"iallreduce_issue_s_mean\":%.6f,\"iallreduce_wait_s_mean\":%.6f,"
+      "\"iallreduce_wait_s_max\":%.6f,\"iallreduce_done_before_wait_mean\":%.1f%s}\n",
       stat(1, false), stat(1, true), stat(2, false), stat(3, false), stat(4, false), stat(4, true),
-      stat(5, true), stat(6, true), stat(7, true), stat(8, true), extra.c_str());
+      stat(5, true), stat(6, true), stat(7, true), stat(8, true), stat(9, true), stat(10, true),
+      stat(11, false), stat(12, false), stat(12, true), stat(13, false), extra.c_str());
   std::fflush(stdout);
 }
 
@@ -351,6 +383,7 @@ void time_model(const Options& o, const char* mode, Model& model, MpiCommunicato
     prompt[i] = static_cast<std::int32_t>((static_cast<std::int64_t>(i) * 7919 + 13) % vocab);
   }
   MPI_Comm world = MPI_COMM_WORLD;
+  model.set_overlap_chunks(o.overlap);
   const auto stats = [&]() { return comm ? comm->stats() : MpiCommunicator::Stats{}; };
   // An idle barrier's latency, the slowest rank's mean over many: part of
   // every sync-timing wait even when the ranks arrive together.
@@ -413,8 +446,11 @@ void run_model(const Options& o, int rank, int np) {
   comm.set_sync_timing(o.sync_timing);
   Model m = Model::from_dir(o.model_dir, max_seq, dtype_of(o.weights), comm);
   if (rank == 0) {
-    std::fprintf(stderr, "minillm_mpi_bench: model, %d ranks x %d threads, %s, rank 0 holds %lld query heads\n",
-                 np, o.threads, o.weights.c_str(), static_cast<long long>(m.shard().q_heads.size()));
+    std::fprintf(stderr,
+                 "minillm_mpi_bench: model, %d ranks x %d threads, %s, overlap %d, rank 0 holds %lld "
+                 "query heads\n",
+                 np, o.threads, o.weights.c_str(), o.overlap,
+                 static_cast<long long>(m.shard().q_heads.size()));
   }
   time_model(o, "model", m, &comm, np, shard_note(m));
 }
@@ -443,9 +479,11 @@ void run_synthetic(const Options& o, int rank, int np) {
                 static_cast<long long>(c.intermediate_size), static_cast<long long>(c.vocab_size),
                 shard_mb, streamed_mb);
   if (rank == 0) {
-    std::fprintf(stderr, "minillm_mpi_bench: synthetic, %d ranks, %lld heads, ffn %lld, %.1f MB per rank\n",
+    std::fprintf(stderr,
+                 "minillm_mpi_bench: synthetic, %d ranks, %lld heads, ffn %lld, %.1f MB per rank, "
+                 "overlap %d\n",
                  np, static_cast<long long>(c.num_attention_heads),
-                 static_cast<long long>(c.intermediate_size), shard_mb);
+                 static_cast<long long>(c.intermediate_size), shard_mb, o.overlap);
   }
   time_model(o, "synthetic", m, &comm, np, extra);
 }

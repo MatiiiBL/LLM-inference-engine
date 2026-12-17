@@ -61,6 +61,29 @@ struct MpiCommunicator::Impl {
   bool sync_timing = false;
   std::vector<int> counts, displs;  ///< allgatherv's, reused
 
+  /// One non-blocking allreduce: its MPI request (MPI_REQUEST_NULL once
+  /// MPI_Test or MPI_Wait has completed it), its Request::id, and whether
+  /// wait() is still due.
+  struct Slot {
+    MPI_Request request = MPI_REQUEST_NULL;
+    std::int64_t id = -1;
+    bool in_use = false;
+  };
+  /// A slot is reused once waited for, so this stops growing at the most
+  /// requests ever in flight at once; ids are not reused, so a stale
+  /// Request never names a newer one.
+  std::vector<Slot> slots;
+  std::int64_t outstanding = 0;
+  std::int64_t next_id = 0;
+
+  /// The outstanding slot holding `id`, or nullptr.
+  Slot* find(std::int64_t id) {
+    for (Slot& s : slots) {
+      if (s.in_use && s.id == id) return &s;
+    }
+    return nullptr;
+  }
+
   /// The barrier before a timed collective, when sync timing is on.
   void wait(OpStats& op) {
     if (!sync_timing) return;
@@ -142,6 +165,58 @@ void MpiCommunicator::broadcast(void* data, std::int64_t bytes, int root) {
   op.calls += 1;
   op.bytes += bytes;
 }
+
+Communicator::Request MpiCommunicator::start_allreduce_sum(float* data, std::int64_t count) {
+  Impl& m = *impl_;
+  const int n = to_int(count, "allreduce count");
+  std::size_t free = 0;
+  while (free < m.slots.size() && m.slots[free].in_use) ++free;
+  if (free == m.slots.size()) m.slots.emplace_back();
+  Impl::Slot& slot = m.slots[free];
+  const double t0 = MPI_Wtime();
+  check(MPI_Iallreduce(MPI_IN_PLACE, data, n, MPI_FLOAT, MPI_SUM, m.comm, &slot.request),
+        "MPI_Iallreduce");
+  AsyncStats& op = m.stats.iallreduce;
+  op.start_seconds += MPI_Wtime() - t0;
+  op.calls += 1;
+  op.bytes += count * static_cast<std::int64_t>(sizeof(float));
+  slot.id = m.next_id++;
+  slot.in_use = true;
+  ++m.outstanding;
+  return Request{slot.id};
+}
+
+void MpiCommunicator::wait(Request request) {
+  Impl& m = *impl_;
+  Impl::Slot* found = m.find(request.id);
+  if (found == nullptr) {
+    throw std::invalid_argument("MpiCommunicator::wait: request " + std::to_string(request.id) +
+                                " is not outstanding");
+  }
+  Impl::Slot& slot = *found;
+  // A request progress() has completed is already MPI_REQUEST_NULL, and
+  // MPI_Wait returns at once.
+  const double t0 = MPI_Wtime();
+  check(MPI_Wait(&slot.request, MPI_STATUS_IGNORE), "MPI_Wait");
+  m.stats.iallreduce.wait_seconds += MPI_Wtime() - t0;
+  slot.in_use = false;
+  --m.outstanding;
+}
+
+void MpiCommunicator::progress() {
+  Impl& m = *impl_;
+  if (m.outstanding == 0) return;
+  const double t0 = MPI_Wtime();
+  for (Impl::Slot& slot : m.slots) {
+    if (!slot.in_use || slot.request == MPI_REQUEST_NULL) continue;
+    int done = 0;
+    check(MPI_Test(&slot.request, &done, MPI_STATUS_IGNORE), "MPI_Test");
+    if (done != 0) m.stats.iallreduce.done_before_wait += 1;
+  }
+  m.stats.iallreduce.progress_seconds += MPI_Wtime() - t0;
+}
+
+std::int64_t MpiCommunicator::outstanding() const { return impl_->outstanding; }
 
 void MpiCommunicator::barrier() { check(MPI_Barrier(impl_->comm), "MPI_Barrier"); }
 

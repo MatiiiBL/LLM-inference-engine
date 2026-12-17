@@ -29,8 +29,8 @@
 
 namespace {
 
-enum Call { kAllreduce, kIallreduce, kWait, kAllgatherv, kBcast, kBarrier, kCalls };
-constexpr const char* kNames[kCalls] = {"MPI_Allreduce", "MPI_Iallreduce", "MPI_Wait",
+enum Call { kAllreduce, kIallreduce, kTest, kWait, kAllgatherv, kBcast, kBarrier, kCalls };
+constexpr const char* kNames[kCalls] = {"MPI_Allreduce", "MPI_Iallreduce", "MPI_Test", "MPI_Wait",
                                         "MPI_Allgatherv", "MPI_Bcast", "MPI_Barrier"};
 constexpr int kBuckets = 16;  // 1 B, 4 B, ... 4^15 B = 1 GiB and up
 
@@ -115,6 +115,15 @@ int MPI_Iallreduce(const void* sendbuf, void* recvbuf, int count, MPI_Datatype t
   const double t0 = PMPI_Wtime();
   const int rc = PMPI_Iallreduce(sendbuf, recvbuf, count, type, op, comm, request);
   add(kIallreduce, payload(count, type), PMPI_Wtime() - t0);
+  return rc;
+}
+
+// MpiCommunicator::progress() (--overlap): MPI_Test on each outstanding
+// request between chunks.
+int MPI_Test(MPI_Request* request, int* flag, MPI_Status* status) {
+  const double t0 = PMPI_Wtime();
+  const int rc = PMPI_Test(request, flag, status);
+  add(kTest, 0, PMPI_Wtime() - t0);
   return rc;
 }
 

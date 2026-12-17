@@ -4,7 +4,8 @@
 //
 // THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md. The tensor-parallel
 // constructor and from_dir overload below were added with parallel.h, and
-// leave every single-process declaration as it was.
+// set_overlap_chunks after them; they leave every single-process declaration
+// as it was.
 
 #ifndef MINILLM_MODEL_H
 #define MINILLM_MODEL_H
@@ -137,6 +138,37 @@ class Model {
   using HiddenStateHook = std::function<void(std::int64_t index, const Tensor& hidden)>;
   /// Installs (or, with a default-constructed hook, removes) the observer.
   void set_hidden_state_hook(HiddenStateHook hook);
+
+  /// Overlaps communication with compute in a tensor-parallel forward(). By
+  /// default (k <= 1) each row-parallel projection (o_proj, down_proj) is one
+  /// matmul followed by a blocking allreduce of its whole [n, hidden] output.
+  /// With k >= 2 that matmul is cut into up to k chunks of its output, and
+  /// each chunk's allreduce is started (Communicator::start_allreduce_sum) as
+  /// soon as the chunk is computed, so it can proceed while the next chunk
+  /// is computed; progress() is called after each chunk's matmul, and every
+  /// chunk is waited for before the residual add. The chunks:
+  ///   decode (n == 1)  output features, each chunk a block of rows of the
+  ///                    weight and the matching columns of the output, cut
+  ///                    in multiples of 8 features (the last takes any rest)
+  ///   prefill (n > 1)  token rows of the input and the output
+  /// as evenly as those units allow; a pass cuts min(k, units) chunks. The
+  /// cuts depend only on n, hidden_size and k, never on the rank, so every
+  /// rank must be given the same k: like forward(), it is part of the
+  /// collective contract.
+  ///
+  /// Every output element is the same dot product, reduced over the same
+  /// ranks, so the logits stay within tol::kMatmul of the non-overlapped
+  /// model's. A decode step's chunks give the very bits of the whole product
+  /// (each matmul kernel computes an output feature the same way whichever
+  /// features share its call), a prefill's need not (a kernel picks its
+  /// tiling by the row count); and a communicator may sum a chunk in another
+  /// order than the whole message, as Open MPI's algorithms depend on the
+  /// message size. k <= 1 restores exactly the default pass: the same calls
+  /// and the same bits. A single-process model has nothing to reduce, so
+  /// there k is stored and changes nothing.
+  void set_overlap_chunks(int k);
+  /// The k set_overlap_chunks was last given, or 1 if none or k <= 1 (off).
+  int overlap_chunks() const;
 
  private:
   /// Both public constructors: comm is nullptr for a single-process model.

@@ -10,6 +10,12 @@
 //     prefill and decode logits, greedy ids, per-rank KV caches, and
 //     bit-identical replicated state across ranks; constructor and forward()
 //     errors.
+//   * Overlap (Model::set_overlap_chunks): K in {2, 3, 7} against the
+//     non-overlapped run at 1-4 ranks in every format, prefill and decode,
+//     with the group's allreduces synchronous (the Communicator defaults)
+//     and deferred to wait() (which catches a buffer touched before its
+//     wait); decode steps bit for bit; the calls each pass makes; K past the
+//     units; K <= 1 as the default pass.
 //   * SmolLM2-135M at 2 and 4 ranks (TSan: 2) against the oracle, with the
 //     single-process model's tolerances: every hidden state, the logits,
 //     greedy ids id for id, and each rank's slice of the KV cache.
@@ -22,6 +28,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -345,8 +353,10 @@ struct TinyRun {
   std::vector<Tensor> cache_k;  ///< per layer, [len, local kv, head_dim]
 };
 
-/// Prefills `prompt`, then decodes `steps` greedy tokens, one forward() each.
-TinyRun tiny_run(Model& m, std::span<const std::int32_t> prompt, int steps) {
+/// Prefills `prompt`, then decodes `steps` greedy tokens, one forward() each;
+/// `after_prefill`, if given, runs between the two.
+TinyRun tiny_run(Model& m, std::span<const std::int32_t> prompt, int steps,
+                 const std::function<void()>& after_prefill = {}) {
   TinyRun run;
   std::uint64_t h = 1469598103934665603ull;
   m.set_hidden_state_hook([&](std::int64_t, const Tensor& hidden) {
@@ -355,6 +365,7 @@ TinyRun tiny_run(Model& m, std::span<const std::int32_t> prompt, int steps) {
   });
   std::span<const float> logits = m.forward(prompt, 0);
   run.logits.emplace_back(logits.begin(), logits.end());
+  if (after_prefill) after_prefill();
   for (int s = 0; s < steps; ++s) {
     const std::int32_t next = argmax_of(logits);
     run.ids.push_back(next);
@@ -578,6 +589,229 @@ TEST_CASE("ThreadGroup: allgatherv refuses a send buffer inside recv, as MPI doe
                                                      displs);
                        }),
                        "ThreadGroup::allgatherv: send overlaps recv", std::logic_error);
+}
+
+// ===========================================================================
+// Overlapping the allreduces with compute (Model::set_overlap_chunks)
+// ===========================================================================
+
+namespace {
+
+constexpr int kOverlapSteps = 6;
+/// A prefill of the 7-token prompt, then kOverlapSteps decode steps.
+constexpr std::int64_t kOverlapPasses = 1 + kOverlapSteps;
+
+/// Every rank's run of the tiny model at `world` ranks, and the calls each
+/// rank's communicator got.
+struct GroupRun {
+  std::vector<TinyRun> runs;
+  std::vector<ThreadGroup::Counts> counts;
+};
+
+/// The tiny model at `world` ranks in `dtype` with set_overlap_chunks(k)
+/// (k = 1: off), the group's allreduces deferred to wait() if `defer`.
+/// `then_k`, if given, is set after k, before the run.
+/// `decode_k`, if given, replaces k after the prefill.
+GroupRun overlap_run(const ModelConfig& c, const Weights& full, int world, DType dtype, int k,
+                     bool defer, std::optional<int> then_k = std::nullopt,
+                     std::optional<int> decode_k = std::nullopt) {
+  const std::vector<std::int32_t> prompt = {3, 17, 5, 29, 11, 0, 38};
+  const std::vector<RankShard> plan = plan_tensor_parallel(c, world);
+  ThreadGroup group(world);
+  group.defer_allreduces(defer);
+  GroupRun out;
+  out.runs.resize(static_cast<std::size_t>(world));
+  group.run([&](int rank) {
+    const auto r = static_cast<std::size_t>(rank);
+    Model m(c, converted_shard(full, c, plan[r], dtype), 32, group.comm(rank));
+    m.set_overlap_chunks(k);
+    if (then_k) m.set_overlap_chunks(*then_k);
+    out.runs[r] = tiny_run(m, prompt, kOverlapSteps, [&] {
+      if (decode_k) m.set_overlap_chunks(*decode_k);
+    });
+  });
+  for (int rank = 0; rank < world; ++rank) out.counts.push_back(group.counts(rank));
+  return out;
+}
+
+/// Bit for bit: every step's logits, the ids, the hidden states, the cache.
+bool same_bits(const TinyRun& a, const TinyRun& b) {
+  if (a.logits != b.logits || a.ids != b.ids || a.hidden_fingerprint != b.hidden_fingerprint) {
+    return false;
+  }
+  if (a.cache_k.size() != b.cache_k.size()) return false;
+  for (std::size_t l = 0; l < a.cache_k.size(); ++l) {
+    if (a.cache_k[l].shape() != b.cache_k[l].shape() ||
+        std::memcmp(a.cache_k[l].data(), b.cache_k[l].data(), a.cache_k[l].nbytes()) != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+TEST_CASE("overlap, ranks as threads: K in {2, 3, 7} matches the non-overlapped run, every format") {
+  // hidden 64 is 8 granules of 8 features and the prompt 7 rows, so every
+  // pass cuts exactly K chunks per projection: 64 / 7 and 7 / 2, 7 / 3 are
+  // uneven. 2 projections x 2 layers x K chunks per pass.
+  const ModelConfig c = tiny_config();
+  const Weights full = tiny_weights(c);
+  const std::int64_t per_pass = 2 * c.num_hidden_layers;
+  int bitwise = 0, compared = 0;
+  for (const DType dtype : {DType::F32, DType::BF16, DType::Q8_0}) {
+    for (int world = 1; world <= 4; ++world) {
+      const GroupRun off = overlap_run(c, full, world, dtype, 1, false);
+      for (int rank = 0; rank < world; ++rank) {
+        const ThreadGroup::Counts& n = off.counts[static_cast<std::size_t>(rank)];
+        CHECK(n.allreduce == per_pass * kOverlapPasses);
+        CHECK(n.started == 0);
+        CHECK(n.progress == 0);
+      }
+      for (const int k : {2, 3, 7}) {
+        for (const bool defer : {false, true}) {
+          const std::string label = std::string(dtype_name(dtype)) + " world " +
+                                    std::to_string(world) + " K " + std::to_string(k) +
+                                    (defer ? " deferred" : " synchronous");
+          CAPTURE(label);
+          const GroupRun on = overlap_run(c, full, world, dtype, k, defer);
+          for (int rank = 0; rank < world; ++rank) {
+            const auto r = static_cast<std::size_t>(rank);
+            const TinyRun& got = on.runs[r];
+            const TinyRun& want = off.runs[r];
+            REQUIRE(got.logits.size() == want.logits.size());
+            for (std::size_t s = 0; s < got.logits.size(); ++s) {
+              assert_allclose(got.logits[s], want.logits[s], tol::kMatmul,
+                              label + " rank " + std::to_string(rank) + " step " +
+                                  std::to_string(s) + (s == 0 ? " (prefill)" : " (decode)"));
+            }
+            CHECK(got.ids == want.ids);
+            for (std::size_t l = 0; l < got.cache_k.size(); ++l) {
+              assert_allclose(got.cache_k[l], want.cache_k[l], tol::kMatmul, label + " cached keys");
+            }
+            // The replicated state stays bit-identical across ranks.
+            CHECK(got.hidden_fingerprint == on.runs[0].hidden_fingerprint);
+            CHECK(got.logits == on.runs[0].logits);
+            ++compared;
+            if (same_bits(got, want)) ++bitwise;
+
+            const ThreadGroup::Counts& n = on.counts[r];
+            const std::int64_t chunks = per_pass * kOverlapPasses * k;
+            CHECK(n.started == chunks);
+            CHECK(n.waited == chunks);
+            CHECK(n.outstanding == 0);
+            CHECK(n.progress == chunks);  // once per chunk, after its matmul
+            // Every chunk of a projection is in flight before the first wait,
+            // and progress() runs while the earlier chunks are: all but the
+            // first chunk's call find a request outstanding.
+            CHECK(n.max_outstanding == k);
+            CHECK(n.progress_in_flight == per_pass * kOverlapPasses * (k - 1));
+            // Deferred, nothing reduces outside wait(); synchronous, each
+            // start is the base class's allreduce_sum.
+            CHECK(n.allreduce == (defer ? 0 : chunks));
+          }
+        }
+      }
+    }
+  }
+  // The prefill's row chunks change some kernels' tiling, and the decode
+  // steps inherit that through the cache, so only some runs keep every bit.
+  MESSAGE("overlap vs off: " << bitwise << " of " << compared
+                             << " rank runs bit-identical (logits, hidden states, cache)");
+}
+
+TEST_CASE("overlap: a decode step's chunks give the very bits of the unchunked pass") {
+  // Prefill without overlap, decode with it. A decode step cuts output
+  // features, and every kernel computes an output feature the same way
+  // whichever features share its call (what makes them thread-count
+  // independent), so each element is the same dot product to the bit, and the
+  // group sums it in the same rank order. A prefill cuts rows, and a kernel
+  // picks its tiling (and so its rounding) by the row count, so a prefill is
+  // held to tol::kMatmul only, above.
+  const ModelConfig c = tiny_config();
+  const Weights full = tiny_weights(c);
+  for (const DType dtype : {DType::F32, DType::BF16, DType::Q8_0}) {
+    for (const int world : {1, 2, 4}) {
+      const GroupRun off = overlap_run(c, full, world, dtype, 1, true);
+      for (const int k : {2, 3, 7}) {
+        CAPTURE(dtype_name(dtype));
+        CAPTURE(world);
+        CAPTURE(k);
+        const GroupRun on = overlap_run(c, full, world, dtype, 1, true, std::nullopt, k);
+        for (std::size_t r = 0; r < on.runs.size(); ++r) {
+          CHECK(on.counts[r].started == 2 * c.num_hidden_layers * kOverlapSteps * k);
+          CHECK(same_bits(on.runs[r], off.runs[r]));
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("overlap: the deferred and the synchronous communicator give the same bits") {
+  // The same chunks summed in the same rank order: only the time of the sum
+  // differs, so any difference means the model touched a buffer before its
+  // wait().
+  const ModelConfig c = tiny_config(false);
+  const Weights full = tiny_weights(c);
+  for (const int world : {2, 4}) {
+    for (const int k : {2, 7}) {
+      CAPTURE(world);
+      CAPTURE(k);
+      const GroupRun sync = overlap_run(c, full, world, DType::Q8_0, k, false);
+      const GroupRun deferred = overlap_run(c, full, world, DType::Q8_0, k, true);
+      for (std::size_t r = 0; r < sync.runs.size(); ++r) {
+        CHECK(same_bits(sync.runs[r], deferred.runs[r]));
+      }
+    }
+  }
+}
+
+TEST_CASE("overlap: K past the units cuts one chunk per unit; K <= 1 is the default pass") {
+  const ModelConfig c = tiny_config();
+  const Weights full = tiny_weights(c);
+  const std::int64_t per_pass = 2 * c.num_hidden_layers;
+  const GroupRun off = overlap_run(c, full, 2, DType::F32, 1, false);
+
+  // K = 64: the prefill cuts its 7 rows, each decode step its 8 granules.
+  const GroupRun many = overlap_run(c, full, 2, DType::F32, 64, true);
+  for (std::size_t r = 0; r < 2; ++r) {
+    CHECK(many.counts[r].started == per_pass * (7 + 8 * kOverlapSteps));
+    CHECK(many.counts[r].progress == many.counts[r].started);
+    CHECK(many.counts[r].max_outstanding == 8);
+    CHECK(many.counts[r].outstanding == 0);
+    CHECK(many.runs[r].ids == off.runs[r].ids);
+    for (std::size_t s = 0; s < many.runs[r].logits.size(); ++s) {
+      assert_allclose(many.runs[r].logits[s], off.runs[r].logits[s], tol::kMatmul, "K 64");
+    }
+  }
+
+  // Overlap set, then turned off again (0 and -3 mean off too): the very
+  // calls and bits of a model that never had it.
+  for (const int k_off : {1, 0, -3}) {
+    CAPTURE(k_off);
+    const GroupRun back = overlap_run(c, full, 2, DType::F32, 3, true, k_off);
+    for (std::size_t r = 0; r < 2; ++r) {
+      CHECK(back.counts[r].allreduce == off.counts[r].allreduce);
+      CHECK(back.counts[r].started == 0);
+      CHECK(back.counts[r].progress == 0);
+      CHECK(same_bits(back.runs[r], off.runs[r]));
+    }
+  }
+}
+
+TEST_CASE("overlap: a single-process model stores K and computes exactly as before") {
+  const ModelConfig c = tiny_config();
+  const Weights full = tiny_weights(c);
+  const std::vector<std::int32_t> prompt = {3, 17, 5, 29, 11, 0, 38};
+  Model plain(c, full, 32);
+  CHECK(plain.overlap_chunks() == 1);
+  const TinyRun want = tiny_run(plain, prompt, kOverlapSteps);
+  Model m(c, full, 32);
+  m.set_overlap_chunks(5);
+  CHECK(m.overlap_chunks() == 5);
+  CHECK(same_bits(tiny_run(m, prompt, kOverlapSteps), want));
+  m.set_overlap_chunks(-2);
+  CHECK(m.overlap_chunks() == 1);
 }
 
 // ===========================================================================

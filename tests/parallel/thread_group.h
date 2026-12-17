@@ -10,6 +10,14 @@
 // collectives throw GroupAborted instead of waiting forever, and run()
 // rethrows the first real exception on the calling thread.
 //
+// Non-blocking allreduces: by default the Communicator base class's
+// synchronous start_allreduce_sum serves them. With defer_allreduces(true),
+// start_allreduce_sum only records the request, and the sum is computed at
+// its wait(), so a caller that reads or writes the buffer before waiting
+// sees its own partial sum, not the result, and a test notices. Each
+// rank's Comm counts the calls it gets, so tests can tell which path a pass
+// took.
+//
 // Header-only so it needs no build-file entry of its own.
 
 #ifndef MINILLM_TESTS_PARALLEL_THREAD_GROUP_H
@@ -46,6 +54,28 @@ class ThreadGroup {
 
   int size() const { return world_; }
   Communicator& comm(int rank) { return *comms_[static_cast<std::size_t>(rank)]; }
+
+  /// Calls rank `rank`'s communicator has received, since the last
+  /// reset_counts().
+  struct Counts {
+    std::int64_t allreduce = 0;    ///< allreduce_sum, the base class's synchronous starts included
+    std::int64_t started = 0;      ///< start_allreduce_sum
+    std::int64_t waited = 0;       ///< wait
+    std::int64_t progress = 0;     ///< progress
+    std::int64_t outstanding = 0;  ///< started, not yet waited for
+    std::int64_t max_outstanding = 0;  ///< the most ever in flight at once
+    /// progress calls made while some request was outstanding
+    std::int64_t progress_in_flight = 0;
+  };
+  Counts counts(int rank) const { return comms_[static_cast<std::size_t>(rank)]->counts; }
+  void reset_counts() {
+    for (const auto& c : comms_) c->counts = Counts{};
+  }
+
+  /// Off (the default): start_allreduce_sum is the base class's, a
+  /// synchronous allreduce_sum. On: it is deferred to the request's wait().
+  /// Set it before run(), not during.
+  void defer_allreduces(bool on) { defer_ = on; }
 
   /// Runs body(rank) for every rank on its own thread, and waits for all of
   /// them. Rethrows the first exception that is not GroupAborted.
@@ -89,6 +119,39 @@ class ThreadGroup {
     int size() const override { return group.world_; }
 
     void allreduce_sum(float* data, std::int64_t count) override {
+      ++counts.allreduce;
+      reduce(data, count);
+    }
+
+    Request start_allreduce_sum(float* data, std::int64_t count) override {
+      ++counts.started;
+      ++counts.outstanding;
+      counts.max_outstanding = std::max(counts.max_outstanding, counts.outstanding);
+      if (!group.defer_) return Communicator::start_allreduce_sum(data, count);
+      pending.push_back({data, count, next_id});
+      return Request{next_id++};
+    }
+
+    void wait(Request request) override {
+      ++counts.waited;
+      --counts.outstanding;
+      if (!group.defer_) return;
+      // Requests are waited for in the order they were started, on every
+      // rank, so the deferred sums run in the same order everywhere.
+      if (pending.empty() || pending.front().id != request.id) {
+        throw std::logic_error("ThreadGroup: wait() out of order or on an unknown request");
+      }
+      const Pending p = pending.front();
+      pending.erase(pending.begin());
+      reduce(p.data, p.count);
+    }
+
+    void progress() override {
+      ++counts.progress;
+      if (counts.outstanding > 0) ++counts.progress_in_flight;
+    }
+
+    void reduce(float* data, std::int64_t count) {
       group.post(me, data);
       group.barrier();
       sum.assign(static_cast<std::size_t>(count), 0.0f);
@@ -133,9 +196,18 @@ class ThreadGroup {
       group.barrier();
     }
 
+    struct Pending {
+      float* data;
+      std::int64_t count;
+      std::int64_t id;
+    };
+
     ThreadGroup& group;
     int me;
     std::vector<float> sum;
+    Counts counts;
+    std::vector<Pending> pending;  ///< deferred requests, oldest first
+    std::int64_t next_id = 0;
   };
 
   void post(int rank, const void* p) {
@@ -171,6 +243,7 @@ class ThreadGroup {
   int arrived_ = 0;
   std::uint64_t generation_ = 0;
   bool aborted_ = false;
+  bool defer_ = false;
 };
 
 }  // namespace minillm::test

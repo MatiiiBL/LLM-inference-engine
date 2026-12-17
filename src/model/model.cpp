@@ -28,7 +28,15 @@
 // heads or features), and an allgather of the logits. A single-process
 // model is a one-rank shard with no communicator and makes none of those
 // calls.
+//
+// With set_overlap_chunks(k >= 2), the two allreduces of a layer are no
+// longer blocking calls after their matmul: the matmul is cut into chunks of
+// its output (row_parallel_overlapped below) and each chunk's allreduce is
+// started as soon as the chunk exists, so the reduction of one chunk can run
+// while the next is computed. Off (the default), the pass makes exactly the
+// calls it always made.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <set>
@@ -157,6 +165,61 @@ model_detail::ScratchDims scratch_dims(const ModelConfig& cfg, const RankShard& 
   return d;
 }
 
+/// Decode chunks are cut in multiples of this many output features: whole
+/// 32-byte groups of the output, and whole multi-row tiles of the matmul
+/// kernels, wherever the cut falls.
+constexpr std::int64_t kOverlapFeatureGranule = 8;
+
+/// Where chunk j of `total` items cut into `chunks` pieces begins, in whole
+/// `granule`s except that the last piece takes the remainder; j == chunks
+/// gives `total`. No piece is empty when chunks <= max(1, total / granule).
+std::int64_t chunk_begin(std::int64_t total, std::int64_t granule, std::int64_t chunks,
+                         std::int64_t j) {
+  if (j >= chunks) return total;
+  return j * (total / granule) / chunks * granule;
+}
+
+/// out = x · wᵀ, then the allreduce of out, overlapped: the product is
+/// computed in up to `chunks` pieces, and each piece's allreduce is started
+/// as soon as it is computed. For one token the pieces are blocks of output
+/// features (rows of w, a contiguous run of out's one row); for several,
+/// blocks of token rows (of x and out). Either way each op sees contiguous
+/// tensors, and every element of out is the same dot product the single
+/// matmul would compute. Returns once every piece is reduced.
+///
+/// `requests` is scratch with room for every piece, so this never allocates.
+void row_parallel_overlapped(const Tensor& x, const Tensor& w, Tensor& out, std::int64_t chunks,
+                             Communicator& comm, std::vector<Communicator::Request>& requests) {
+  const std::int64_t n = x.dim(0);
+  requests.clear();
+  if (n == 1) {
+    const std::int64_t width = out.dim(1);
+    // One chunk per granule at most: the same cuts a larger k would make,
+    // without visiting its empty pieces.
+    chunks = std::min(chunks, std::max<std::int64_t>(1, width / kOverlapFeatureGranule));
+    float* row = out.f32();
+    for (std::int64_t j = 0; j < chunks; ++j) {
+      const std::int64_t c0 = chunk_begin(width, kOverlapFeatureGranule, chunks, j);
+      const std::int64_t c1 = chunk_begin(width, kOverlapFeatureGranule, chunks, j + 1);
+      Tensor piece = Tensor::wrap(row + c0, Shape{1, c1 - c0});
+      ops::matmul(x, w.slice(0, c0, c1 - c0), piece);
+      comm.progress();
+      requests.push_back(comm.start_allreduce_sum(row + c0, c1 - c0));
+    }
+  } else {
+    chunks = std::min(chunks, n);  // one chunk per row at most
+    for (std::int64_t j = 0; j < chunks; ++j) {
+      const std::int64_t r0 = chunk_begin(n, 1, chunks, j);
+      const std::int64_t r1 = chunk_begin(n, 1, chunks, j + 1);
+      Tensor piece = out.slice(0, r0, r1 - r0);
+      ops::matmul(x.slice(0, r0, r1 - r0), w, piece);
+      comm.progress();
+      requests.push_back(comm.start_allreduce_sum(piece.f32(), piece.numel()));
+    }
+  }
+  for (const Communicator::Request& r : requests) comm.wait(r);
+}
+
 }  // namespace
 
 struct Model::Impl {
@@ -185,6 +248,11 @@ struct Model::Impl {
   Arena arena;
   float attention_scale;
   Model::HiddenStateHook hook;
+  /// set_overlap_chunks' k; 1 is off.
+  int overlap_chunks = 1;
+  /// The overlapped path's in-flight allreduces, reserved by
+  /// set_overlap_chunks for the most chunks a pass can cut.
+  std::vector<Communicator::Request> requests;
 };
 
 Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len)
@@ -436,6 +504,16 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
   const auto reduce = [&](Tensor& t) {
     if (m.comm != nullptr) m.comm->allreduce_sum(t.f32(), t.numel());
   };
+  // out = in · wᵀ, reduced: one matmul and one blocking allreduce, unless
+  // overlap is on for a tensor-parallel model.
+  const auto row_parallel = [&](const Tensor& in, const Tensor& w, Tensor& out) {
+    if (m.comm != nullptr && m.overlap_chunks > 1) {
+      row_parallel_overlapped(in, w, out, m.overlap_chunks, *m.comm, m.requests);
+      return;
+    }
+    ops::matmul(in, w, out);
+    reduce(out);
+  };
 
   ops::embedding(m.embed_tokens, tokens, s.h);
   for (std::int64_t l = 0; l < n_layers; ++l) {
@@ -453,8 +531,7 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
     Tensor k_rot = k_new.reshape(kv_heads);
     ops::rope(s.q, &k_rot, positions, cfg.rope_theta);
     ops::attention(s.q, cache.k(l, len), cache.v(l, len), start_pos, m.attention_scale, s.attn);
-    ops::matmul(attn_rows, lw.o_proj, s.x);
-    reduce(s.x);
+    row_parallel(attn_rows, lw.o_proj, s.x);
     ops::add(s.h, s.x, s.h);
 
     // ---- MLP block (SwiGLU) ----
@@ -462,8 +539,7 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
     ops::matmul(s.x, lw.gate_proj, s.gate);
     ops::matmul(s.x, lw.up_proj, s.up);
     ops::silu_mul(s.gate, s.up, s.gate);
-    ops::matmul(s.gate, lw.down_proj, s.x);
-    reduce(s.x);
+    row_parallel(s.gate, lw.down_proj, s.x);
     ops::add(s.h, s.x, s.h);
   }
   cache.set_seq_len(len);
@@ -495,5 +571,18 @@ const KVCache& Model::kv_cache() const { return impl_->cache; }
 void Model::reset() { impl_->cache.reset(); }
 
 void Model::set_hidden_state_hook(HiddenStateHook hook) { impl_->hook = std::move(hook); }
+
+void Model::set_overlap_chunks(int k) {
+  Impl& m = *impl_;
+  m.overlap_chunks = std::max(k, 1);
+  // A pass cuts at most min(k, units) chunks: a prefill's units are its rows
+  // (<= the cache's length), a decode step's whole feature granules (<=
+  // hidden). Reserving that many keeps forward() off the heap.
+  const std::int64_t most = std::min<std::int64_t>(
+      m.overlap_chunks, std::max(m.cache.max_seq_len(), m.config.hidden_size));
+  m.requests.reserve(static_cast<std::size_t>(most));
+}
+
+int Model::overlap_chunks() const { return impl_->overlap_chunks; }
 
 }  // namespace minillm

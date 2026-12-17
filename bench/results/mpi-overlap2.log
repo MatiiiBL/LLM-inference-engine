@@ -1,0 +1,99 @@
+# Wed Dec 16 19:53:28 EST 2026 arm64 Apple M4
+mpirun (Open MPI) 5.0.11
+66c5a26
+19:53:28 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round1 (load { 8.64 8.58 6.58 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 1, rank 0 holds 3 query heads
+19:53:32 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round1 (load { 8.35 8.52 6.57 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 2, rank 0 holds 3 query heads
+19:53:36 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round1 (load { 8.24 8.49 6.57 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 4, rank 0 holds 3 query heads
+19:53:40 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round1 (load { 8.14 8.47 6.58 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 8, rank 0 holds 3 query heads
+19:53:44 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round1 (load { 8.14 8.47 6.58 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 1, rank 0 holds 1 query heads
+19:53:48 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round1 (load { 8.13 8.46 6.59 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 2, rank 0 holds 1 query heads
+19:53:52 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round1 (load { 7.88 8.40 6.58 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 4, rank 0 holds 1 query heads
+19:53:55 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round1 (load { 7.88 8.40 6.58 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 8, rank 0 holds 1 query heads
+19:53:59 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round2 (load { 8.13 8.45 6.60 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 8, rank 0 holds 3 query heads
+19:54:02 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round2 (load { 7.72 8.35 6.58 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 4, rank 0 holds 3 query heads
+19:54:06 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round2 (load { 7.26 8.25 6.55 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 2, rank 0 holds 3 query heads
+19:54:09 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round2 (load { 7.26 8.25 6.55 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 1, rank 0 holds 3 query heads
+19:54:13 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round2 (load { 6.92 8.16 6.53 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 8, rank 0 holds 1 query heads
+19:54:17 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round2 (load { 6.76 8.11 6.52 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 4, rank 0 holds 1 query heads
+19:54:22 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round2 (load { 6.86 8.11 6.53 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 2, rank 0 holds 1 query heads
+19:54:27 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round2 (load { 7.27 8.17 6.56 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 1, rank 0 holds 1 query heads
+19:54:32 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round3 (load { 7.17 8.14 6.56 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 1, rank 0 holds 3 query heads
+19:54:36 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round3 (load { 7.40 8.17 6.58 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 2, rank 0 holds 3 query heads
+19:54:40 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round3 (load { 7.40 8.17 6.58 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 4, rank 0 holds 3 query heads
+19:54:43 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round3 (load { 7.21 8.11 6.57 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 8, rank 0 holds 3 query heads
+19:54:47 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round3 (load { 6.95 8.04 6.56 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 1, rank 0 holds 1 query heads
+19:54:51 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round3 (load { 7.11 8.06 6.57 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 2, rank 0 holds 1 query heads
+19:54:55 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round3 (load { 7.11 8.06 6.57 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 4, rank 0 holds 1 query heads
+19:54:58 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round3 (load { 6.94 8.01 6.56 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 8, rank 0 holds 1 query heads
+19:55:03 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round4 (load { 6.79 7.96 6.55 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 8, rank 0 holds 3 query heads
+19:55:07 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round4 (load { 6.80 7.94 6.55 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 4, rank 0 holds 3 query heads
+19:55:11 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round4 (load { 6.58 7.88 6.54 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 2, rank 0 holds 3 query heads
+19:55:15 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round4 (load { 6.58 7.88 6.54 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 1, rank 0 holds 3 query heads
+19:55:18 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round4 (load { 6.61 7.86 6.54 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 8, rank 0 holds 1 query heads
+19:55:22 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round4 (load { 6.88 7.90 6.56 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 4, rank 0 holds 1 query heads
+19:55:26 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round4 (load { 6.97 7.90 6.57 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 2, rank 0 holds 1 query heads
+19:55:30 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round4 (load { 6.97 7.90 6.57 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 1, rank 0 holds 1 query heads
+19:55:33 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round5 (load { 6.81 7.85 6.56 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 1, rank 0 holds 3 query heads
+19:55:37 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round5 (load { 6.67 7.80 6.55 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 2, rank 0 holds 3 query heads
+19:55:41 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round5 (load { 6.46 7.74 6.54 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 4, rank 0 holds 3 query heads
+19:55:44 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round5 (load { 6.46 7.74 6.54 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 8, rank 0 holds 3 query heads
+19:55:49 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round5 (load { 6.26 7.68 6.52 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 1, rank 0 holds 1 query heads
+19:55:54 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round5 (load { 6.88 7.78 6.56 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 2, rank 0 holds 1 query heads
+19:55:59 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round5 (load { 6.89 7.77 6.57 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 4, rank 0 holds 1 query heads
+19:56:04 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round5 (load { 6.82 7.74 6.56 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 8, rank 0 holds 1 query heads
+19:56:08 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round6 (load { 7.23 7.81 6.59 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 8, rank 0 holds 3 query heads
+19:56:12 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round6 (load { 6.81 7.71 6.57 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 4, rank 0 holds 3 query heads
+19:56:16 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round6 (load { 6.59 7.65 6.55 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 2, rank 0 holds 3 query heads
+19:56:19 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round6 (load { 6.59 7.65 6.55 })
+minillm_mpi_bench: model, 2 ranks x 1 threads, bf16, overlap 1, rank 0 holds 3 query heads
+19:56:23 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 8 --label ovl-round6 (load { 6.38 7.59 6.54 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 8, rank 0 holds 1 query heads
+19:56:29 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 4 --label ovl-round6 (load { 6.27 7.55 6.53 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 4, rank 0 holds 1 query heads
+19:56:33 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 2 --label ovl-round6 (load { 6.41 7.55 6.54 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 2, rank 0 holds 1 query heads
+19:56:38 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --overlap 1 --label ovl-round6 (load { 6.61 7.58 6.55 })
+minillm_mpi_bench: model, 4 ranks x 1 threads, bf16, overlap 1, rank 0 holds 1 query heads

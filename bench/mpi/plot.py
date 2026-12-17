@@ -193,6 +193,47 @@ def formats(rows):
         print(f"| {n} | " + " | ".join(cells) + " |")
 
 
+def overlap(rows):
+    """The overlap section's interleaved rounds (label ovl-round*): --overlap K
+    against the blocking allreduce (K 1) in the same rounds."""
+    ovl = [r for r in select(rows, mode="model", sync_timing=False, plain=False, threads=1)
+           if r["label"].startswith("ovl-round")]
+    if not ovl:
+        return
+    print("\n### Overlap: o_proj and down_proj in K chunks, each chunk's MPI_Iallreduce started as soon as it "
+          "is computed (bf16, 1 thread per rank)\n")
+    print("Speedup is best over best against K 1 at the same rank count. Communication per token is the mean "
+          "over ranks of the time inside allreduce calls: MPI_Allreduce at K 1; MPI_Iallreduce, MPI_Test and "
+          "MPI_Wait above it. Done early: the share of non-blocking allreduces MPI_Test found complete before "
+          "their wait.\n")
+    print("| ranks | K | allreduces per decode token | decode tok/s, best (median) | speedup | communication, "
+          "ms/token | done early | prefill tok/s, best (median) | speedup |")
+    print("|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for n in sorted({r["np"] for r in ovl}):
+        base = {ph: [r["tok_s"] for r in select(ovl, np=n, overlap=1, phase=ph)] for ph in ("decode", "prefill")}
+        for k in sorted({r["overlap"] for r in select(ovl, np=n)}):
+            cells = []
+            dec = select(ovl, np=n, overlap=k, phase="decode")
+            pre = select(ovl, np=n, overlap=k, phase="prefill")
+            if not dec or not pre:
+                continue
+            per_tok = [((r["allreduce_s_mean"] + r["iallreduce_issue_s_mean"] + r["iallreduce_wait_s_mean"])
+                        / r["tokens"]) for r in dec]
+            calls = dec[0]["allreduce_calls"] + dec[0]["iallreduce_calls"]
+            early = [r["iallreduce_done_before_wait_mean"] / r["iallreduce_calls"] for r in dec
+                     if r["iallreduce_calls"]]
+            for v, b in ((dec, base["decode"]),):
+                t = [r["tok_s"] for r in v]
+                cells.append(f"{max(t):.0f} ({med(t):.0f})")
+                cells.append(f"{max(t) / max(b):.2f}x")
+            cells.append(f"{1e3 * med(per_tok):.3f}")
+            cells.append(f"{100 * med(early):.0f}%" if early else "-")
+            t = [r["tok_s"] for r in pre]
+            cells.append(f"{max(t):.0f} ({med(t):.0f})")
+            cells.append(f"{max(t) / max(base['prefill']):.2f}x")
+            print(f"| {n} | {k} | {calls / dec[0]['tokens']:.0f} | " + " | ".join(cells) + " |")
+
+
 # ---------------------------------------------------------------------------
 # Communication / compute breakdown (sync-timing runs)
 # ---------------------------------------------------------------------------
@@ -704,6 +745,7 @@ def main():
     weak_scaling(rows, a.out)
     cluster_model(rows, a.out)
     pmpi(rows)
+    overlap(rows)
 
 
 if __name__ == "__main__":

@@ -184,9 +184,16 @@ What limits decode here is memory bandwidth, not MPI: all ranks read their
 weights from the same memory and top out near 65 GB/s together, and
 threads in one process stop at the same point.
 
+`Model::set_overlap_chunks(K)` (`--overlap K` in `minillm_mpi_bench`)
+splits each row-parallel matmul into K chunks and starts each chunk's
+`MPI_Iallreduce` as soon as it is computed. On this machine that did not
+help. The transfer it can hide is small, Open MPI makes no progress
+between MPI calls, and K times as many messages each pay the fixed
+per-message cost.
+
 [docs/distributed.md](docs/distributed.md) has the design, the correctness
-results, the scaling study with its figures, a model of the cluster case
-and the limitations.
+results, the scaling study with its figures, the overlap experiment, a
+model of the cluster case and the limitations.
 
 ## Generating the oracle
 

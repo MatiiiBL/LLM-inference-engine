@@ -59,6 +59,41 @@ class Communicator {
 
   /// Copies `bytes` bytes from rank `root`'s `data` into every other rank's.
   virtual void broadcast(void* data, std::int64_t bytes, int root) = 0;
+
+  // ---- non-blocking allreduce ---------------------------------------------
+  //
+  // What Model::set_overlap_chunks (model.h) uses to reduce one chunk of a
+  // projection's output while it computes the next. The defaults complete
+  // the allreduce synchronously, inside start_allreduce_sum, and make wait()
+  // and progress() no-ops: correct for any implementation, with no overlap.
+
+  /// One started allreduce, as start_allreduce_sum returns it. Opaque: only
+  /// the communicator that made it can interpret it.
+  struct Request {
+    std::int64_t id = -1;
+  };
+
+  /// Starts allreduce_sum(data, count) and may return before any data has
+  /// moved. Until wait() returns for it, data[0, count) must be neither read
+  /// nor written. Collective like the blocking calls: every rank starts the
+  /// same allreduces, with matching counts, in the same order, and the
+  /// results are bit-identical on every rank. Every request must be waited
+  /// for exactly once, in the order the requests were started, before the
+  /// communicator is destroyed. A blocking collective must not be made while
+  /// a request is outstanding.
+  virtual Request start_allreduce_sum(float* data, std::int64_t count) {
+    allreduce_sum(data, count);
+    return {};
+  }
+
+  /// Blocks until `request` is complete; its data then holds the sum.
+  virtual void wait(Request request) { (void)request; }
+
+  /// Lets outstanding requests advance without blocking. Some MPI
+  /// implementations move a non-blocking collective forward only inside MPI
+  /// calls, so a caller that computes between start and wait calls this
+  /// between pieces of that work. Local: ranks need not call it alike.
+  virtual void progress() {}
 };
 
 /// A half-open index range [begin, end).
