@@ -19,7 +19,7 @@
 #
 # Environment:
 #   ROUNDS=3        rounds per section
-#   SECTIONS="allreduce strong sync weak formats pmpi"   which sections, in order
+#   SECTIONS="allreduce strong sync weak formats pmpi overlap"   which, in order
 #   MAX_NP=8        largest rank count tried
 #
 # Written for bash 3.2, the one macOS ships.
@@ -32,7 +32,7 @@ PMPI_BENCH=build/mpi/bench/minillm_mpi_bench_pmpi
 OUT=${1:-bench/results/mpi-$(date +%Y%m%d-%H%M).jsonl}
 LOG=${OUT%.jsonl}.log
 ROUNDS=${ROUNDS:-3}
-SECTIONS=${SECTIONS:-"allreduce strong sync weak formats pmpi"}
+SECTIONS=${SECTIONS:-"allreduce strong sync weak formats pmpi overlap"}
 MAX_NP=${MAX_NP:-8}
 MPIRUN=${MPIRUN:-mpirun}
 
@@ -121,6 +121,21 @@ section_pmpi() {
   local np
   [[ -x $PMPI_BENCH ]] || return 0
   for np in 2 4; do run "$np" "$PMPI_BENCH" --mode model --threads 1 --reps 3 --label pmpi; done
+}
+
+section_overlap() {
+  # --overlap K: o_proj and down_proj in K chunks, each chunk's
+  # MPI_Iallreduce started as soon as it is computed. K 1 is the blocking
+  # baseline, measured in the same rounds. Even rounds run K in reverse, so
+  # that no K always follows the same configuration.
+  local r np k ks
+  for r in $(seq "$ROUNDS"); do
+    ks="1 2 4 8"
+    [[ $((r % 2)) -eq 0 ]] && ks="8 4 2 1"
+    for np in 2 4 8; do
+      for k in $ks; do run "$np" "$BENCH" --mode model --threads 1 --overlap "$k" --label "ovl-round$r"; done
+    done
+  done
 }
 
 echo "run_study.sh: writing $OUT (log $LOG), sections: $SECTIONS, $ROUNDS rounds" >&2
