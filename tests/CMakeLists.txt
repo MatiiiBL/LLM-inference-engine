@@ -89,7 +89,7 @@ minillm_add_test(cli
 
 # --- tensor parallelism: the plan, the slicing, ranks as threads -----------
 minillm_add_test(parallel
-  SOURCES parallel/test_parallel.cpp
+  SOURCES parallel/test_parallel.cpp parallel/test_pipeline.cpp
   LIBS minillm_model)
 
 # --- tensor parallelism over MPI (MINILLM_MPI=ON only) ---------------------

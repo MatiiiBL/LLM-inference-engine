@@ -393,16 +393,35 @@ namespace {
 /// lm_head.weight. Untied, lm_head is required; tied, a stray copy is
 /// converted too, so the constructor still finds it equal to the converted
 /// embed_tokens.
+///
+/// A pipeline stage's weights (stage_weights) hold some layers only, and the
+/// embedding only where the stage uses it: when the weights hold no layer at
+/// all of some index (no input_layernorm), or no embedding but some layer,
+/// those are skipped, and so is an untied LM head without the final norm. A
+/// layer that is there in part is still checked whole.
 std::vector<std::string> replaced_weight_names(const Weights& weights, const ModelConfig& cfg) {
-  std::vector<std::string> names = {"model.embed_tokens.weight"};
+  std::vector<std::string> names;
+  bool any_layer = false;
+  for (std::int64_t i = 0; i < cfg.num_hidden_layers && !any_layer; ++i) {
+    any_layer = weights.has("model.layers." + std::to_string(i) + ".input_layernorm.weight");
+  }
+  if (!any_layer || weights.has("model.embed_tokens.weight")) {
+    names.push_back("model.embed_tokens.weight");
+  }
   for (std::int64_t i = 0; i < cfg.num_hidden_layers; ++i) {
     const std::string p = "model.layers." + std::to_string(i) + ".";
+    if (any_layer && !weights.has(p + "input_layernorm.weight")) continue;
     for (const char* proj : {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
                              "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}) {
       names.push_back(p + proj + ".weight");
     }
   }
-  if (!cfg.tie_word_embeddings || weights.has("lm_head.weight")) names.push_back("lm_head.weight");
+  // Untied, the LM head is required where the final norm is: everywhere but
+  // a pipeline stage before the last.
+  if ((!cfg.tie_word_embeddings && weights.has("model.norm.weight")) ||
+      weights.has("lm_head.weight")) {
+    names.push_back("lm_head.weight");
+  }
   // A missing tensor is reported before anything is replaced.
   for (const std::string& name : names) weights.get(name);
   return names;
