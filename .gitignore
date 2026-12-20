@@ -26,6 +26,7 @@ __pycache__/
 # exceptions are the published write-ups and their figures.
 /docs/*
 !/docs/distributed.md
+!/docs/pipeline.md
 !/docs/figures/
 
 # Editors / OS
