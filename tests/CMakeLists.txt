@@ -97,7 +97,7 @@ minillm_add_test(parallel
 # (mpi/mpi_main.cpp) initializes MPI and makes every rank agree on the exit
 # status. Labelled `mpi`: `ctest -L mpi` runs just these.
 if(MINILLM_MPI)
-  add_executable(test_mpi mpi/test_mpi.cpp mpi/mpi_main.cpp)
+  add_executable(test_mpi mpi/test_mpi.cpp mpi/test_mpi_pipeline.cpp mpi/mpi_main.cpp)
   target_link_libraries(test_mpi PRIVATE minillm_test_common minillm_mpi MPI::MPI_CXX)
   foreach(np 1 2 4)
     add_test(NAME mpi_np${np}
