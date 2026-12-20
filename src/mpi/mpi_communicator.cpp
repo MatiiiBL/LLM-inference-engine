@@ -100,6 +100,12 @@ MpiCommunicator::MpiCommunicator() : impl_(std::make_unique<Impl>()) {
   MPI_Comm_size(impl_->comm, &impl_->size);
 }
 
+MpiCommunicator::MpiCommunicator(int color, int key) : impl_(std::make_unique<Impl>()) {
+  check(MPI_Comm_split(MPI_COMM_WORLD, color, key, &impl_->comm), "MPI_Comm_split");
+  MPI_Comm_rank(impl_->comm, &impl_->rank);
+  MPI_Comm_size(impl_->comm, &impl_->size);
+}
+
 MpiCommunicator::~MpiCommunicator() {
   // A communicator that outlives MPI_Finalize (a function-local static, say)
   // has nothing left to free.
@@ -164,6 +170,36 @@ void MpiCommunicator::broadcast(void* data, std::int64_t bytes, int root) {
   op.seconds += MPI_Wtime() - t0;
   op.calls += 1;
   op.bytes += bytes;
+}
+
+void MpiCommunicator::send(const float* data, std::int64_t count, int dest) {
+  Impl& m = *impl_;
+  const int n = to_int(count, "send count");
+  const double t0 = MPI_Wtime();
+  check(MPI_Send(data, n, MPI_FLOAT, dest, 0, m.comm), "MPI_Send");
+  OpStats& op = m.stats.send;
+  op.seconds += MPI_Wtime() - t0;
+  op.calls += 1;
+  op.bytes += count * static_cast<std::int64_t>(sizeof(float));
+}
+
+void MpiCommunicator::recv(float* data, std::int64_t count, int src) {
+  Impl& m = *impl_;
+  const int n = to_int(count, "recv count");
+  const double t0 = MPI_Wtime();
+  MPI_Status status;
+  check(MPI_Recv(data, n, MPI_FLOAT, src, 0, m.comm, &status), "MPI_Recv");
+  int got = 0;
+  MPI_Get_count(&status, MPI_FLOAT, &got);
+  if (got != n) {
+    throw std::runtime_error("MpiCommunicator::recv: expected " + std::to_string(n) +
+                             " floats from rank " + std::to_string(src) + ", got " +
+                             std::to_string(got));
+  }
+  OpStats& op = m.stats.recv;
+  op.seconds += MPI_Wtime() - t0;
+  op.calls += 1;
+  op.bytes += count * static_cast<std::int64_t>(sizeof(float));
 }
 
 Communicator::Request MpiCommunicator::start_allreduce_sum(float* data, std::int64_t count) {

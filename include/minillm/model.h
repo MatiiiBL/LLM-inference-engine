@@ -43,6 +43,16 @@ void convert_weights_bf16(Weights& weights, const ModelConfig& cfg);
 /// std::runtime_error if a required tensor is missing.
 void quantize_weights_q8_0(Weights& weights, const ModelConfig& cfg);
 
+/// The groups a parallel Model runs on (docs/pipeline.md). `tensor` splits
+/// every layer of a stage across its ranks (parallel.h); `pipeline` holds one
+/// rank per stage, ordered by stage, and its rank r runs the layers
+/// plan_pipeline(cfg, pipeline->size())[r]. Either may be nullptr: both null
+/// is the single-process model, only `tensor` the tensor-parallel one.
+struct ParallelGroups {
+  Communicator* tensor = nullptr;
+  Communicator* pipeline = nullptr;
+};
+
 /// A loaded model plus its KV cache.
 ///
 /// One forward pass (see docs/ARCHITECTURE.md for the full data flow):
@@ -78,6 +88,24 @@ class Model {
   /// rank. reset() and the hook stay local. The KV cache holds this rank's
   /// KV heads only: kv_cache().n_kv_heads() == shard().kv_heads.size().
   Model(ModelConfig cfg, Weights shard, std::int64_t max_seq_len, Communicator& comm);
+
+  /// One rank of a pipeline-parallel, or TP x PP, model. `weights` is this
+  /// rank's: stage_weights(full, cfg, layers, stage, stages), then, with a
+  /// tensor group, shard_weights for its TP shard, then any conversion.
+  /// Throws as the other constructors do, and for a tensor the stage does
+  /// not use (another stage's layer, say).
+  ///
+  /// Every rank of every group must then call forward() with the same
+  /// arguments in the same order. Stage 0 embeds, every stage runs its
+  /// layers and sends the hidden states to the next stage over `pipeline`,
+  /// the last stage computes the logits and broadcasts them over
+  /// `pipeline`, so every rank returns the same logits. The KV cache holds
+  /// this stage's layers only, indexed from 0: kv_cache().n_layers() ==
+  /// layers().size(), cache layer l being model layer layers().begin + l.
+  /// The hidden-state hook fires on each stage for its own layers' inputs
+  /// (with the model-wide index), and for num_hidden_layers on the last
+  /// stage only.
+  Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, ParallelGroups groups);
   ~Model();
 
   Model(Model&&) noexcept;
@@ -100,6 +128,12 @@ class Model {
   static Model from_dir(const std::filesystem::path& model_dir, std::int64_t max_seq_len,
                         DType weight_dtype, Communicator& comm);
 
+  /// from_dir for one rank of a pipeline-parallel or TP x PP model: reads the
+  /// whole F32 checkpoint, keeps this rank's stage (stage_weights) and TP
+  /// shard (shard_weights), frees the rest, then converts.
+  static Model from_dir(const std::filesystem::path& model_dir, std::int64_t max_seq_len,
+                        DType weight_dtype, ParallelGroups groups);
+
   /// Runs `tokens` through the model, appending their keys and values to the
   /// KV cache at positions [start_pos, start_pos + tokens.size()).
   ///
@@ -120,6 +154,10 @@ class Model {
   /// The group a tensor-parallel model runs on; nullptr for a single-process
   /// model.
   Communicator* communicator() const;
+  /// The pipeline group; nullptr unless the model is pipeline-parallel.
+  Communicator* pipeline_communicator() const;
+  /// The decoder layers this rank runs: all of them without a pipeline.
+  const ShardRange& layers() const;
   KVCache& kv_cache();
   const KVCache& kv_cache() const;
 
@@ -170,9 +208,24 @@ class Model {
   /// The k set_overlap_chunks was last given, or 1 if none or k <= 1 (off).
   int overlap_chunks() const;
 
+  /// Pipelines a prefill (docs/pipeline.md): with m >= 2, a forward() of n
+  /// tokens runs as min(m, n) micro-batches of consecutive rows, each through
+  /// every stage in turn, so stage s works on micro-batch j while stage s + 1
+  /// works on j - 1. The results are those of calling forward() on the
+  /// micro-batches one after another, bit for bit, and so within tolerance
+  /// (not bitwise) of one whole-prompt pass: the kernels tile by row count.
+  /// The hook sees each micro-batch's rows separately (the final-norm call
+  /// once, with every row). Collective like set_overlap_chunks: every rank
+  /// must be given the same m. Without a pipeline group, m is stored and
+  /// changes nothing.
+  void set_pipeline_microbatches(int m);
+  /// The m last given, or 1 (off).
+  int pipeline_microbatches() const;
+
  private:
   /// Both public constructors: comm is nullptr for a single-process model.
-  Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, Communicator* comm);
+  Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, Communicator* comm,
+        Communicator* pipeline);
 
   struct Impl;
   std::unique_ptr<Impl> impl_;

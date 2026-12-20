@@ -89,16 +89,22 @@ class MpiCommunicator final : public Communicator {
     AsyncStats iallreduce;  ///< start_allreduce_sum / progress / wait
     OpStats allgather;
     OpStats broadcast;
+    OpStats send;  ///< point-to-point MPI_Send (pipeline stages)
+    OpStats recv;  ///< MPI_Recv; its time includes waiting for the sender
     double total_seconds() const {
       return allreduce.seconds + allreduce.wait_seconds + iallreduce.seconds() +
              allgather.seconds + allgather.wait_seconds + broadcast.seconds +
-             broadcast.wait_seconds;
+             broadcast.wait_seconds + send.seconds + recv.seconds;
     }
   };
 
   /// A duplicate of MPI_COMM_WORLD, so the engine's collectives never match
   /// a caller's by accident. MPI must be initialized (MpiSession).
   MpiCommunicator();
+  /// The ranks of MPI_COMM_WORLD that pass the same `color`, ordered by
+  /// `key` (MPI_Comm_split): how a TP x PP grid makes its two groups
+  /// (grid_position in parallel.h). Collective over MPI_COMM_WORLD.
+  MpiCommunicator(int color, int key);
   ~MpiCommunicator() override;
   MpiCommunicator(const MpiCommunicator&) = delete;
   MpiCommunicator& operator=(const MpiCommunicator&) = delete;
@@ -112,6 +118,11 @@ class MpiCommunicator final : public Communicator {
                   std::span<const std::int64_t> displs) override;
   /// MPI_Bcast of MPI_BYTE.
   void broadcast(void* data, std::int64_t bytes, int root) override;
+  /// MPI_Send of MPI_FLOAT, tag 0.
+  void send(const float* data, std::int64_t count, int dest) override;
+  /// MPI_Recv of MPI_FLOAT, tag 0; throws std::runtime_error if fewer floats
+  /// arrive.
+  void recv(float* data, std::int64_t count, int src) override;
 
   /// MPI_Iallreduce(MPI_IN_PLACE, MPI_FLOAT, MPI_SUM). Throws
   /// std::invalid_argument for a count over INT_MAX.
