@@ -49,6 +49,10 @@ In short:
   8B-class model on the fast network stays above 80% efficiency to 32
   nodes.
 
+Pipeline parallelism (whole layers per rank), alone and combined with
+tensor parallelism as a TP x PP grid, is described in
+[pipeline.md](pipeline.md).
+
 ## How the model is split
 
 SmolLM2-135M has 30 layers, a 576-wide residual stream, 9 query heads that

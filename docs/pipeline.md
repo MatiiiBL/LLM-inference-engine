@@ -1,7 +1,9 @@
 # Pipeline parallelism, and tensor x pipeline (design note)
 
-Status: design, written before the code. It extends the tensor parallelism
-of [distributed.md](distributed.md); read that first.
+Status: implemented. This note was written and committed before the code
+and is kept as the design; the last section records what the smoke run
+showed. It extends the tensor parallelism of [distributed.md](distributed.md);
+read that first.
 
 ## What changes
 
@@ -115,3 +117,39 @@ workload cut under sanitizers), and mpiexec cases in `test_mpi` at np 2
 Multiple sequences in flight (which is what makes PP decode pay), activation
 recompute, uneven TP degrees per stage, and the performance study. The
 smoke benchmark is the `minillm-mpi --pp S` tok/s line.
+
+## Implementation and smoke results
+
+The code follows the design above: `plan_pipeline`, `grid_position` and
+`stage_weights` in [`parallel.h`](../include/minillm/parallel.h);
+`ParallelGroups`, the stage-aware constructor and `from_dir`, `layers()` and
+`set_pipeline_microbatches` in [`model.h`](../include/minillm/model.h);
+`MpiCommunicator(color, key)` (`MPI_Comm_split`) and `send`/`recv`
+(`MPI_Send`/`MPI_Recv`) in
+[`mpi_communicator.h`](../include/minillm/mpi_communicator.h); and
+`minillm-mpi --pp S [--microbatches M]`.
+
+Tests: `tests/parallel/test_pipeline.cpp` (ranks as threads, `ThreadGrid`)
+and `tests/mpi/test_mpi_pipeline.cpp` (part of `test_mpi`, so ctest's
+`mpi_np1`, `mpi_np2`, `mpi_np4` and `ci/run.sh mpi` run it). Every bitwise
+row of the table above is asserted as bitwise; the tolerance rows at
+`tol::kMatmul` for the tiny model, and against the oracle at the
+single-process tolerances for SmolLM2 (1 x 2 and 2 x 2 grids).
+
+Smoke run, not a measurement: one M4, bf16 (auto), 1 kernel thread per
+rank, one run each of `minillm-mpi --prompt "The capital of France is"
+--max-tokens 64` on a shared machine. Every grid printed the same 64
+greedy ids.
+
+| ranks | grid (TP x stages) | decode tok/s |
+| --- | --- | --- |
+| 1 | 1 x 1 | 174 |
+| 2 | 2 x 1 | 227 |
+| 2 | 1 x 2 | 165 |
+| 4 | 4 x 1 | 217 |
+| 4 | 2 x 2 | 212 |
+| 4 | 1 x 4 | 136 |
+
+As expected for one sequence, pure PP decode is slower than one process
+(the stages run one after another, plus hops and the logits broadcast), and
+TP x PP sits near TP alone. The performance study is a separate task.

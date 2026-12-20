@@ -14,7 +14,8 @@
 //     micro-batches one forward() at a time: bit for bit; against one
 //     whole-prompt pass: tol::kMatmul, same ids;
 //   * SmolLM2-135M at 2 stages and at 2 x 2 against the oracle, and the
-//     2-stage run bit for bit against the single-process model.
+//     2-stage run bit for bit against the single-process model (neither
+//     under TSan).
 //
 // tests/mpi runs the same kinds of checks with one MPI process per rank.
 
@@ -363,7 +364,10 @@ std::vector<StageResults> check_smollm2_grid(const Format& format, int tp, int s
 
 }  // namespace
 
-TEST_CASE("SmolLM2 pipeline (threads), f32 at 2 stages: the oracle, and the single-process bits") {
+// Not under TSan: 11 s locally, several times that on the CI runner; the
+// tiny-model cases already put the stage hand-offs under TSan.
+TEST_CASE("SmolLM2 pipeline (threads), f32 at 2 stages: the oracle, and the single-process bits" *
+          doctest::skip(kTsan)) {
   if (skip_without_checkpoint()) return;
   MINILLM_SKIP_WITHOUT_ORACLE((stage_workload_files(kF32)));
   const std::vector<StageResults> staged = check_smollm2_grid(kF32, 1, 2);

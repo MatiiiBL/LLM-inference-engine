@@ -20,8 +20,8 @@
 #           results land in build/release/bench-{output.txt,results.jsonl}
 #   mpi     not a default stage: needs MPI (mpiexec on PATH). Build the mpi
 #           preset (release + MINILLM_MPI=ON) with zero warnings, run the
-#           tensor-parallel tests with the same skip audit: test_mpi under
-#           mpiexec at 1, 2 and 4 ranks (mpi_np1, mpi_np2, mpi_np4) and
+#           tensor- and pipeline-parallel tests with the same skip audit:
+#           test_mpi under mpiexec at 1, 2 and 4 ranks (mpi_np1, mpi_np2, mpi_np4) and
 #           test_parallel (ranks as threads) with the full oracle workload,
 #           which the sanitizer stages cut short; then fail unless the
 #           release-only tensor-parallel KL gate printed its 3 KL means in
