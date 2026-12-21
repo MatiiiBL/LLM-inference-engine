@@ -52,8 +52,13 @@
 // Like minillm_bench, it refuses to run from a sanitizer or unoptimized
 // build. Each rank uses --threads kernel threads (default 1).
 
-#include <mach/mach.h>
 #include <mpi.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#endif
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -484,8 +489,9 @@ std::string shard_note(const Model& m) {
   return buf;
 }
 
-/// Resident memory of this process, MB.
+/// Resident memory of this process, MB; -1 where it cannot be read.
 double resident_mb() {
+#if defined(__APPLE__)
   mach_task_basic_info_data_t info{};
   mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
   if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info),
@@ -493,6 +499,18 @@ double resident_mb() {
     return -1.0;
   }
   return static_cast<double>(info.resident_size) / 1e6;
+#elif defined(__linux__)
+  // /proc/self/statm: total and resident pages.
+  long pages = 0, resident = 0;
+  std::FILE* f = std::fopen("/proc/self/statm", "r");
+  if (f == nullptr) return -1.0;
+  const int got = std::fscanf(f, "%ld %ld", &pages, &resident);
+  std::fclose(f);
+  if (got != 2) return -1.0;
+  return static_cast<double>(resident) * static_cast<double>(sysconf(_SC_PAGESIZE)) / 1e6;
+#else
+  return -1.0;
+#endif
 }
 
 /// The pipeline group, except that the logits broadcast becomes the last
