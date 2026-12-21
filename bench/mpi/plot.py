@@ -765,7 +765,7 @@ def pipeline_grids(rows, out):
         return
     print("\n### Pipeline grids (bf16, 1 thread per rank, 128-token prefill + 64 decode)\n")
     print("| grid TP x PP | ranks | decode tok/s best (median) | prefill tok/s best (median) "
-          "| weights MB per rank (max) | KV MB per rank |")
+          "| weights MB per rank (max) | KV MB, rank 0 |")
     print("| --- | --- | --- | --- | --- | --- |")
     base = {}
     table = {}

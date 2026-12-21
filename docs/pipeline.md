@@ -1,8 +1,8 @@
 # Pipeline parallelism, and tensor x pipeline (design note)
 
-Status: implemented. This note was written and committed before the code
-and is kept as the design; the last section records what the smoke run
-showed. It extends the tensor parallelism of [distributed.md](distributed.md);
+Status: implemented and measured. This note was written and committed
+before the code and is kept as the design; the last section points to the
+study. It extends the tensor parallelism of [distributed.md](distributed.md);
 read that first.
 
 ## What changes
@@ -118,7 +118,7 @@ Multiple sequences in flight (which is what makes PP decode pay), activation
 recompute, uneven TP degrees per stage, and the performance study. The
 smoke benchmark is the `minillm-mpi --pp S` tok/s line.
 
-## Implementation and smoke results
+## Implementation and results
 
 The code follows the design above: `plan_pipeline`, `grid_position` and
 `stage_weights` in [`parallel.h`](../include/minillm/parallel.h);
@@ -136,20 +136,13 @@ row of the table above is asserted as bitwise; the tolerance rows at
 `tol::kMatmul` for the tiny model, and against the oracle at the
 single-process tolerances for SmolLM2 (1 x 2 and 2 x 2 grids).
 
-Smoke run, not a measurement: one M4, bf16 (auto), 1 kernel thread per
-rank, one run each of `minillm-mpi --prompt "The capital of France is"
---max-tokens 64` on a shared machine. Every grid printed the same 64
-greedy ids.
-
-| ranks | grid (TP x stages) | decode tok/s |
-| --- | --- | --- |
-| 1 | 1 x 1 | 174 |
-| 2 | 2 x 1 | 227 |
-| 2 | 1 x 2 | 165 |
-| 4 | 4 x 1 | 217 |
-| 4 | 2 x 2 | 212 |
-| 4 | 1 x 4 | 136 |
-
-As expected for one sequence, pure PP decode is slower than one process
-(the stages run one after another, plus hops and the logits broadcast), and
-TP x PP sits near TP alone. The performance study is a separate task.
+The performance study is in
+[distributed.md](distributed.md#pipeline-parallelism-and-tp-x-pp). In
+short, on this machine PP does not speed up one sequence. A decode token
+costs the sum of the stages' compute: 1 x 2 runs at 0.98x of one process,
+1 x 4 at 0.83x, and 1 x 8 at 0.31x on efficiency cores. Micro-batches
+raise PP prefill throughput up to 1.4-1.7x of one process (1 x 4 at
+M = 16: 758 tok/s at 128 tokens; 1 x 8: 834 at 512), but TP alone is
+faster (4 x 1: 1658). PP cuts weights and KV cache per rank by the stage
+count. The logits broadcast costs 0.013-0.068 ms per token (0.2-0.4%),
+so it stays.
