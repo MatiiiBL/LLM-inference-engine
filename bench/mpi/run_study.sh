@@ -20,6 +20,7 @@
 # Environment:
 #   ROUNDS=3        rounds per section
 #   SECTIONS="allreduce strong sync weak formats pmpi overlap"   which, in order
+#            (the pipeline study, docs/pipeline.md: "pp_grid pp_micro pp_logits")
 #   MAX_NP=8        largest rank count tried
 #
 # Written for bash 3.2, the one macOS ships.
@@ -134,6 +135,53 @@ section_overlap() {
     [[ $((r % 2)) -eq 0 ]] && ks="8 4 2 1"
     for np in 2 4 8; do
       for k in $ks; do run "$np" "$BENCH" --mode model --threads 1 --overlap "$k" --label "ovl-round$r"; done
+    done
+  done
+}
+
+# grid <np> <pp> <args...>: one TP x PP run (np / pp TP ranks per stage).
+grid() {
+  local np=$1 pp=$2
+  shift 2
+  run "$np" "$BENCH" --mode model --threads 1 --grid --pp "$pp" "$@"
+}
+
+GRIDS="1:1 2:1 2:2 4:1 4:2 4:4 8:2 8:4 8:8"  # np:pp -> 1x1 2x1 1x2 4x1 2x2 1x4 4x2 2x4 1x8
+
+section_pp_grid() {
+  # Every grid, decode and prefill (128 + 64 tokens), no micro-batches.
+  # Odd rounds walk the grids forwards, even rounds backwards.
+  local r g gs
+  for r in $(seq "$ROUNDS"); do
+    gs=$GRIDS
+    [[ $((r % 2)) -eq 0 ]] && gs=$(echo "$GRIDS" | tr ' ' '\n' | tail -r | tr '\n' ' ')
+    for g in $gs; do grid "${g%:*}" "${g#*:}" --label "pp-round$r"; done
+  done
+}
+
+section_pp_micro() {
+  # Prefill micro-batches M on the pipelined grids, 128- and 512-token
+  # prompts (8 decode tokens: the decode is not what this section measures).
+  local r g m p
+  for r in $(seq "$ROUNDS"); do
+    for p in 128 512; do
+      for g in 2:2 4:4 4:2 8:8; do
+        for m in 1 2 4 8 16; do
+          grid "${g%:*}" "${g#*:}" --microbatches "$m" --prompt-tokens "$p" --decode-tokens 8 \
+            --label "mb-round$r"
+        done
+      done
+    done
+  done
+}
+
+section_pp_logits() {
+  # The logits broadcast against the last stage's argmax alone, same rounds.
+  local r g
+  for r in $(seq "$ROUNDS"); do
+    for g in 2:2 4:4 4:2 8:8; do
+      grid "${g%:*}" "${g#*:}" --label "lg-round$r"
+      grid "${g%:*}" "${g#*:}" --logits-rank0 --label "lg-round$r"
     done
   done
 }
