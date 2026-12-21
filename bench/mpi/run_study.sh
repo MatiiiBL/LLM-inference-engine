@@ -20,7 +20,7 @@
 # Environment:
 #   ROUNDS=3        rounds per section
 #   SECTIONS="allreduce strong sync weak formats pmpi overlap"   which, in order
-#            (the pipeline study, docs/pipeline.md: "pp_grid pp_micro pp_logits")
+#            (the pipeline study, docs/pipeline.md: "pp_grid pp_micro pp_micro_base pp_logits")
 #   MAX_NP=8        largest rank count tried
 #
 # Written for bash 3.2, the one macOS ships.
@@ -170,6 +170,18 @@ section_pp_micro() {
           grid "${g%:*}" "${g#*:}" --microbatches "$m" --prompt-tokens "$p" --decode-tokens 8 \
             --label "mb-round$r"
         done
+      done
+    done
+  done
+}
+
+section_pp_micro_base() {
+  # pp_micro's baselines: no pipeline, the same prompts and decode length.
+  local r g p
+  for r in $(seq "$ROUNDS"); do
+    for p in 128 512; do
+      for g in 1:1 2:1 4:1; do
+        grid "${g%:*}" "${g#*:}" --prompt-tokens "$p" --decode-tokens 8 --label "mb-round$r"
       done
     done
   done

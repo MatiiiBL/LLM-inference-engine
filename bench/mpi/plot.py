@@ -845,8 +845,9 @@ def pipeline_micro(rows, out):
     print("| grid | prompt | M | prefill tok/s | idle share (measured) | GPipe bubble (S-1)/(M+S-1) |")
     print("| --- | --- | --- | --- | --- | --- |")
     series = collections.defaultdict(list)
+    baselines = {}
     for p in sorted({r["prompt_tokens"] if "prompt_tokens" in r else r["tokens"] for r in rs}):
-        for tp, pp in [(1, 2), (2, 2), (1, 4), (1, 8)]:
+        for tp, pp in [(1, 1), (2, 1), (4, 1), (1, 2), (2, 2), (1, 4), (1, 8)]:
             for m in [1, 2, 4, 8, 16]:
                 g = [r for r in rs if r["tp"] == tp and r["pp"] == pp and r["microbatches"] == m
                      and r["tokens"] == p]
@@ -855,12 +856,20 @@ def pipeline_micro(rows, out):
                 b = best(g)
                 theory = (pp - 1) / (m + pp - 1)
                 print(f"| {tp} x {pp} | {p} | {m} | {b['tok_s']:.0f} | {idle_fraction(b):.2f} | {theory:.2f} |")
-                series[(tp, pp, p)].append((m, b["tok_s"]))
+                if pp == 1:
+                    baselines[(tp, p)] = b["tok_s"]
+                else:
+                    series[(tp, pp, p)].append((m, b["tok_s"]))
     fig, axes = plt.subplots(1, 2, figsize=(9, 3.2), sharey=False)
     for ax, p in zip(axes, [128, 512]):
         for (tp, pp, pr), c in zip([k for k in series if k[2] == p], [S1, S2, S3, S4]):
             ms, ts = zip(*series[(tp, pp, pr)])
             ax.plot(ms, ts, marker="o", color=c, label=f"{tp} x {pp}")
+        for (tp, pr), v in baselines.items():
+            if pr == p and tp in (1, 4):
+                ax.axhline(v, color=INK2, linewidth=0.8, linestyle="--" if tp == 1 else ":")
+                ax.annotate(f"{tp} x 1 (no pipeline)", (1, v), xytext=(2, 2),
+                            textcoords="offset points", color=INK2, fontsize=8)
         ax.set_xscale("log", base=2)
         ax.set_xlabel("micro-batches M")
         ax.set_title(f"Prefill of {p} tokens, tok/s (best)")
