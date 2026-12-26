@@ -118,6 +118,18 @@ ModelConfig parse(std::string_view text, const std::string& source) {
   if (const json* scaling = r.find("rope_scaling")) {
     r.fail("\"rope_scaling\" is " + scaling->dump() + "; RoPE scaling is not implemented");
   }
+  // Nor "rope_parameters", where transformers 5 keeps the same settings. The
+  // plain form only repeats rope_theta; anything else means other positions.
+  if (const json* rope = r.find("rope_parameters")) {
+    const auto differs = [&](const char* key, const json& expected) {
+      return rope->contains(key) && (*rope)[key] != expected;
+    };
+    if (!rope->is_object() || differs("rope_type", "default") || differs("type", "default") ||
+        differs("rope_theta", r.require("rope_theta"))) {
+      r.fail("\"rope_parameters\" is " + rope->dump() +
+             "; only rope_type \"default\" with the top-level rope_theta is implemented");
+    }
+  }
 
   ModelConfig cfg;
   cfg.vocab_size = r.int64("vocab_size");
@@ -221,6 +233,11 @@ void ModelConfig::validate() const {
   }
   if (hidden_act != "silu") {
     fail("hidden_act is \"" + hidden_act + "\"; only \"silu\" (SwiGLU) is implemented");
+  }
+  // Granite, SmolLM3 and Mistral share Llama's tensor names, shapes and silu,
+  // so without this they load, and generate the wrong tokens.
+  if (!model_type.empty() && model_type != "llama") {
+    fail("model_type is \"" + model_type + "\"; only \"llama\" is implemented");
   }
   if (attention_bias) fail("attention_bias is set; biased attention projections are not implemented");
   if (mlp_bias) fail("mlp_bias is set; biased MLP projections are not implemented");
