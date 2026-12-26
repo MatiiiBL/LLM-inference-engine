@@ -394,6 +394,24 @@ TEST_CASE("ops::matmul with a Q8_0 weight is bitwise identical at every thread c
   }
 }
 
+TEST_CASE("ops::matmul with an F32 weight handles empty dimensions") {
+  // k = 0 is an empty sum: every element is 0, even over a NaN-filled out.
+  Tensor out = nan_filled({3, 9});
+  ops::matmul(Tensor::zeros({3, 0}), Tensor::zeros({9, 0}), out);
+  for (std::int64_t i = 0; i < out.numel(); ++i) CHECK(out.f32()[i] == 0.0f);
+
+  // No rows of x: nothing to write, through a pointer that may be null (an
+  // empty std::vector's data()). 5, 8 and 9 output features reach the
+  // one-column tail, a full panel, and both; UBSan is what would object.
+  for (const std::int64_t n : {5, 8, 9}) {
+    Tensor no_rows = Tensor::wrap(nullptr, {0, n});
+    ops::matmul(Tensor::wrap(nullptr, {0, 32}), random_tensor({n, 32}, 239), no_rows);
+  }
+  // No rows of W.
+  Tensor no_cols = Tensor::wrap(nullptr, {3, 0});
+  ops::matmul(random_tensor({3, 32}, 240), Tensor::wrap(nullptr, {0, 32}), no_cols);
+}
+
 TEST_CASE("ops::matmul with a Q8_0 weight handles empty dimensions") {
   // k = 0 is an empty sum: every element is 0, even over a NaN-filled out.
   Tensor out = nan_filled({3, 4});
