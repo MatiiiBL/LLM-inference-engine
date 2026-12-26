@@ -61,6 +61,7 @@
 #endif
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -151,10 +152,17 @@ constexpr std::string_view kUsage = R"(usage: mpirun -np N minillm_mpi_bench [op
   --min-bytes N --max-bytes N --target-ms MS   allreduce sweep (4 B .. 64 MiB, 40 ms)
 )";
 
-std::int64_t parse_int(const std::string& s) {
-  std::size_t used = 0;
-  const long long v = std::stoll(s, &used);
-  if (used != s.size()) throw std::invalid_argument("not an integer: " + s);
+/// Parses all of `text` as a T >= min. Anything else, a value T cannot hold
+/// included, is an std::invalid_argument naming the flag.
+template <class T>
+T parse_int(const std::string& flag, const std::string& text, T min) {
+  T v{};
+  const char* last = text.data() + text.size();
+  const auto [end, ec] = std::from_chars(text.data(), last, v);
+  if (ec != std::errc{} || end != last || v < min) {
+    throw std::invalid_argument(flag + " needs an integer >= " + std::to_string(min) + ", got '" +
+                                text + "'");
+  }
   return v;
 }
 
@@ -169,28 +177,28 @@ Options parse(int argc, char** argv) {
     if (a == "--mode") o.mode = value();
     else if (a == "--model-dir") o.model_dir = value();
     else if (a == "--weights") o.weights = value();
-    else if (a == "--prompt-tokens") o.prompt_tokens = parse_int(value());
-    else if (a == "--decode-tokens") o.decode_tokens = parse_int(value());
-    else if (a == "--reps") o.reps = static_cast<int>(parse_int(value()));
-    else if (a == "--warmup") o.warmup = static_cast<int>(parse_int(value()));
-    else if (a == "--threads") o.threads = static_cast<int>(parse_int(value()));
+    else if (a == "--prompt-tokens") o.prompt_tokens = parse_int<std::int64_t>(a, value(), 1);
+    else if (a == "--decode-tokens") o.decode_tokens = parse_int<std::int64_t>(a, value(), 1);
+    else if (a == "--reps") o.reps = parse_int<int>(a, value(), 1);
+    else if (a == "--warmup") o.warmup = parse_int<int>(a, value(), 0);
+    else if (a == "--threads") o.threads = parse_int<int>(a, value(), 1);
     else if (a == "--sync-timing") o.sync_timing = true;
     else if (a == "--plain") o.plain = true;
-    else if (a == "--overlap") o.overlap = static_cast<int>(parse_int(value()));
+    else if (a == "--overlap") o.overlap = parse_int<int>(a, value(), 1);
     else if (a == "--label") o.label = value();
-    else if (a == "--pp") o.pp = static_cast<int>(parse_int(value()));
-    else if (a == "--microbatches") o.microbatches = static_cast<int>(parse_int(value()));
+    else if (a == "--pp") o.pp = parse_int<int>(a, value(), 1);
+    else if (a == "--microbatches") o.microbatches = parse_int<int>(a, value(), 1);
     else if (a == "--logits-rank0") o.logits_rank0 = true;
     else if (a == "--grid") o.grid = true;
-    else if (a == "--syn-layers") o.syn_layers = parse_int(value());
-    else if (a == "--syn-hidden") o.syn_hidden = parse_int(value());
-    else if (a == "--syn-heads") o.syn_heads = parse_int(value());
-    else if (a == "--syn-kv") o.syn_kv = parse_int(value());
-    else if (a == "--syn-ffn") o.syn_ffn = parse_int(value());
-    else if (a == "--syn-vocab") o.syn_vocab = parse_int(value());
-    else if (a == "--min-bytes") o.min_bytes = parse_int(value());
-    else if (a == "--max-bytes") o.max_bytes = parse_int(value());
-    else if (a == "--target-ms") o.target_ms = static_cast<double>(parse_int(value()));
+    else if (a == "--syn-layers") o.syn_layers = parse_int<std::int64_t>(a, value(), 1);
+    else if (a == "--syn-hidden") o.syn_hidden = parse_int<std::int64_t>(a, value(), 1);
+    else if (a == "--syn-heads") o.syn_heads = parse_int<std::int64_t>(a, value(), 1);
+    else if (a == "--syn-kv") o.syn_kv = parse_int<std::int64_t>(a, value(), 1);
+    else if (a == "--syn-ffn") o.syn_ffn = parse_int<std::int64_t>(a, value(), 1);
+    else if (a == "--syn-vocab") o.syn_vocab = parse_int<std::int64_t>(a, value(), 1);
+    else if (a == "--min-bytes") o.min_bytes = parse_int<std::int64_t>(a, value(), 1);
+    else if (a == "--max-bytes") o.max_bytes = parse_int<std::int64_t>(a, value(), 1);
+    else if (a == "--target-ms") o.target_ms = parse_int<int>(a, value(), 1);
     else if (a == "--help" || a == "-h") throw std::invalid_argument("");
     else throw std::invalid_argument("unknown argument '" + a + "'");
   }
@@ -200,12 +208,6 @@ Options parse(int argc, char** argv) {
   if (o.weights != "f32" && o.weights != "bf16" && o.weights != "q8_0") {
     throw std::invalid_argument("--weights must be f32, bf16 or q8_0");
   }
-  if (o.reps < 1 || o.warmup < 0 || o.threads < 1 || o.prompt_tokens < 1 || o.decode_tokens < 1 ||
-      o.overlap < 1) {
-    throw std::invalid_argument(
-        "--reps, --threads, --prompt-tokens, --decode-tokens, --overlap must be >= 1");
-  }
-  if (o.pp < 1 || o.microbatches < 1) throw std::invalid_argument("--pp and --microbatches must be >= 1");
   if (o.logits_rank0 && o.pp < 2) throw std::invalid_argument("--logits-rank0 needs --pp >= 2");
   if (o.plain && o.pp > 1) throw std::invalid_argument("--pp cannot go with --plain");
   if (o.plain && o.overlap > 1) {

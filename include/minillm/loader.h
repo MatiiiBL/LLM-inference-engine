@@ -21,7 +21,7 @@
 //     — absent when config.tie_word_embeddings is true, in which case the
 //       model reuses model.embed_tokens.weight.
 //
-// THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md.
+// THIS HEADER IS FROZEN. See "How it was built" in README.md.
 
 #ifndef MINILLM_LOADER_H
 #define MINILLM_LOADER_H

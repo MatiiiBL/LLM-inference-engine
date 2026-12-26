@@ -25,6 +25,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../cli/args.h"
 #include "../cli/utf8_stream.h"
 #include "minillm/config.h"
 #include "minillm/model.h"
@@ -64,6 +65,8 @@ struct Options {
 };
 
 Options parse(int argc, char** argv) {
+  using minillm::cli::detail::parse_number;
+  constexpr auto positive = [](auto v) { return v >= 1; };
   Options o;
   for (int i = 1; i < argc; ++i) {
     const std::string_view a = argv[i];
@@ -76,15 +79,15 @@ Options parse(int argc, char** argv) {
     } else if (a == "--prompt") {
       o.prompt = value();
     } else if (a == "--max-tokens") {
-      o.max_tokens = std::stoll(value());
+      o.max_tokens = parse_number<std::int64_t>(a, value(), "an integer >= 1", positive);
     } else if (a == "--weights") {
       o.weights = value();
     } else if (a == "--threads") {
-      o.threads = std::stoi(value());
+      o.threads = parse_number<int>(a, value(), "an integer >= 0", [](int v) { return v >= 0; });
     } else if (a == "--pp") {
-      o.pp = std::stoi(value());
+      o.pp = parse_number<int>(a, value(), "an integer >= 1", positive);
     } else if (a == "--microbatches") {
-      o.microbatches = std::stoi(value());
+      o.microbatches = parse_number<int>(a, value(), "an integer >= 1", positive);
     } else if (a == "--print-ids") {
       o.print_ids = true;
     } else if (a == "--help" || a == "-h") {
@@ -95,9 +98,6 @@ Options parse(int argc, char** argv) {
   }
   if (o.help) return o;
   if (o.model_dir.empty() || o.prompt.empty()) throw std::invalid_argument("--model and --prompt are required");
-  if (o.pp < 1) throw std::invalid_argument("--pp must be >= 1");
-  if (o.microbatches < 1) throw std::invalid_argument("--microbatches must be >= 1");
-  if (o.max_tokens < 1) throw std::invalid_argument("--max-tokens must be >= 1");
   if (o.weights != "auto" && o.weights != "f32" && o.weights != "bf16" && o.weights != "q8_0") {
     throw std::invalid_argument("--weights must be auto, f32, bf16 or q8_0");
   }
@@ -230,10 +230,21 @@ int run(const Options& o, int rank) {
 int main(int argc, char** argv) {
   minillm::MpiSession mpi(&argc, &argv);
   Options opts;
+  std::string usage_error;
   try {
     opts = parse(argc, argv);
   } catch (const std::exception& e) {
-    if (mpi.rank() == 0) std::fprintf(stderr, "minillm-mpi: %s\n\n%s", e.what(), kUsage.data());
+    usage_error = e.what();
+  }
+  // mpiexec can give ranks different arguments, and a rank that went on would
+  // wait forever for one that stopped here. So all stop if any must, and the
+  // lowest rank with an error reports it.
+  int reporter = usage_error.empty() ? mpi.size() : mpi.rank();
+  MPI_Allreduce(MPI_IN_PLACE, &reporter, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
+  if (reporter < mpi.size()) {
+    if (mpi.rank() == reporter) {
+      std::fprintf(stderr, "minillm-mpi: %s\n\n%s", usage_error.c_str(), kUsage.data());
+    }
     return 2;
   }
   if (opts.help) {

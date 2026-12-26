@@ -5,7 +5,7 @@
 // from the file, and validate() rejects configurations this engine does not
 // implement rather than silently computing the wrong thing.
 //
-// THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md.
+// THIS HEADER IS FROZEN. See "How it was built" in README.md.
 
 #ifndef MINILLM_CONFIG_H
 #define MINILLM_CONFIG_H

@@ -34,6 +34,7 @@
 #endif
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -154,12 +155,16 @@ options:
 exit status: 0 ok, 1 error, 2 model directory missing
 )";
 
-std::int64_t parse_int(std::string_view flag, const char* text, std::int64_t min) {
-  char* end = nullptr;
-  const long long v = std::strtoll(text, &end, 10);
-  if (end == text || *end != '\0' || v < min) {
+/// Parses all of `text` as a T >= min. Anything else, a value T cannot hold
+/// included, is an std::invalid_argument naming the flag.
+template <class T>
+T parse_int(std::string_view flag, std::string_view text, T min) {
+  T v{};
+  const char* last = text.data() + text.size();
+  const auto [end, ec] = std::from_chars(text.data(), last, v);
+  if (ec != std::errc{} || end != last || v < min) {
     throw std::invalid_argument(std::string(flag) + " needs an integer >= " +
-                                std::to_string(min) + ", got '" + text + "'");
+                                std::to_string(min) + ", got '" + std::string(text) + "'");
   }
   return v;
 }
@@ -181,20 +186,20 @@ std::optional<int> parse_options(int argc, char** argv, Options& opt) {
       opt.filter = value();
     } else if (arg == "--samples") {
       // One sample has no spread, and with two the median is just the mean.
-      opt.samples = static_cast<int>(parse_int(arg, value(), 3));
+      opt.samples = parse_int<int>(arg, value(), 3);
     } else if (arg == "--min-time-ms") {
-      opt.min_sample_s = static_cast<double>(parse_int(arg, value(), 1)) / 1000.0;
+      opt.min_sample_s = parse_int<int>(arg, value(), 1) / 1000.0;
     } else if (arg == "--prompt-tokens") {
-      opt.prompt_tokens = parse_int(arg, value(), 1);
+      opt.prompt_tokens = parse_int<std::int64_t>(arg, value(), 1);
     } else if (arg == "--decode-tokens") {
-      opt.decode_tokens = parse_int(arg, value(), 1);
+      opt.decode_tokens = parse_int<std::int64_t>(arg, value(), 1);
     } else if (arg == "--threads") {
       opt.threads.clear();
       std::string_view list = value();
       for (;;) {
         const std::size_t comma = list.find(',');
         const std::string item(list.substr(0, comma));
-        const std::int64_t n = parse_int(arg, item.c_str(), 0);
+        const std::int64_t n = parse_int<std::int64_t>(arg, item, 0);
         if (n > kMaxThreads) {
           throw std::invalid_argument(std::string(arg) + " allows at most " +
                                       std::to_string(kMaxThreads) + " threads, got " + item);
