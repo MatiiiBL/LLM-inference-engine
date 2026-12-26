@@ -834,6 +834,38 @@ TEST_CASE("the hook is called num_hidden_layers + 1 times, in order, with [n, hi
   CHECK(rec.indices.empty());
 }
 
+TEST_CASE("a rewinding forward() that throws half way leaves a shorter cache, not a mixed one") {
+  // By the last layer the throwing pass has overwritten positions 4-6 of the
+  // layers before it. seq_len() must stop claiming them, or the next decode
+  // at the old length would read keys and values of two different texts.
+  const ModelConfig cfg = tiny_config();
+  const Weights w = random_weights(cfg);
+  const std::vector<std::int32_t> a = random_ids(10, 40, 23);
+  const std::vector<std::int32_t> b = random_ids(3, 40, 24);
+  const std::int32_t next = 5;
+
+  Model model(cfg, w, 16);
+  model.forward(a, 0);
+  const std::span<const float> l = model.forward(std::span(&next, 1), 10);
+  const std::vector<float> expected(l.begin(), l.end());
+
+  const std::int64_t last_layer = cfg.num_hidden_layers - 1;
+  model.set_hidden_state_hook([&](std::int64_t index, const Tensor&) {
+    if (index == last_layer) throw std::runtime_error("observer failed");
+  });
+  CHECK_THROWS_WITH_AS(model.forward(b, 4), "observer failed", std::runtime_error);
+  model.set_hidden_state_hook({});
+
+  CHECK(model.kv_cache().seq_len() == 4);
+  CHECK_THROWS_AS(model.forward(std::span(&next, 1), 10), std::invalid_argument);
+
+  // Positions 0-3 are still the first text's, so re-running the rest of it
+  // gives the first text's logits.
+  model.forward(std::span(a).subspan(4), 4);
+  assert_allclose(model.forward(std::span(&next, 1), 10), expected, tol::kLogits,
+                  "logits after a failed rewind and a re-run");
+}
+
 TEST_CASE("the tiny model matches a ref:: forward pass, tied and untied, prefill and decode") {
   for (const bool tied : {true, false}) {
     CAPTURE(tied);

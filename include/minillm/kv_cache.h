@@ -45,8 +45,9 @@ class KVCache {
   /// Number of positions written so far, i.e. the next free position.
   std::int64_t seq_len() const { return seq_len_; }
   /// Declares that positions [0, len) hold valid keys and values. The model
-  /// calls this once per forward pass, after writing. Throws
-  /// std::out_of_range if len is outside [0, max_seq_len].
+  /// calls this after writing, once per forward pass, and also before it
+  /// overwrites positions [0, seq_len()) covers. Throws std::out_of_range if
+  /// len is outside [0, max_seq_len].
   void set_seq_len(std::int64_t len);
   /// Forgets all cached positions (seq_len() becomes 0). Does not free or
   /// clear memory; stale values are never read because reads are bounded by

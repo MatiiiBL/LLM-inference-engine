@@ -484,6 +484,12 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
                  " positions");
   }
 
+  // A rewind overwrites positions the cache still claims, layer by layer. If
+  // the pass throws half way (the hook, an allocation, a communicator), the
+  // layers disagree about them, so stop claiming them first: the cache is
+  // then shorter, but valid.
+  if (start_pos < cache.seq_len()) cache.set_seq_len(start_pos);
+
   m.arena.reset();
   model_detail::Scratch s = model_detail::carve(m.arena, m.dims, n);
   for (std::int64_t t = 0; t < n; ++t) s.positions[t] = start_pos + t;
