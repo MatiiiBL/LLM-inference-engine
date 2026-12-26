@@ -18,6 +18,12 @@
 // rank's Comm counts the calls it gets, so tests can tell which path a pass
 // took.
 //
+// Point-to-point send/recv (pipeline stages) go through a mailbox per
+// (sender, receiver) pair: send copies the data in and returns, recv waits
+// for the oldest message from that sender. ThreadGrid runs a TP x PP grid
+// of ranks as threads, each with its own rank of a tensor group (its stage)
+// and of a pipeline group (its tp_rank), grid_position's layout.
+//
 // Header-only so it needs no build-file entry of its own.
 
 #ifndef MINILLM_TESTS_PARALLEL_THREAD_GROUP_H
@@ -28,12 +34,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
+#include <map>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -80,11 +89,7 @@ class ThreadGroup {
   /// Runs body(rank) for every rank on its own thread, and waits for all of
   /// them. Rethrows the first exception that is not GroupAborted.
   void run(const std::function<void(int rank)>& body) {
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      aborted_ = false;
-      arrived_ = 0;
-    }
+    begin_run();
     std::vector<std::exception_ptr> errors(static_cast<std::size_t>(world_));
     std::vector<std::thread> threads;
     for (int r = 0; r < world_; ++r) {
@@ -113,6 +118,15 @@ class ThreadGroup {
   }
 
  private:
+  friend class ThreadGrid;
+
+  void begin_run() {
+    std::lock_guard<std::mutex> lock(mu_);
+    aborted_ = false;
+    arrived_ = 0;
+    mail_.clear();
+  }
+
   struct Comm final : Communicator {
     Comm(ThreadGroup& g, int r) : group(g), me(r) {}
     int rank() const override { return me; }
@@ -196,6 +210,32 @@ class ThreadGroup {
       group.barrier();
     }
 
+    void send(const float* data, std::int64_t count, int dest) override {
+      if (dest < 0 || dest >= group.world_ || dest == me) {
+        throw std::logic_error("ThreadGroup::send: bad destination " + std::to_string(dest));
+      }
+      std::lock_guard<std::mutex> lock(group.mu_);
+      if (group.aborted_) throw GroupAborted();
+      group.mail_[{me, dest}].emplace_back(data, data + count);
+      group.cv_.notify_all();
+    }
+
+    void recv(float* data, std::int64_t count, int src) override {
+      if (src < 0 || src >= group.world_ || src == me) {
+        throw std::logic_error("ThreadGroup::recv: bad source " + std::to_string(src));
+      }
+      std::unique_lock<std::mutex> lock(group.mu_);
+      std::deque<std::vector<float>>& box = group.mail_[{src, me}];
+      group.cv_.wait(lock, [&] { return !box.empty() || group.aborted_; });
+      if (box.empty()) throw GroupAborted();
+      if (static_cast<std::int64_t>(box.front().size()) != count) {
+        throw std::logic_error("ThreadGroup::recv: expected " + std::to_string(count) +
+                               " floats, the message has " + std::to_string(box.front().size()));
+      }
+      std::memcpy(data, box.front().data(), static_cast<std::size_t>(count) * sizeof(float));
+      box.pop_front();
+    }
+
     struct Pending {
       float* data;
       std::int64_t count;
@@ -244,6 +284,69 @@ class ThreadGroup {
   std::uint64_t generation_ = 0;
   bool aborted_ = false;
   bool defer_ = false;
+  /// Messages in flight, by (sender, receiver), oldest first.
+  std::map<std::pair<int, int>, std::deque<std::vector<float>>> mail_;
+};
+
+/// tp * stages ranks as threads, in grid_position's layout: world rank
+/// w = stage * tp + tp_rank. Rank w's tensor group is stage w / tp's
+/// ThreadGroup, its pipeline group tp_rank w % tp's. A rank that throws
+/// aborts every group, so no rank is left waiting.
+class ThreadGrid {
+ public:
+  ThreadGrid(int tp, int stages) : tp_(tp), stages_(stages) {
+    if (tp < 1 || stages < 1) throw std::invalid_argument("ThreadGrid: tp and stages must be >= 1");
+    for (int s = 0; s < stages; ++s) tensor_.push_back(std::make_unique<ThreadGroup>(tp));
+    for (int t = 0; t < tp; ++t) pipeline_.push_back(std::make_unique<ThreadGroup>(stages));
+  }
+
+  int tp() const { return tp_; }
+  int stages() const { return stages_; }
+  int size() const { return tp_ * stages_; }
+  Communicator& tensor(int rank) {
+    return tensor_[static_cast<std::size_t>(rank / tp_)]->comm(rank % tp_);
+  }
+  Communicator& pipeline(int rank) {
+    return pipeline_[static_cast<std::size_t>(rank % tp_)]->comm(rank / tp_);
+  }
+
+  /// As ThreadGroup::run, over every rank of the grid.
+  void run(const std::function<void(int rank)>& body) {
+    for (auto& g : tensor_) g->begin_run();
+    for (auto& g : pipeline_) g->begin_run();
+    const int world = size();
+    std::vector<std::exception_ptr> errors(static_cast<std::size_t>(world));
+    std::vector<std::thread> threads;
+    for (int r = 0; r < world; ++r) {
+      threads.emplace_back([&, r] {
+        try {
+          body(r);
+        } catch (...) {
+          errors[static_cast<std::size_t>(r)] = std::current_exception();
+          for (auto& g : tensor_) g->abort();
+          for (auto& g : pipeline_) g->abort();
+        }
+      });
+    }
+    for (std::thread& t : threads) t.join();
+    std::exception_ptr aborted;
+    for (const std::exception_ptr& e : errors) {
+      if (!e) continue;
+      try {
+        std::rethrow_exception(e);
+      } catch (const GroupAborted&) {
+        aborted = e;
+      } catch (...) {
+        throw;
+      }
+    }
+    if (aborted) std::rethrow_exception(aborted);
+  }
+
+ private:
+  int tp_, stages_;
+  std::vector<std::unique_ptr<ThreadGroup>> tensor_;
+  std::vector<std::unique_ptr<ThreadGroup>> pipeline_;
 };
 
 }  // namespace minillm::test

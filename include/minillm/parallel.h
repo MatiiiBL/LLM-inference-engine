@@ -94,6 +94,19 @@ class Communicator {
   /// calls, so a caller that computes between start and wait calls this
   /// between pieces of that work. Local: ranks need not call it alike.
   virtual void progress() {}
+
+  // ---- point-to-point (pipeline parallelism) -------------------------------
+  //
+  // What a pipeline-parallel Model uses to hand hidden states from one stage
+  // to the next. Not collective: the matching rank calls the other one. The
+  // defaults throw std::logic_error, for a communicator that has none.
+
+  /// Sends data[0, count) to rank `dest`. May return before `dest` receives;
+  /// data may be reused once it returns.
+  virtual void send(const float* data, std::int64_t count, int dest);
+  /// Receives exactly `count` floats from rank `src` into data, in the order
+  /// that rank sent them.
+  virtual void recv(float* data, std::int64_t count, int src);
 };
 
 /// A half-open index range [begin, end).
@@ -164,7 +177,42 @@ ModelConfig shard_config(const ModelConfig& cfg, const RankShard& shard);
 ///
 /// Throws std::invalid_argument for a projection that is not F32, and
 /// std::runtime_error (Weights::get) for a missing one.
+///
+/// Layers missing from `full` altogether (no q_proj) are skipped, so a
+/// pipeline stage's stage_weights can be sharded too.
 Weights shard_weights(const Weights& full, const ModelConfig& cfg, const RankShard& shard);
+
+// ---- pipeline parallelism (docs/pipeline.md) -------------------------------
+
+/// Splits the decoder layers into `stages` contiguous ranges, entry s being
+/// stage s's. The cost balanced is the weights a decode step reads: one unit
+/// per layer, plus the LM head (vocab_size * hidden_size weights, in units of
+/// one layer's projection weights) on the last stage. Minimizes the largest
+/// stage's cost; ties go to the plan whose earlier stages are larger. Every
+/// stage gets at least one layer. Throws std::invalid_argument if stages < 1
+/// or stages > num_hidden_layers. Calls cfg.validate() first.
+std::vector<ShardRange> plan_pipeline(const ModelConfig& cfg, int stages);
+
+/// Where a rank sits in a TP x PP grid of tp * stages ranks: world rank
+/// w = stage * tp + tp_rank. The TP group is a stage's tp ranks, the PP
+/// group the ranks of one tp_rank, ordered by stage.
+struct GridPosition {
+  int stage = 0;
+  int tp_rank = 0;
+  bool operator==(const GridPosition&) const = default;
+};
+/// Throws std::invalid_argument unless tp >= 1, stages >= 1 and rank lies
+/// in [0, tp * stages).
+GridPosition grid_position(int world_rank, int tp, int stages);
+
+/// The tensors stage `stage` of `stages` (layers `layers`, as plan_pipeline
+/// gives them) needs out of `full`, by handle: its layers' tensors, the
+/// embedding on stage 0, and on the last stage the final norm and the LM
+/// head (lm_head.weight if present, and the embedding when tied). Nothing
+/// is copied. Apply it before shard_weights for TP x PP. Throws
+/// std::invalid_argument for a bad range or stage.
+Weights stage_weights(const Weights& full, const ModelConfig& cfg, ShardRange layers, int stage,
+                      int stages);
 
 }  // namespace minillm
 

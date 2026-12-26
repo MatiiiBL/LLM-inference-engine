@@ -49,6 +49,14 @@ In short:
   8B-class model on the fast network stays above 80% efficiency to 32
   nodes.
 
+- **Pipeline parallelism** (whole layers per stage, [pipeline.md](pipeline.md))
+  does not speed up a single sequence here. In decode the stages run one
+  after another, so 1 x 2 runs at 0.98x of one process and 1 x 4 at
+  0.83x. Prefill micro-batches recover part of that (1 x 4: 394 -> 758
+  tok/s at M = 16), but TP alone is faster at every rank count (4 x 1:
+  1658). What PP buys is memory per rank, and the logits broadcast it
+  needs costs 0.2-0.4% of a token ([details](#pipeline-parallelism-and-tp-x-pp)).
+
 ## How the model is split
 
 SmolLM2-135M has 30 layers, a 576-wide residual stream, 9 query heads that
@@ -629,6 +637,189 @@ What the model leaves out:
   a network with its own progress (it did not help here; see above);
 - the fact that real nodes are not this laptop.
 
+## Pipeline parallelism and TP x PP
+
+[pipeline.md](pipeline.md) describes the design: whole layers per stage,
+hidden states passed on with `MPI_Send`/`MPI_Recv`, and the last stage's
+logits broadcast to every rank. This section is the performance study,
+run with the same protocol as the tensor-parallel one: SmolLM2-135M, bf16,
+1 kernel thread per rank, a 128-token prefill and then 64 decode tokens.
+Each run is one `mpirun` of `minillm_mpi_bench --grid --pp S`, with the
+grids interleaved round by round (alternate rounds in reverse order). Each
+figure is the best of 10 runs x 5 repetitions per grid, from two passes. The
+raw data is
+[`bench/results/mpi-pp1.jsonl`](../bench/results/mpi-pp1.jsonl),
+[`-pp2`](../bench/results/mpi-pp2.jsonl) and
+[`-pp3`](../bench/results/mpi-pp3.jsonl), the baselines for the
+micro-batch sweep. The 1-minute load average during the runs had a median
+of 6.1 and a maximum of 8.1, from other jobs on the machine. A grid is
+written TP x PP: `2 x 4` is 4 stages of 2 tensor-parallel ranks.
+
+**In short: on this machine pipeline parallelism does not speed up a
+single sequence. In decode, the stages run strictly one after another.
+In a prefill, micro-batches recover part of the loss, but tensor
+parallelism alone is faster at every rank count. What PP does buy is
+memory per rank.**
+
+| grid | ranks | decode tok/s, best (median) | vs 1 x 1 | prefill tok/s, best (median) | vs 1 x 1 | weights per rank, MB (largest) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 x 1 | 1 | 185 (173) | 1.00x | 530 (506) | 1.00x | 269 |
+| 2 x 1 | 2 | 234 (227) | 1.26x | 941 (825) | 1.78x | 172 |
+| 1 x 2 | 2 | 181 (159) | 0.98x | 523 (442) | 0.99x | 191 |
+| 4 x 1 | 4 | 243 (240) | 1.31x | 1638 (1326) | 3.09x | 114 |
+| 2 x 2 | 4 | 231 (220) | 1.25x | 832 (677) | 1.57x | 130 |
+| 1 x 4 | 4 | 154 (138) | 0.83x | 444 (380) | 0.84x | 127 |
+| 4 x 2 | 8 | 145 (133) | 0.78x | 770 (689) | 1.45x | 93 |
+| 2 x 4 | 8 | 92 (81) | 0.50x | 508 (431) | 0.96x | 95 |
+| 1 x 8 | 8 | 58 (54) | 0.31x | 300 (274) | 0.57x | 92 |
+
+Every grid fits: SmolLM2's 30 layers allow up to 30 stages, and 4 TP ranks
+per stage is a valid head split (1 + 2 + 3 + 3 query heads). The
+8-rank grids run 8 processes on 4 performance and 6 efficiency cores, so
+at least 4 ranks run on efficiency cores.
+
+![Grids](figures/pp_grids.svg)
+
+### Why decode does not get faster
+
+With one sequence, token t + 1 cannot start until token t has gone
+through every stage. In each decode step one stage computes and the
+others wait, so a token costs the **sum** of the stages' compute, not the
+largest stage's. The bench splits each rank's time per token into compute
+and time inside `send`, `recv` and the logits broadcast. For a stage
+before the last, both `recv` and the broadcast mostly mean waiting for
+the other stages.
+
+| grid | stage | compute, ms/token | recv (waits for earlier stages) | logits bcast (waits for later stages) |
+| --- | --- | --- | --- | --- |
+| 1 x 2 | 0 (layers 0-18) | 2.88 | 0.00 | 2.63 |
+| 1 x 2 | 1 (layers 19-29 + LM head) | 2.63 | 2.88 | 0.01 |
+| 1 x 4 | 0 | 1.78 | 0.00 | 4.71 |
+| 1 x 4 | 1 | 1.78 | 1.77 | 2.94 |
+| 1 x 4 | 2 | 1.56 | 3.54 | 1.38 |
+| 1 x 4 | 3 | 1.36 | 5.10 | 0.03 |
+
+(best decode runs. 1 x 4's stages hold layers 0-9, 10-19, 20-28, and 29
+plus the LM head. Their compute sums to 6.48 ms/token, and so does the
+run.)
+
+- **1 x 2**: 2.88 + 2.63 = 5.5 ms of compute per token, against 5.4 ms
+  (185 tok/s) for one process. Each stage reads half the weights, and each
+  has the memory bandwidth to itself while the other waits. Nothing
+  overlaps, so the best case is to match one process. Reaching 0.98x of
+  it says the transport is nearly free: a 2.3 KB hidden-state `send` takes
+  0.001-0.003 ms, and the last stage spends 0.011-0.015 ms broadcasting
+  the logits.
+- **1 x 4**: the compute adds up to 6.5 ms, not 5.4. The work is the same,
+  but run as four short bursts on four different cores. Each burst starts
+  with cold caches and a core that has been idle-waiting, and at 4 ranks
+  one of the cores need not be a performance core.
+- **1 x 8**: 17.2 ms per token. Stages 0-4 hold 5 layers each and take
+  2.1-2.5 ms for them, about 0.46 ms per layer, against 0.18 on the 1 x 4
+  grid. The last stage, 1 layer plus the LM head, takes 3.9 ms against
+  1.4 on 1 x 4. Every stage is about 2.5x slower per layer. The run puts
+  8 processes on 4 performance and 6 efficiency cores, with 7 of them
+  spinning in `MPI_Recv` or `MPI_Bcast` at any moment. The data does not
+  separate efficiency cores from contention, but either way the chain is
+  only as fast as the sum of its links. The plan also prices layers and
+  the LM head by the weights they read, which assumes equal cores.
+
+The waiting `MPI_Recv` busy-polls (Open MPI's shared-memory transport
+spins), so a waiting rank still occupies a core. On a cluster each stage
+would have its own node and memory, and the conclusion would stand: one
+sequence's decode through S stages is S sequential pieces. PP decode pays
+only with several sequences in flight, one per stage, which minillm does
+not batch.
+
+TP x PP lands between the two. 2 x 2 (1.25x) is close to 2 x 1 (1.26x):
+each stage is a 2-rank TP group with its share of the speedup, and the
+stages add their times. Adding stages to TP never helped decode here.
+
+![Decode breakdown, 1 x 4](figures/pp_decode_breakdown.svg)
+
+### Prefill: the bubble and micro-batches
+
+Without micro-batches a prefill is one batch, and it too passes through
+the stages one after another. The measured idle share, `1 - mean(compute)
+/ wall`, is exactly the GPipe bubble `(S - 1) / (M + S - 1)` at M = 1:
+0.50 at 2 stages, 0.75 at 4, 0.88 at 8. `set_pipeline_microbatches(M)`
+cuts the prompt into M row blocks so that stages overlap:
+
+| grid | prompt | M = 1 | M = 2 | M = 4 | M = 8 | M = 16 | idle share at best M (bubble formula) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 x 2 | 128 | 478 | 561 | **599** | 575 | 577 | 0.32 (0.20) |
+| 1 x 4 | 128 | 394 | 495 | 638 | 692 | **758** | 0.34 (0.16) |
+| 1 x 8 | 128 | 235 | 392 | 576 | 742 | **781** | 0.51 (0.30) |
+| 2 x 2 | 128 | 619 | 743 | **803** | 767 | 760 | 0.38 (0.20) |
+| 1 x 4 | 512 | 373 | 460 | 607 | 712 | **765** | 0.34 (0.16) |
+| 1 x 8 | 512 | 219 | 353 | 534 | 718 | **834** | 0.45 (0.30) |
+
+(prefill tok/s, best of 3 interleaved rounds x 5 repetitions; the
+baselines from the same kind of runs: 1 x 1 531 and 489, 2 x 1 941 and
+857, 4 x 1 1658 and 1501 tok/s at 128 and 512 tokens.)
+
+- **Micro-batches help PP prefill a lot**: 1 x 8 goes from 235 to 781
+  tok/s (3.3x) at 128 tokens, and 1 x 4 from 394 to 758 (1.9x). The best
+  PP prefill beats one process: 1 x 4 at M = 16 is 1.43x of 1 x 1 at 128
+  tokens, and 1 x 8 at M = 16 is 1.71x at 512 tokens.
+- **The measured idle share stays above the formula**, and more so as M
+  grows. The formula assumes a micro-batch costs 1/M of the batch, but
+  smaller row blocks run the matmul kernels less efficiently. A 128-token
+  prompt in 16 micro-batches gives 8-row matmuls, and the kernels pick
+  their tiles by row count (see the overlap section). So 1 x 2 is best at
+  M = 4 and slower at 8.
+- **Tensor parallelism is still better per rank.** 4 x 1 prefills at
+  1658 tok/s, and the best 4-rank PP (1 x 4, M = 16) at 758. TP splits
+  every matmul and leaves no bubble. Its cost is 60 allreduces per pass,
+  which shared memory makes cheap (see above).
+
+![Micro-batches](figures/pp_microbatches.svg)
+
+### What PP buys: memory per rank
+
+| grid | weights per rank, MB (largest rank) | KV cache, MB (rank 0, 192 positions) |
+| --- | --- | --- |
+| 1 x 1 | 269 | 8.85 |
+| 2 x 1 | 172 | 2.95 |
+| 1 x 2 | 191 | 5.60 |
+| 4 x 1 | 114 | 2.95 |
+| 1 x 4 | 127 | 2.95 |
+| 1 x 8 | 92 | 1.47 |
+
+PP cuts the layers, and with them their weights and KV cache, by the
+stage count. With no limit from head counts, it scales to as many stages
+as there are layers. TP cuts finer per rank at small counts here, because
+it also splits the LM head. PP keeps the tied 56.6 MB embedding whole on
+two ranks (stage 0 embeds, and the last stage uses it as the LM head).
+For SmolLM2 neither split matters, since the model fits one process. For
+a model that does not fit one node, PP is how its layers get spread
+across nodes, and TP within a node is how each stage gets fast.
+
+### The logits broadcast
+
+Every rank gets the logits because the last stage broadcasts them, 192
+KB per token (pipeline.md). The bench's `--logits-rank0` switch replaces
+that broadcast with the last stage's argmax and a 4-byte broadcast of the
+token. It is a measurement switch, and `forward()` keeps its contract.
+
+| grid | with broadcast, tok/s | token only, tok/s | ratio | last stage's broadcast, ms/token |
+| --- | --- | --- | --- | --- |
+| 1 x 2 | 160.2 | 160.4 | 1.001x | 0.013 |
+| 2 x 2 | 220.6 | 223.4 | 1.013x | 0.015 |
+| 1 x 4 | 138.8 | 139.3 | 1.003x | 0.025 |
+| 1 x 8 | 57.3 | 58.0 | 1.013x | 0.068 |
+
+(pass 1; pass 2 gave 0.970x-1.030x with no consistent sign, which is the
+run-to-run noise. The rightmost column is a direct timing of the transfer
+on the rank that sends it.)
+
+The broadcast costs 0.013-0.068 ms per token, 0.2-0.4% of a decode step
+on every grid. That is below what end-to-end timings on this machine can
+resolve. **Recommendation: keep the broadcast.** It keeps `forward()`'s
+contract and the CLI simple, and removing it would save at most 0.4%. It
+would start to matter only where the transfer is expensive relative to
+the step: a large vocabulary over a slow network.
+
 ## Limitations
 
 - **One machine.** Every rank shares one memory system, so the ranks
@@ -709,4 +900,8 @@ section's two runs,
 [`-overlap2`](../bench/results/mpi-overlap2.jsonl). Each holds one JSON object
 per measurement, with the load average at the time. The figures come from
 `python3 bench/mpi/plot.py bench/results/mpi-study{1,2,3}.jsonl`, and the
-overlap table from `bench/results/mpi-overlap{1,2}.jsonl`.
+overlap table from `bench/results/mpi-overlap{1,2}.jsonl`. The pipeline
+study is `ROUNDS=5 SECTIONS="pp_grid pp_logits"` twice (`mpi-pp1`,
+`mpi-pp2`; `mpi-pp1` also holds `ROUNDS=3 SECTIONS=pp_micro`), then
+`ROUNDS=5 SECTIONS=pp_micro_base` (`mpi-pp3`), plotted with
+`python3 bench/mpi/plot.py bench/results/mpi-pp{1,2,3}.jsonl`.

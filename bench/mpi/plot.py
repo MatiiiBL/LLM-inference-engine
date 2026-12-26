@@ -22,6 +22,7 @@ import math
 import sys
 
 import matplotlib
+import matplotlib.patches  # noqa: E402
 
 matplotlib.use("svg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -725,6 +726,176 @@ def pmpi(rows):
     print()
 
 
+# ---------------------------------------------------------------------------
+# Pipeline parallelism and TP x PP (docs/pipeline.md)
+# ---------------------------------------------------------------------------
+
+GRID_ORDER = [(1, 1), (2, 1), (1, 2), (4, 1), (2, 2), (1, 4), (4, 2), (2, 4), (1, 8)]
+
+
+def grid_rows(rows, prefix, **kw):
+    return [r for r in rows if r.get("mode") == "model" and "pp" in r
+            and r["label"].startswith(prefix) and all(r.get(k) == v for k, v in kw.items())]
+
+
+def comm_parts(r, i):
+    """Rank i's seconds in each kind of communication, and the rest (compute)."""
+    send, recv = r["send_s"][i], r["recv_s"][i]
+    bcast = r["pp_broadcast_s"][i]
+    ar, ag = r["allreduce_s"][i], r["allgather_s"][i]
+    compute = r["rank_s"][i] - send - recv - bcast - ar - ag
+    return {"compute": compute, "send": send, "recv": recv, "logits bcast": bcast,
+            "allreduce": ar, "allgather": ag}
+
+
+def best(rs):
+    return max(rs, key=lambda r: r["tok_s"])
+
+
+def idle_fraction(r):
+    """Share of rank-time not computing, averaged over ranks: in a prefill,
+    the pipeline bubble plus every other wait and transfer."""
+    wall = r["wall_s"]
+    return 1.0 - sum(comm_parts(r, i)["compute"] for i in range(r["np"])) / (r["np"] * wall)
+
+
+def pipeline_grids(rows, out):
+    rs = grid_rows(rows, "pp-round", microbatches=1, logits="broadcast")
+    if not rs:
+        return
+    print("\n### Pipeline grids (bf16, 1 thread per rank, 128-token prefill + 64 decode)\n")
+    print("| grid TP x PP | ranks | decode tok/s best (median) | prefill tok/s best (median) "
+          "| weights MB per rank (max) | KV MB, rank 0 |")
+    print("| --- | --- | --- | --- | --- | --- |")
+    base = {}
+    table = {}
+    for tp, pp in GRID_ORDER:
+        g = [r for r in rs if r["tp"] == tp and r["pp"] == pp]
+        if not g:
+            print(f"| {tp} x {pp} | {tp*pp} | not run | | | |")
+            continue
+        d = [r for r in g if r["phase"] == "decode"]
+        f = [r for r in g if r["phase"] == "prefill"]
+        table[(tp, pp)] = (best(d), best(f), d, f)
+        if (tp, pp) == (1, 1):
+            base = {"decode": best(d)["tok_s"], "prefill": best(f)["tok_s"]}
+        print(f"| {tp} x {pp} | {tp*pp} | {best(d)['tok_s']:.0f} ({med([r['tok_s'] for r in d]):.0f}) "
+              f"| {best(f)['tok_s']:.0f} ({med([r['tok_s'] for r in f]):.0f}) "
+              f"| {best(d)['weights_mb_max']:.0f} | {best(d)['kv_mb']:.2f} |")
+    if base:
+        print("\nSpeedup of the best run over the best 1 x 1:")
+        for k, (d, f, _, _) in table.items():
+            print(f"  {k[0]} x {k[1]}: decode {d['tok_s']/base['decode']:.2f}x, "
+                  f"prefill {f['tok_s']/base['prefill']:.2f}x")
+
+    # Per-token decode breakdown for the pure and mixed pipelines, best run.
+    print("\n### Decode breakdown, best run, ms per token, per rank "
+          "(recv and stage 0..S-2's logits bcast include waiting)\n")
+    kinds = ["compute", "send", "recv", "logits bcast", "allreduce", "allgather"]
+    print("| grid | rank (stage, tp) | " + " | ".join(kinds) + " |")
+    print("| --- | --- |" + " --- |" * len(kinds))
+    for key in [(1, 2), (1, 4), (2, 2), (1, 8)]:
+        if key not in table:
+            continue
+        d = table[key][0]
+        for i in range(d["np"]):
+            p = comm_parts(d, i)
+            print(f"| {key[0]} x {key[1]} | {i} ({i // key[0]}, {i % key[0]}) | " +
+                  " | ".join(f"{1e3 * p[k] / d['tokens']:.3f}" for k in kinds) + " |")
+
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.2))
+    labels = [f"{tp}x{pp}" for tp, pp in GRID_ORDER if (tp, pp) in table]
+    x = np.arange(len(labels))
+    for ax, ph, idx, title in [(axes[0], "decode", 0, "Decode, tok/s (best)"),
+                               (axes[1], "prefill", 1, "Prefill (128 tokens), tok/s (best)")]:
+        vals = [table[k][idx]["tok_s"] for k in GRID_ORDER if k in table]
+        colours = [S1 if k[1] == 1 else (S2 if k[0] == 1 else S3) for k in GRID_ORDER if k in table]
+        ax.bar(x, vals, color=colours)
+        ax.set_xticks(x, labels)
+        ax.set_xlabel("grid, TP x PP")
+        ax.set_title(title)
+        if base:
+            ax.axhline(base[ph], color=INK2, linewidth=0.8, linestyle="--")
+    axes[0].legend(handles=[matplotlib.patches.Patch(color=S1, label="TP only"),
+                            matplotlib.patches.Patch(color=S2, label="PP only"),
+                            matplotlib.patches.Patch(color=S3, label="TP x PP")], loc="upper right")
+    save(fig, out, "pp_grids.svg")
+
+    # Stacked decode breakdown of the slowest... every rank of 1x4.
+    if (1, 4) in table:
+        d = table[(1, 4)][0]
+        fig, ax = plt.subplots(figsize=(5, 3))
+        bottom = np.zeros(d["np"])
+        for k, c in zip(["compute", "recv", "logits bcast", "send"], [S1, S2, S3, S4]):
+            v = np.array([1e3 * comm_parts(d, i)[k] / d["tokens"] for i in range(d["np"])])
+            ax.bar(np.arange(d["np"]), v, bottom=bottom, color=c, label=k)
+            bottom += v
+        ax.set_xticks(np.arange(d["np"]), [f"stage {i}" for i in range(d["np"])])
+        ax.set_ylabel("ms per token")
+        ax.set_title("1 x 4 decode: each stage computes a quarter, waits the rest")
+        ax.legend(loc="upper left", bbox_to_anchor=(1, 1))
+        save(fig, out, "pp_decode_breakdown.svg")
+
+
+def pipeline_micro(rows, out):
+    rs = grid_rows(rows, "mb-round", phase="prefill", logits="broadcast")
+    if not rs:
+        return
+    print("\n### Prefill micro-batches (best of runs)\n")
+    print("| grid | prompt | M | prefill tok/s | idle share (measured) | GPipe bubble (S-1)/(M+S-1) |")
+    print("| --- | --- | --- | --- | --- | --- |")
+    series = collections.defaultdict(list)
+    baselines = {}
+    for p in sorted({r["prompt_tokens"] if "prompt_tokens" in r else r["tokens"] for r in rs}):
+        for tp, pp in [(1, 1), (2, 1), (4, 1), (1, 2), (2, 2), (1, 4), (1, 8)]:
+            for m in [1, 2, 4, 8, 16]:
+                g = [r for r in rs if r["tp"] == tp and r["pp"] == pp and r["microbatches"] == m
+                     and r["tokens"] == p]
+                if not g:
+                    continue
+                b = best(g)
+                theory = (pp - 1) / (m + pp - 1)
+                print(f"| {tp} x {pp} | {p} | {m} | {b['tok_s']:.0f} | {idle_fraction(b):.2f} | {theory:.2f} |")
+                if pp == 1:
+                    baselines[(tp, p)] = b["tok_s"]
+                else:
+                    series[(tp, pp, p)].append((m, b["tok_s"]))
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.2), sharey=False)
+    for ax, p in zip(axes, [128, 512]):
+        for (tp, pp, pr), c in zip([k for k in series if k[2] == p], [S1, S2, S3, S4]):
+            ms, ts = zip(*series[(tp, pp, pr)])
+            ax.plot(ms, ts, marker="o", color=c, label=f"{tp} x {pp}")
+        for (tp, pr), v in baselines.items():
+            if pr == p and tp in (1, 4):
+                ax.axhline(v, color=INK2, linewidth=0.8, linestyle="--" if tp == 1 else ":")
+                ax.annotate(f"{tp} x 1 (no pipeline)", (1, v), xytext=(2, 2),
+                            textcoords="offset points", color=INK2, fontsize=8)
+        ax.set_xscale("log", base=2)
+        ax.set_xlabel("micro-batches M")
+        ax.set_title(f"Prefill of {p} tokens, tok/s (best)")
+        ax.legend()
+    save(fig, out, "pp_microbatches.svg")
+
+
+def pipeline_logits(rows):
+    rs = grid_rows(rows, "lg-round", phase="decode", microbatches=1)
+    if not rs:
+        return
+    print("\n### Logits broadcast vs the last stage's argmax only (decode, best run)\n")
+    print("| grid | broadcast tok/s | rank-0-only tok/s | gain | ms/token saved | last stage's bcast ms/token |")
+    print("| --- | --- | --- | --- | --- | --- |")
+    for tp, pp in [(1, 2), (2, 2), (1, 4), (1, 8)]:
+        a = [r for r in rs if r["tp"] == tp and r["pp"] == pp and r["logits"] == "broadcast"]
+        b = [r for r in rs if r["tp"] == tp and r["pp"] == pp and r["logits"] == "rank0"]
+        if not a or not b:
+            continue
+        ba, bb = best(a), best(b)
+        last = ba["np"] - 1
+        print(f"| {tp} x {pp} | {ba['tok_s']:.1f} | {bb['tok_s']:.1f} | {bb['tok_s']/ba['tok_s']:.3f}x "
+              f"| {1e3 * (1/ba['tok_s'] - 1/bb['tok_s']):.3f} "
+              f"| {1e3 * ba['pp_broadcast_s'][last] / ba['tokens']:.3f} |")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("results", nargs="+")
@@ -746,6 +917,9 @@ def main():
     cluster_model(rows, a.out)
     pmpi(rows)
     overlap(rows)
+    pipeline_grids(rows, a.out)
+    pipeline_micro(rows, a.out)
+    pipeline_logits(rows)
 
 
 if __name__ == "__main__":

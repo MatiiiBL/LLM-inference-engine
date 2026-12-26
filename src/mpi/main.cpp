@@ -1,6 +1,7 @@
 // `minillm-mpi`: greedy generation with the model split across MPI ranks.
 //
 //   mpirun -np 4 build/mpi/src/minillm-mpi --model DIR --prompt "The capital of France is"
+//   mpirun -np 4 build/mpi/src/minillm-mpi --pp 2 ...   (2 stages of 2 TP ranks)
 //
 // Every rank loads the checkpoint, keeps its tensor-parallel shard and runs
 // every forward pass; rank 0 alone streams the text to stdout and the
@@ -37,13 +38,16 @@ namespace {
 constexpr std::string_view kUsage =
     "usage: mpirun -np N minillm-mpi --model DIR --prompt TEXT [options]\n"
     "\n"
-    "Greedy generation, tensor-parallel across the N MPI ranks.\n"
+    "Greedy generation across the N MPI ranks: tensor-parallel, or with --pp S\n"
+    "a grid of S pipeline stages of N / S tensor-parallel ranks each.\n"
     "\n"
     "  --model DIR         model directory (config.json, model.safetensors, tokenizer.json)\n"
     "  --prompt TEXT       the prompt\n"
     "  --max-tokens N      tokens to generate (default 64)\n"
     "  --weights FORMAT    f32, bf16 or q8_0, or auto (default): bf16 where lossless\n"
     "  --threads N         kernel threads per rank (default 1)\n"
+    "  --pp S              pipeline stages (default 1); S must divide N\n"
+    "  --microbatches M    prefill micro-batches with --pp (default 1)\n"
     "  --print-ids         also print the prompt and generated ids (stderr)\n"
     "  --help              this text\n";
 
@@ -53,6 +57,8 @@ struct Options {
   std::int64_t max_tokens = 64;
   std::string weights = "auto";
   int threads = 1;
+  int pp = 1;
+  int microbatches = 1;
   bool print_ids = false;
   bool help = false;
 };
@@ -75,6 +81,10 @@ Options parse(int argc, char** argv) {
       o.weights = value();
     } else if (a == "--threads") {
       o.threads = std::stoi(value());
+    } else if (a == "--pp") {
+      o.pp = std::stoi(value());
+    } else if (a == "--microbatches") {
+      o.microbatches = std::stoi(value());
     } else if (a == "--print-ids") {
       o.print_ids = true;
     } else if (a == "--help" || a == "-h") {
@@ -85,6 +95,8 @@ Options parse(int argc, char** argv) {
   }
   if (o.help) return o;
   if (o.model_dir.empty() || o.prompt.empty()) throw std::invalid_argument("--model and --prompt are required");
+  if (o.pp < 1) throw std::invalid_argument("--pp must be >= 1");
+  if (o.microbatches < 1) throw std::invalid_argument("--microbatches must be >= 1");
   if (o.max_tokens < 1) throw std::invalid_argument("--max-tokens must be >= 1");
   if (o.weights != "auto" && o.weights != "f32" && o.weights != "bf16" && o.weights != "q8_0") {
     throw std::invalid_argument("--weights must be auto, f32, bf16 or q8_0");
@@ -95,7 +107,7 @@ Options parse(int argc, char** argv) {
 /// Loads this rank's shard. auto tries bf16 and falls back to f32 where bf16
 /// would round a weight; each rank decides for its own shard, which is
 /// sound because bf16 is only ever chosen where it changes no value.
-minillm::Model load(const Options& o, std::int64_t max_seq, minillm::Communicator& comm,
+minillm::Model load(const Options& o, std::int64_t max_seq, minillm::ParallelGroups comm,
                     std::string& format) {
   using minillm::DType;
   if (o.weights == "auto") {
@@ -122,6 +134,15 @@ int run(const Options& o, int rank) {
   using namespace minillm;
   set_num_threads(o.threads);
   MpiCommunicator comm;
+  if (comm.size() % o.pp != 0) {
+    throw std::invalid_argument("--pp " + std::to_string(o.pp) + " does not divide the " +
+                                std::to_string(comm.size()) + " ranks");
+  }
+  const int tp = comm.size() / o.pp;
+  const GridPosition at = grid_position(comm.rank(), tp, o.pp);
+  MpiCommunicator tensor(at.stage, at.tp_rank);
+  MpiCommunicator pipeline(at.tp_rank, at.stage);
+  const ParallelGroups groups{tp > 1 ? &tensor : nullptr, o.pp > 1 ? &pipeline : nullptr};
   const bool root = rank == 0;
 
   const double t_load = mpi_wtime();
@@ -134,16 +155,20 @@ int run(const Options& o, int rank) {
     throw std::invalid_argument("the prompt plus --max-tokens exceeds the model's context");
   }
   std::string format;
-  Model model = load(o, n_prompt + o.max_tokens, comm, format);
+  Model model = load(o, n_prompt + o.max_tokens, groups, format);
+  model.set_pipeline_microbatches(o.microbatches);
   comm.barrier();
   const double loaded = mpi_wtime() - t_load;
   if (root) {
     const RankShard& s = model.shard();
     std::fprintf(stderr,
-                 "minillm-mpi: %d ranks x %d thread(s); %s weights; loaded in %.2f s; rank 0 holds "
+                 "minillm-mpi: %d ranks (%d stage(s) x %d TP) x %d thread(s); %s weights; loaded "
+                 "in %.2f s; rank 0 holds layers [%lld, %lld), "
                  "query heads [%lld, %lld), KV heads [%lld, %lld), %lld of %lld MLP features, "
                  "%lld of %lld vocabulary rows\n",
-                 comm.size(), num_threads(), format.c_str(), loaded,
+                 comm.size(), o.pp, tp, num_threads(), format.c_str(), loaded,
+                 static_cast<long long>(model.layers().begin),
+                 static_cast<long long>(model.layers().end),
                  static_cast<long long>(s.q_heads.begin), static_cast<long long>(s.q_heads.end),
                  static_cast<long long>(s.kv_heads.begin), static_cast<long long>(s.kv_heads.end),
                  static_cast<long long>(s.ffn.size()), static_cast<long long>(cfg.intermediate_size),
@@ -154,6 +179,8 @@ int run(const Options& o, int rank) {
   cli::Utf8Stream stream;
   std::vector<std::int32_t> generated;
   comm.reset_stats();
+  tensor.reset_stats();
+  pipeline.reset_stats();
   const double t0 = mpi_wtime();
   double t_first = t0;
   std::span<const float> logits = model.forward(prompt, 0);
@@ -173,16 +200,20 @@ int run(const Options& o, int rank) {
   if (root) {
     write_stdout(stream.finish() + "\n");
     const auto n = static_cast<long long>(generated.size());
-    const MpiCommunicator::Stats& st = comm.stats();
+    const MpiCommunicator::Stats& st = tensor.stats();
+    const MpiCommunicator::Stats& sp = pipeline.stats();
     std::fprintf(stderr,
                  "minillm-mpi: %lld tokens; prompt %lld tokens, first token after %.3f s",
                  n, static_cast<long long>(n_prompt), t_first - t0);
     if (n > 1) std::fprintf(stderr, ", %.1f tok/s after that", static_cast<double>(n - 1) / (t_end - t_first));
     std::fprintf(stderr,
-                 "\nminillm-mpi: rank 0 spent %.1f%% of the run in collectives (%lld allreduces, "
-                 "%lld allgathers)\n",
-                 100.0 * st.total_seconds() / (t_end - t0), static_cast<long long>(st.allreduce.calls),
-                 static_cast<long long>(st.allgather.calls));
+                 "\nminillm-mpi: rank 0 spent %.1f%% of the run communicating (%lld allreduces, "
+                 "%lld allgathers; %lld sends, %lld receives, %lld logit broadcasts)\n",
+                 100.0 * (st.total_seconds() + sp.total_seconds() + comm.stats().total_seconds()) /
+                     (t_end - t0),
+                 static_cast<long long>(st.allreduce.calls),
+                 static_cast<long long>(st.allgather.calls), static_cast<long long>(sp.send.calls),
+                 static_cast<long long>(sp.recv.calls), static_cast<long long>(sp.broadcast.calls));
     if (o.print_ids) {
       std::fprintf(stderr, "prompt ids:");
       for (const std::int32_t id : prompt) std::fprintf(stderr, " %d", id);

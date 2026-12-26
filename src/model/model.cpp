@@ -223,24 +223,33 @@ void row_parallel_overlapped(const Tensor& x, const Tensor& w, Tensor& out, std:
 }  // namespace
 
 struct Model::Impl {
-  Impl(ModelConfig cfg, std::int64_t max_seq_len, const RankShard& rank_shard, Communicator* c)
+  Impl(ModelConfig cfg, std::int64_t max_seq_len, const RankShard& rank_shard, Communicator* c,
+       Communicator* p, ShardRange stage_layers)
       : config(std::move(cfg)),
         shard(rank_shard),
         comm(c),
+        pipe(p),
+        layer_range(stage_layers),
         dims(scratch_dims(config, shard)),
-        cache(config.num_hidden_layers, max_seq_len, shard.kv_heads.size(), config.head_dim),
+        cache(layer_range.size(), max_seq_len, shard.kv_heads.size(), config.head_dim),
         arena(model_detail::scratch_bytes(dims, max_seq_len)),
         attention_scale(config.attention_scale()) {}
 
   ModelConfig config;  ///< the whole model's
   RankShard shard;
-  Communicator* comm;  ///< nullptr for a single-process model
+  Communicator* comm;  ///< the tensor group; nullptr without tensor parallelism
+  Communicator* pipe;  ///< the pipeline group; nullptr without pipeline parallelism
+  ShardRange layer_range;  ///< the layers this stage runs
+  bool first_stage() const { return pipe == nullptr || pipe->rank() == 0; }
+  bool last_stage() const { return pipe == nullptr || pipe->rank() == pipe->size() - 1; }
+  /// set_pipeline_microbatches' m; 1 is off.
+  int microbatches = 1;
   model_detail::ScratchDims dims;
   /// allgatherv's layout of the logits: rank r's vocabulary rows.
   std::vector<std::int64_t> vocab_counts, vocab_displs;
-  Tensor embed_tokens;  ///< [vocab, hidden]
-  std::vector<LayerWeights> layers;
-  Tensor final_norm;  ///< [hidden]
+  Tensor embed_tokens;  ///< [vocab, hidden]; empty on a stage that needs none
+  std::vector<LayerWeights> layers;  ///< layer_range's, in order
+  Tensor final_norm;  ///< [hidden]; the last stage's only
   /// [vocab_shard, hidden]; when tied, the embed_tokens handle itself, or a
   /// view of its rows for a tensor-parallel shard
   Tensor lm_head;
@@ -256,18 +265,29 @@ struct Model::Impl {
 };
 
 Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len)
-    : Model(std::move(cfg), std::move(weights), max_seq_len, nullptr) {}
+    : Model(std::move(cfg), std::move(weights), max_seq_len, nullptr, nullptr) {}
 
 Model::Model(ModelConfig cfg, Weights shard, std::int64_t max_seq_len, Communicator& comm)
-    : Model(std::move(cfg), std::move(shard), max_seq_len, &comm) {}
+    : Model(std::move(cfg), std::move(shard), max_seq_len, &comm, nullptr) {}
 
-Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, Communicator* comm) {
+Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, ParallelGroups groups)
+    : Model(std::move(cfg), std::move(weights), max_seq_len, groups.tensor, groups.pipeline) {}
+
+Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, Communicator* comm,
+             Communicator* pipe) {
   check_config(cfg);
   const std::int64_t seq_len = checked_max_seq_len(cfg, max_seq_len);
   RankShard shard = whole_model(cfg);
   if (comm != nullptr) {
     const std::vector<RankShard> plan = plan_tensor_parallel(cfg, comm->size());
     shard = plan[static_cast<std::size_t>(comm->rank())];
+  }
+  ShardRange layer_range{0, cfg.num_hidden_layers};
+  bool first = true, last = true;
+  if (pipe != nullptr) {
+    layer_range = plan_pipeline(cfg, pipe->size())[static_cast<std::size_t>(pipe->rank())];
+    first = pipe->rank() == 0;
+    last = pipe->rank() == pipe->size() - 1;
   }
   const ModelConfig local = shard_config(cfg, shard);
 
@@ -278,12 +298,17 @@ Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, Communi
   const std::int64_t inter = local.intermediate_size;
   constexpr Stored kWeight = Stored::kWeight;
   TensorBinder bind(weights);
-  Tensor embed_tokens =
-      bind.require("model.embed_tokens.weight", Shape{cfg.vocab_size, hidden}, kWeight);
-  std::vector<LayerWeights> layers(static_cast<std::size_t>(cfg.num_hidden_layers));
-  for (std::int64_t i = 0; i < cfg.num_hidden_layers; ++i) {
+  // A pipeline stage holds the embedding to embed (stage 0) or as its tied
+  // LM head (the last stage), the final norm and LM head on the last stage,
+  // and its own layers.
+  Tensor embed_tokens;
+  if (first || (last && cfg.tie_word_embeddings)) {
+    embed_tokens = bind.require("model.embed_tokens.weight", Shape{cfg.vocab_size, hidden}, kWeight);
+  }
+  std::vector<LayerWeights> layers(static_cast<std::size_t>(layer_range.size()));
+  for (std::int64_t i = layer_range.begin; i < layer_range.end; ++i) {
     const std::string p = "model.layers." + std::to_string(i) + ".";
-    LayerWeights& lw = layers[static_cast<std::size_t>(i)];
+    LayerWeights& lw = layers[static_cast<std::size_t>(i - layer_range.begin)];
     lw.input_norm = bind.require(p + "input_layernorm.weight", Shape{hidden});
     lw.q_proj = bind.require(p + "self_attn.q_proj.weight", Shape{local.q_dim(), hidden}, kWeight);
     lw.k_proj = bind.require(p + "self_attn.k_proj.weight", Shape{local.kv_dim(), hidden}, kWeight);
@@ -294,7 +319,8 @@ Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, Communi
     lw.up_proj = bind.require(p + "mlp.up_proj.weight", Shape{inter, hidden}, kWeight);
     lw.down_proj = bind.require(p + "mlp.down_proj.weight", Shape{hidden, inter}, kWeight);
   }
-  Tensor final_norm = bind.require("model.norm.weight", Shape{hidden});
+  Tensor final_norm;
+  if (last) final_norm = bind.require("model.norm.weight", Shape{hidden});
 
   // Tied embeddings: the LM head IS embed_tokens — the same handle, never a
   // copy. A tied checkpoint may still carry an lm_head.weight (some exporters
@@ -312,7 +338,9 @@ Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, Communi
   Tensor lm_head;
   const std::string lm_head_name = "lm_head.weight";
   const Shape lm_head_shape{shard.vocab.size(), hidden};
-  if (!cfg.tie_word_embeddings) {
+  if (!last) {
+    // No LM head here; a stray lm_head.weight is left for reject_unused.
+  } else if (!cfg.tie_word_embeddings) {
     lm_head = bind.require(lm_head_name, lm_head_shape, kWeight);
   } else {
     lm_head = shard.vocab.size() == cfg.vocab_size
@@ -341,7 +369,7 @@ Model::Model(ModelConfig cfg, Weights weights, std::int64_t max_seq_len, Communi
   // as rotary_emb.inv_freq — this engine computes RoPE from rope_theta.
   bind.reject_unused();
 
-  impl_ = std::make_unique<Impl>(std::move(cfg), seq_len, shard, comm);
+  impl_ = std::make_unique<Impl>(std::move(cfg), seq_len, shard, comm, pipe, layer_range);
   if (comm != nullptr) {
     for (const RankShard& r : plan_tensor_parallel(impl_->config, comm->size())) {
       impl_->vocab_counts.push_back(r.vocab.size());
@@ -365,16 +393,35 @@ namespace {
 /// lm_head.weight. Untied, lm_head is required; tied, a stray copy is
 /// converted too, so the constructor still finds it equal to the converted
 /// embed_tokens.
+///
+/// A pipeline stage's weights (stage_weights) hold some layers only, and the
+/// embedding only where the stage uses it: when the weights hold no layer at
+/// all of some index (no input_layernorm), or no embedding but some layer,
+/// those are skipped, and so is an untied LM head without the final norm. A
+/// layer that is there in part is still checked whole.
 std::vector<std::string> replaced_weight_names(const Weights& weights, const ModelConfig& cfg) {
-  std::vector<std::string> names = {"model.embed_tokens.weight"};
+  std::vector<std::string> names;
+  bool any_layer = false;
+  for (std::int64_t i = 0; i < cfg.num_hidden_layers && !any_layer; ++i) {
+    any_layer = weights.has("model.layers." + std::to_string(i) + ".input_layernorm.weight");
+  }
+  if (!any_layer || weights.has("model.embed_tokens.weight")) {
+    names.push_back("model.embed_tokens.weight");
+  }
   for (std::int64_t i = 0; i < cfg.num_hidden_layers; ++i) {
     const std::string p = "model.layers." + std::to_string(i) + ".";
+    if (any_layer && !weights.has(p + "input_layernorm.weight")) continue;
     for (const char* proj : {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
                              "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"}) {
       names.push_back(p + proj + ".weight");
     }
   }
-  if (!cfg.tie_word_embeddings || weights.has("lm_head.weight")) names.push_back("lm_head.weight");
+  // Untied, the LM head is required where the final norm is: everywhere but
+  // a pipeline stage before the last.
+  if ((!cfg.tie_word_embeddings && weights.has("model.norm.weight")) ||
+      weights.has("lm_head.weight")) {
+    names.push_back("lm_head.weight");
+  }
   // A missing tensor is reported before anything is replaced.
   for (const std::string& name : names) weights.get(name);
   return names;
@@ -455,6 +502,35 @@ Model Model::from_dir(const std::filesystem::path& model_dir, std::int64_t max_s
   return Model(std::move(cfg), std::move(weights), max_seq_len, comm);
 }
 
+Model Model::from_dir(const std::filesystem::path& model_dir, std::int64_t max_seq_len,
+                      DType weight_dtype, ParallelGroups groups) {
+  if (weight_dtype != DType::F32 && weight_dtype != DType::BF16 && weight_dtype != DType::Q8_0) {
+    bad_argument("from_dir: weight_dtype must be f32, bf16 or q8_0, got " +
+                 std::string(dtype_name(weight_dtype)));
+  }
+  ModelConfig cfg = ModelConfig::from_json_file(model_dir / "config.json");
+  check_config(cfg);
+  checked_max_seq_len(cfg, max_seq_len);
+  // Both plans before the read, so a grid the model cannot split fails at once.
+  RankShard shard = whole_model(cfg);
+  if (groups.tensor != nullptr) {
+    shard = plan_tensor_parallel(cfg, groups.tensor->size())[static_cast<std::size_t>(
+        groups.tensor->rank())];
+  }
+  Weights weights = load_checkpoint(model_dir);
+  if (groups.pipeline != nullptr) {
+    const int stage = groups.pipeline->rank();
+    const int stages = groups.pipeline->size();
+    weights = stage_weights(weights, cfg,
+                            plan_pipeline(cfg, stages)[static_cast<std::size_t>(stage)], stage,
+                            stages);
+  }
+  if (groups.tensor != nullptr) weights = shard_weights(weights, cfg, shard);
+  if (weight_dtype == DType::BF16) convert_weights_bf16(weights, cfg);
+  if (weight_dtype == DType::Q8_0) quantize_weights_q8_0(weights, cfg);
+  return Model(std::move(cfg), std::move(weights), max_seq_len, groups);
+}
+
 std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std::int64_t start_pos) {
   Impl& m = *impl_;
   const ModelConfig& cfg = m.config;
@@ -493,18 +569,11 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
   m.arena.reset();
   model_detail::Scratch s = model_detail::carve(m.arena, m.dims, n);
   for (std::int64_t t = 0; t < n; ++t) s.positions[t] = start_pos + t;
-  const std::span<const std::int64_t> positions(s.positions, static_cast<std::size_t>(n));
 
-  const std::int64_t len = start_pos + n;
   const std::int64_t n_layers = cfg.num_hidden_layers;
   // This rank's heads: all of them without tensor parallelism.
   const std::int64_t q_dim = m.shard.q_heads.size() * cfg.head_dim;
   const std::int64_t kv_heads_here = m.shard.kv_heads.size();
-  const Shape kv_rows{n, kv_heads_here * cfg.head_dim};
-  const Shape kv_heads{n, kv_heads_here, cfg.head_dim};
-  // matmul sees q and the attention output as [n, n_heads * head_dim] rows.
-  Tensor q_rows = s.q.reshape(Shape{n, q_dim});
-  const Tensor attn_rows = s.attn.reshape(Shape{n, q_dim});
   // A row-parallel projection's output is this rank's partial sum; the
   // allreduce makes it the whole sum on every rank.
   const auto reduce = [&](Tensor& t) {
@@ -521,45 +590,92 @@ std::span<const float> Model::forward(std::span<const std::int32_t> tokens, std:
     reduce(out);
   };
 
-  ops::embedding(m.embed_tokens, tokens, s.h);
-  for (std::int64_t l = 0; l < n_layers; ++l) {
-    // The input to layer l; for l = 0 that is the embedding output.
-    if (m.hook) m.hook(l, s.h);
-    const LayerWeights& lw = m.layers[static_cast<std::size_t>(l)];
+  // Rows [r0, r1) of the pass through this stage's layers: the whole pass
+  // without micro-batches, one micro-batch with them. Each buffer is the
+  // same rows of the pass's scratch, so a micro-batch computes what a
+  // forward() of just those tokens at start_pos + r0 would.
+  const auto run_layers = [&](std::int64_t r0, std::int64_t r1) {
+    const std::int64_t rows = r1 - r0;
+    const std::int64_t pos0 = start_pos + r0;
+    const std::int64_t len = start_pos + r1;
+    const std::span<const std::int64_t> positions(s.positions + r0, static_cast<std::size_t>(rows));
+    Tensor h = s.h.slice(0, r0, rows);
+    Tensor x = s.x.slice(0, r0, rows);
+    Tensor q = s.q.slice(0, r0, rows);
+    Tensor attn = s.attn.slice(0, r0, rows);
+    Tensor gate = s.gate.slice(0, r0, rows);
+    Tensor up = s.up.slice(0, r0, rows);
+    const Shape kv_rows{rows, kv_heads_here * cfg.head_dim};
+    const Shape kv_heads{rows, kv_heads_here, cfg.head_dim};
+    // matmul sees q and the attention output as [rows, n_heads * head_dim].
+    Tensor q_rows = q.reshape(Shape{rows, q_dim});
+    const Tensor attn_rows = attn.reshape(Shape{rows, q_dim});
+    for (std::int64_t l = m.layer_range.begin; l < m.layer_range.end; ++l) {
+      // The input to layer l; for l = 0 that is the embedding output.
+      if (m.hook) m.hook(l, h);
+      const std::int64_t cl = l - m.layer_range.begin;  // this stage's cache layer
+      const LayerWeights& lw = m.layers[static_cast<std::size_t>(cl)];
 
-    // ---- attention block ----
-    ops::rmsnorm(s.h, lw.input_norm, cfg.rms_norm_eps, s.x);
-    ops::matmul(s.x, lw.q_proj, q_rows);
-    Tensor k_new = Tensor::wrap(cache.k_slot(l, start_pos), kv_rows);
-    Tensor v_new = Tensor::wrap(cache.v_slot(l, start_pos), kv_rows);
-    ops::matmul(s.x, lw.k_proj, k_new);
-    ops::matmul(s.x, lw.v_proj, v_new);
-    Tensor k_rot = k_new.reshape(kv_heads);
-    ops::rope(s.q, &k_rot, positions, cfg.rope_theta);
-    ops::attention(s.q, cache.k(l, len), cache.v(l, len), start_pos, m.attention_scale, s.attn);
-    row_parallel(attn_rows, lw.o_proj, s.x);
-    ops::add(s.h, s.x, s.h);
+      // ---- attention block ----
+      ops::rmsnorm(h, lw.input_norm, cfg.rms_norm_eps, x);
+      ops::matmul(x, lw.q_proj, q_rows);
+      Tensor k_new = Tensor::wrap(cache.k_slot(cl, pos0), kv_rows);
+      Tensor v_new = Tensor::wrap(cache.v_slot(cl, pos0), kv_rows);
+      ops::matmul(x, lw.k_proj, k_new);
+      ops::matmul(x, lw.v_proj, v_new);
+      Tensor k_rot = k_new.reshape(kv_heads);
+      ops::rope(q, &k_rot, positions, cfg.rope_theta);
+      ops::attention(q, cache.k(cl, len), cache.v(cl, len), pos0, m.attention_scale, attn);
+      row_parallel(attn_rows, lw.o_proj, x);
+      ops::add(h, x, h);
 
-    // ---- MLP block (SwiGLU) ----
-    ops::rmsnorm(s.h, lw.post_norm, cfg.rms_norm_eps, s.x);
-    ops::matmul(s.x, lw.gate_proj, s.gate);
-    ops::matmul(s.x, lw.up_proj, s.up);
-    ops::silu_mul(s.gate, s.up, s.gate);
-    row_parallel(s.gate, lw.down_proj, s.x);
-    ops::add(s.h, s.x, s.h);
+      // ---- MLP block (SwiGLU) ----
+      ops::rmsnorm(h, lw.post_norm, cfg.rms_norm_eps, x);
+      ops::matmul(x, lw.gate_proj, gate);
+      ops::matmul(x, lw.up_proj, up);
+      ops::silu_mul(gate, up, gate);
+      row_parallel(gate, lw.down_proj, x);
+      ops::add(h, x, h);
+    }
+  };
+
+  // Micro-batches only pay with a pipeline; without one a pass is one batch.
+  const std::int64_t batches =
+      m.pipe == nullptr ? 1 : std::min<std::int64_t>(std::max(m.microbatches, 1), n);
+  const int stage = m.pipe == nullptr ? 0 : m.pipe->rank();
+  for (std::int64_t j = 0; j < batches; ++j) {
+    const std::int64_t r0 = chunk_begin(n, 1, batches, j);
+    const std::int64_t r1 = chunk_begin(n, 1, batches, j + 1);
+    Tensor h = s.h.slice(0, r0, r1 - r0);
+    if (m.first_stage()) {
+      ops::embedding(m.embed_tokens, tokens.subspan(static_cast<std::size_t>(r0),
+                                                    static_cast<std::size_t>(r1 - r0)),
+                     h);
+    } else {
+      m.pipe->recv(h.f32(), h.numel(), stage - 1);
+    }
+    run_layers(r0, r1);
+    if (!m.last_stage()) m.pipe->send(h.f32(), h.numel(), stage + 1);
   }
-  cache.set_seq_len(len);
+  cache.set_seq_len(start_pos + n);
 
-  // Every row is normed, because the hook sees all of them; only the last
-  // row goes through the LM head.
-  ops::rmsnorm(s.h, m.final_norm, cfg.rms_norm_eps, s.h);
-  if (m.hook) m.hook(n_layers, s.h);
-  ops::matmul(s.h.slice(0, n - 1, 1), m.lm_head, s.logits_shard);
-  // A rank that holds the whole vocabulary (world 1) already has every
-  // logit: its shard is the logits buffer itself, and gathering a buffer
-  // into itself is an aliased send and receive, which MPI forbids.
-  if (m.comm != nullptr && s.logits_shard.f32() != s.logits.f32()) {
-    m.comm->allgatherv(s.logits_shard.f32(), s.logits.f32(), m.vocab_counts, m.vocab_displs);
+  if (m.last_stage()) {
+    // Every row is normed, because the hook sees all of them; only the last
+    // row goes through the LM head.
+    ops::rmsnorm(s.h, m.final_norm, cfg.rms_norm_eps, s.h);
+    if (m.hook) m.hook(n_layers, s.h);
+    ops::matmul(s.h.slice(0, n - 1, 1), m.lm_head, s.logits_shard);
+    // A rank that holds the whole vocabulary (world 1) already has every
+    // logit: its shard is the logits buffer itself, and gathering a buffer
+    // into itself is an aliased send and receive, which MPI forbids.
+    if (m.comm != nullptr && s.logits_shard.f32() != s.logits.f32()) {
+      m.comm->allgatherv(s.logits_shard.f32(), s.logits.f32(), m.vocab_counts, m.vocab_displs);
+    }
+  }
+  // The last stage's logits, to every stage: the same bytes on every rank.
+  if (m.pipe != nullptr && m.pipe->size() > 1) {
+    m.pipe->broadcast(s.logits.f32(), cfg.vocab_size * static_cast<std::int64_t>(sizeof(float)),
+                      m.pipe->size() - 1);
   }
   return {s.logits.f32(), static_cast<std::size_t>(cfg.vocab_size)};
 }
@@ -569,6 +685,14 @@ const ModelConfig& Model::config() const { return impl_->config; }
 const RankShard& Model::shard() const { return impl_->shard; }
 
 Communicator* Model::communicator() const { return impl_->comm; }
+
+Communicator* Model::pipeline_communicator() const { return impl_->pipe; }
+
+const ShardRange& Model::layers() const { return impl_->layer_range; }
+
+void Model::set_pipeline_microbatches(int m) { impl_->microbatches = std::max(m, 1); }
+
+int Model::pipeline_microbatches() const { return impl_->microbatches; }
 
 KVCache& Model::kv_cache() { return impl_->cache; }
 

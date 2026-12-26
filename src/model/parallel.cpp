@@ -18,6 +18,14 @@ namespace minillm {
 
 Communicator::~Communicator() = default;
 
+void Communicator::send(const float*, std::int64_t, int) {
+  throw std::logic_error("Communicator: this communicator has no point-to-point send");
+}
+
+void Communicator::recv(float*, std::int64_t, int) {
+  throw std::logic_error("Communicator: this communicator has no point-to-point recv");
+}
+
 namespace {
 
 [[noreturn]] void bad_plan(const std::string& message) {
@@ -210,6 +218,7 @@ Weights shard_weights(const Weights& full, const ModelConfig& cfg, const RankSha
     const std::string gate = p + "mlp.gate_proj.weight";
     const std::string up = p + "mlp.up_proj.weight";
     const std::string down = p + "mlp.down_proj.weight";
+    if (!full.has(q)) continue;  // not this pipeline stage's layer
     take(q, rows(q, full.get(q), shard.q_heads, hd));
     take(k, rows(k, full.get(k), shard.kv_heads, hd));
     take(v, rows(v, full.get(v), shard.kv_heads, hd));
@@ -226,6 +235,92 @@ Weights shard_weights(const Weights& full, const ModelConfig& cfg, const RankSha
   }
   for (const std::string& name : full.names()) {
     if (!out.has(name)) out.insert(name, full.get(name));
+  }
+  return out;
+}
+
+std::vector<ShardRange> plan_pipeline(const ModelConfig& cfg, int stages) {
+  cfg.validate();
+  const std::int64_t L = cfg.num_hidden_layers;
+  if (stages < 1 || stages > L) {
+    throw std::invalid_argument("plan_pipeline: stages must be in [1, " + std::to_string(L) +
+                                "] (num_hidden_layers), got " + std::to_string(stages));
+  }
+  // Weights a decode step reads, in units of one layer's projections.
+  const double h = static_cast<double>(cfg.hidden_size);
+  const double layer = 2.0 * h * static_cast<double>(cfg.q_dim()) +
+                       2.0 * h * static_cast<double>(cfg.kv_dim()) +
+                       3.0 * h * static_cast<double>(cfg.intermediate_size);
+  const double head = static_cast<double>(cfg.vocab_size) * h / layer;
+  const auto S = static_cast<std::size_t>(stages);
+  const auto n = static_cast<std::size_t>(L);
+  // best[k][e]: the least largest cost splitting layers [0, e) into k stages,
+  // the k-th ending at e; from[k][e] where that stage begins.
+  constexpr double kInf = 1e300;
+  std::vector<std::vector<double>> best(S + 1, std::vector<double>(n + 1, kInf));
+  std::vector<std::vector<std::size_t>> from(S + 1, std::vector<std::size_t>(n + 1, 0));
+  best[0][0] = 0.0;
+  for (std::size_t k = 1; k <= S; ++k) {
+    for (std::size_t e = k; e <= n; ++e) {
+      const double extra = (k == S && e == n) ? head : 0.0;
+      // Later begins first, and only a strictly better cost replaces: on a
+      // tie the stage stays short, so earlier stages stay large.
+      for (std::size_t b = e; b-- > k - 1;) {
+        if (best[k - 1][b] >= kInf) continue;
+        const double c = std::max(best[k - 1][b], static_cast<double>(e - b) + extra);
+        if (c < best[k][e]) {
+          best[k][e] = c;
+          from[k][e] = b;
+        }
+      }
+    }
+  }
+  std::vector<ShardRange> plan(S);
+  std::size_t end = n;
+  for (std::size_t k = S; k >= 1; --k) {
+    const std::size_t begin = from[k][end];
+    plan[k - 1] = {static_cast<std::int64_t>(begin), static_cast<std::int64_t>(end)};
+    end = begin;
+  }
+  return plan;
+}
+
+GridPosition grid_position(int world_rank, int tp, int stages) {
+  if (tp < 1 || stages < 1 || world_rank < 0 || world_rank >= tp * stages) {
+    throw std::invalid_argument("grid_position: rank " + std::to_string(world_rank) +
+                                " is not in a grid of " + std::to_string(tp) + " x " +
+                                std::to_string(stages) + " ranks");
+  }
+  return {world_rank / tp, world_rank % tp};
+}
+
+Weights stage_weights(const Weights& full, const ModelConfig& cfg, ShardRange layers, int stage,
+                      int stages) {
+  if (stages < 1 || stage < 0 || stage >= stages || layers.begin < 0 ||
+      layers.end > cfg.num_hidden_layers || layers.size() < 1) {
+    throw std::invalid_argument("stage_weights: stage " + std::to_string(stage) + " of " +
+                                std::to_string(stages) + " with layers [" +
+                                std::to_string(layers.begin) + ", " + std::to_string(layers.end) +
+                                ") does not fit the model");
+  }
+  const bool first = stage == 0;
+  const bool last = stage == stages - 1;
+  Weights out;
+  const std::string prefix = "model.layers.";
+  for (const std::string& name : full.names()) {
+    bool keep = false;
+    if (name.compare(0, prefix.size(), prefix) == 0) {
+      const std::size_t dot = name.find('.', prefix.size());
+      const std::int64_t i = std::stoll(name.substr(prefix.size(), dot - prefix.size()));
+      keep = i >= layers.begin && i < layers.end;
+    } else if (name == "model.embed_tokens.weight") {
+      keep = first || (last && cfg.tie_word_embeddings);
+    } else if (name == "model.norm.weight" || name == "lm_head.weight") {
+      keep = last;
+    } else {
+      keep = true;  // unknown: passed through, for the constructor to reject
+    }
+    if (keep) out.insert(name, full.get(name));
   }
   return out;
 }

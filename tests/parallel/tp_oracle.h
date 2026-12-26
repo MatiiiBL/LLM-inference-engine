@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <span>
 #include <string>
 #include <system_error>
@@ -395,6 +396,105 @@ inline double kl_divergence(std::span<const float> p_logits, std::span<const flo
     kl += std::exp(log_p) * (log_p - (q_logits[i] - lq));
   }
   return kl;
+}
+
+// ---- pipeline parallelism (docs/pipeline.md) -------------------------------
+
+/// This rank's SmolLM2 model in a TP x PP grid: its stage of `pp`, cut to its
+/// shard of `tp` (nullptr: no tensor parallelism), as from_dir does.
+inline Model smollm2_grid_rank(const Format& format, Communicator* tp, Communicator& pp,
+                               std::int64_t max_seq_len = kMaxSeq) {
+  const ModelConfig& cfg = smollm2_config();
+  const ShardRange layers = plan_pipeline(cfg, pp.size())[static_cast<std::size_t>(pp.rank())];
+  Weights w = stage_weights(smollm2_weights(), cfg, layers, pp.rank(), pp.size());
+  if (tp != nullptr) {
+    w = shard_weights(w, cfg,
+                      plan_tensor_parallel(cfg, tp->size())[static_cast<std::size_t>(tp->rank())]);
+  }
+  if (format.dtype == DType::BF16) convert_weights_bf16(w, cfg);
+  if (format.dtype == DType::Q8_0) quantize_weights_q8_0(w, cfg);
+  return Model(cfg, std::move(w), max_seq_len, ParallelGroups{tp, &pp});
+}
+
+/// What one pipeline stage sees of a prefill: the hidden states its hook
+/// fires for (its layers' inputs, and the final norm's output on the last
+/// stage), by index, and the logits every stage returns.
+struct StagePass {
+  std::map<std::int64_t, Tensor> hidden;
+  std::vector<float> logits;
+};
+
+inline StagePass record_stage_prefill(Model& model, std::span<const std::int32_t> ids) {
+  StagePass pass;
+  model.reset();
+  model.set_hidden_state_hook([&](std::int64_t i, const Tensor& hidden) {
+    pass.hidden.emplace(i, hidden.copy_contiguous());
+  });
+  const std::span<const float> logits = model.forward(ids, 0);
+  pass.logits.assign(logits.begin(), logits.end());
+  model.set_hidden_state_hook({});
+  return pass;
+}
+
+/// A stage's hidden states (whichever it has) and the logits against the
+/// oracle, at the single-process tolerances.
+inline void check_stage_pass_against_oracle(const StagePass& pass, int p, const Format& format,
+                                            const std::string& label) {
+  for (const auto& [j, actual] : pass.hidden) {
+    const Tensor expected =
+        oracle_npy(prompt_file(p, "hidden_" + std::to_string(j), format.section)).to_tensor();
+    assert_allclose(actual, expected, tol::kHiddenState,
+                    label + ": hidden state " + std::to_string(j));
+  }
+  const std::int64_t vocab = smollm2_config().vocab_size;
+  const std::vector<float> all = oracle_npy(prompt_file(p, "logits", format.section)).as_f32();
+  const auto n = static_cast<std::int64_t>(all.size()) / vocab;
+  const std::span<const float> last(all.data() + (n - 1) * vocab, static_cast<std::size_t>(vocab));
+  assert_allclose(pass.logits, last, tol::kLogits, label + ": last-row logits");
+}
+
+struct StageResults {
+  std::vector<StagePass> prefills;                ///< one per prompts_to_check()
+  std::vector<std::vector<std::int32_t>> greedy;  ///< one per prompts_to_check()
+};
+
+/// Collective over the whole grid, like run_oracle_workload.
+inline StageResults run_stage_workload(Model& model, const Format& format) {
+  StageResults out;
+  for (const int p : prompts_to_check()) {
+    const std::vector<std::int32_t> ids = prompt_ids(p, format.section);
+    out.prefills.push_back(record_stage_prefill(model, ids));
+    out.greedy.push_back(greedy(model, ids, greedy_tokens_to_check()));
+  }
+  return out;
+}
+
+inline void check_stage_results(const StageResults& r, const Format& format,
+                                const std::string& label) {
+  const std::vector<int> prompts = prompts_to_check();
+  REQUIRE(r.prefills.size() == prompts.size());
+  for (std::size_t i = 0; i < prompts.size(); ++i) {
+    const int p = prompts[i];
+    const std::string where = label + " " + format.name + " p" + std::to_string(p);
+    check_stage_pass_against_oracle(r.prefills[i], p, format, where);
+    assert_equal(r.greedy[i], oracle_greedy(p, format, greedy_tokens_to_check()),
+                 where + " greedy ids");
+  }
+}
+
+/// FNV-1a over a stage's hidden states (with their indices) and logits.
+inline std::uint64_t fingerprint(const StagePass& pass) {
+  std::uint64_t h = 1469598103934665603ull;
+  const auto mix = [&](const void* data, std::size_t bytes) {
+    const auto* q = static_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < bytes; ++i) h = (h ^ q[i]) * 1099511628211ull;
+  };
+  for (const auto& [j, t] : pass.hidden) {
+    mix(&j, sizeof(j));
+    mix(t.data(), t.nbytes());
+  }
+  mix(pass.logits.data(), pass.logits.size() * sizeof(float));
+  return h;
 }
 
 }  // namespace minillm::test::tp

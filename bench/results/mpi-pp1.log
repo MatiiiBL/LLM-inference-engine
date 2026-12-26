@@ -1,0 +1,416 @@
+# Mon Dec 21 10:24:45 EST 2026 arm64 Apple M4
+mpirun (Open MPI) 5.0.11
+af28ae6
+10:24:45 np=1 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round1 (load { 2.18 1.87 1.56 })
+minillm_mpi_bench: grid 1 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 533 MB
+10:24:49 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round1 (load { 2.41 1.92 1.58 })
+minillm_mpi_bench: grid 2 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 774 MB
+10:24:52 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round1 (load { 2.41 1.92 1.58 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 554 MB
+10:24:56 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round1 (load { 2.45 1.93 1.59 })
+minillm_mpi_bench: grid 4 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 641 MB
+10:24:59 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round1 (load { 2.98 2.05 1.63 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:25:02 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label pp-round1 (load { 2.98 2.05 1.63 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:25:07 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round1 (load { 3.14 2.10 1.65 })
+minillm_mpi_bench: grid 4 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 450 MB
+10:25:13 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label pp-round1 (load { 3.69 2.23 1.70 })
+minillm_mpi_bench: grid 2 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 549 MB
+10:25:20 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --label pp-round1 (load { 4.95 2.55 1.82 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 529 MB
+10:25:31 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --label pp-round2 (load { 5.58 2.76 1.90 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:25:41 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label pp-round2 (load { 6.19 2.99 1.99 })
+minillm_mpi_bench: grid 2 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 550 MB
+10:25:48 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round2 (load { 6.57 3.12 2.04 })
+minillm_mpi_bench: grid 4 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 559 MB
+10:25:54 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label pp-round2 (load { 7.17 3.36 2.14 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:25:59 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round2 (load { 7.16 3.42 2.17 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:26:03 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round2 (load { 7.16 3.42 2.17 })
+minillm_mpi_bench: grid 4 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 640 MB
+10:26:05 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round2 (load { 6.98 3.45 2.18 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 559 MB
+10:26:10 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round2 (load { 6.83 3.47 2.20 })
+minillm_mpi_bench: grid 2 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 775 MB
+10:26:13 np=1 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round2 (load { 6.83 3.47 2.20 })
+minillm_mpi_bench: grid 1 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 533 MB
+10:26:17 np=1 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round3 (load { 6.44 3.45 2.20 })
+minillm_mpi_bench: grid 1 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 533 MB
+10:26:21 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round3 (load { 6.08 3.42 2.20 })
+minillm_mpi_bench: grid 2 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 774 MB
+10:26:24 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round3 (load { 5.92 3.43 2.21 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 559 MB
+10:26:28 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round3 (load { 5.92 3.43 2.21 })
+minillm_mpi_bench: grid 4 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 641 MB
+10:26:31 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round3 (load { 5.76 3.44 2.22 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:26:34 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label pp-round3 (load { 5.78 3.48 2.24 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 530 MB
+10:26:39 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round3 (load { 5.72 3.51 2.26 })
+minillm_mpi_bench: grid 4 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 457 MB
+10:26:46 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label pp-round3 (load { 6.14 3.63 2.31 })
+minillm_mpi_bench: grid 2 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 390 MB
+10:26:54 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --label pp-round3 (load { 6.43 3.78 2.37 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:27:05 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --label pp-round4 (load { 6.98 3.98 2.46 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 339 MB
+10:27:16 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label pp-round4 (load { 7.29 4.15 2.54 })
+minillm_mpi_bench: grid 2 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 534 MB
+10:27:23 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round4 (load { 7.34 4.21 2.57 })
+minillm_mpi_bench: grid 4 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 383 MB
+10:27:28 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label pp-round4 (load { 7.40 4.27 2.60 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:27:34 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round4 (load { 6.65 4.21 2.60 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 645 MB
+10:27:37 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round4 (load { 6.65 4.21 2.60 })
+minillm_mpi_bench: grid 4 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 641 MB
+10:27:40 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round4 (load { 6.44 4.21 2.61 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 559 MB
+10:27:44 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round4 (load { 6.08 4.17 2.60 })
+minillm_mpi_bench: grid 2 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 774 MB
+10:27:47 np=1 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round4 (load { 6.08 4.17 2.60 })
+minillm_mpi_bench: grid 1 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 533 MB
+10:27:51 np=1 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round5 (load { 5.76 4.14 2.60 })
+minillm_mpi_bench: grid 1 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 533 MB
+10:27:55 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round5 (load { 5.38 4.08 2.59 })
+minillm_mpi_bench: grid 2 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 774 MB
+10:27:58 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round5 (load { 5.38 4.08 2.59 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 559 MB
+10:28:02 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 1 --label pp-round5 (load { 5.10 4.05 2.58 })
+minillm_mpi_bench: grid 4 TP x 1 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 30), rss max 641 MB
+10:28:05 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round5 (load { 5.02 4.05 2.59 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 644 MB
+10:28:08 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label pp-round5 (load { 5.02 4.05 2.59 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:28:13 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label pp-round5 (load { 5.01 4.06 2.61 })
+minillm_mpi_bench: grid 4 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 454 MB
+10:28:19 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label pp-round5 (load { 6.65 4.45 2.76 })
+minillm_mpi_bench: grid 2 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 547 MB
+10:28:27 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --label pp-round5 (load { 6.76 4.51 2.79 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 526 MB
+10:28:37 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label lg-round1 (load { 7.18 4.68 2.87 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 559 MB
+10:28:42 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --logits-rank0 --label lg-round1 (load { 7.00 4.68 2.88 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 19), rss max 559 MB
+10:28:46 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label lg-round1 (load { 6.68 4.65 2.88 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:28:51 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --logits-rank0 --label lg-round1 (load { 6.63 4.68 2.90 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 10), rss max 530 MB
+10:28:57 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label lg-round1 (load { 6.50 4.68 2.91 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:29:00 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --logits-rank0 --label lg-round1 (load { 6.30 4.67 2.92 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 19), rss max 643 MB
+10:29:03 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --label lg-round1 (load { 6.30 4.67 2.92 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 527 MB
+10:29:14 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --logits-rank0 --label lg-round1 (load { 6.75 4.85 3.01 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 5), rss max 526 MB
+10:29:27 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label lg-round2 (load { 7.26 5.02 3.09 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 559 MB
+10:29:31 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --logits-rank0 --label lg-round2 (load { 6.92 4.98 3.09 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 19), rss max 559 MB
+10:29:36 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label lg-round2 (load { 6.60 4.95 3.09 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:29:41 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --logits-rank0 --label lg-round2 (load { 6.48 4.95 3.10 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 10), rss max 528 MB
+10:29:47 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label lg-round2 (load { 6.44 4.97 3.12 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 646 MB
+10:29:50 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --logits-rank0 --label lg-round2 (load { 6.48 5.00 3.14 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 19), rss max 645 MB
+10:29:54 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --label lg-round2 (load { 6.48 5.00 3.14 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 366 MB
+10:30:05 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --logits-rank0 --label lg-round2 (load { 7.33 5.26 3.27 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 5), rss max 323 MB
+10:30:17 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label lg-round3 (load { 7.88 5.45 3.36 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 559 MB
+10:30:21 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --logits-rank0 --label lg-round3 (load { 7.57 5.43 3.36 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 19), rss max 559 MB
+10:30:26 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label lg-round3 (load { 7.21 5.39 3.36 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:30:31 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --logits-rank0 --label lg-round3 (load { 6.95 5.36 3.36 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 10), rss max 529 MB
+10:30:36 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label lg-round3 (load { 6.95 5.39 3.38 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:30:40 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --logits-rank0 --label lg-round3 (load { 6.88 5.40 3.40 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 19), rss max 643 MB
+10:30:44 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --label lg-round3 (load { 6.88 5.40 3.40 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 353 MB
+10:30:56 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --logits-rank0 --label lg-round3 (load { 7.98 5.71 3.54 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 5), rss max 311 MB
+10:31:08 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label lg-round4 (load { 8.06 5.80 3.60 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 559 MB
+10:31:12 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --logits-rank0 --label lg-round4 (load { 7.58 5.73 3.59 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 19), rss max 559 MB
+10:31:17 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label lg-round4 (load { 7.13 5.67 3.58 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 530 MB
+10:31:23 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --logits-rank0 --label lg-round4 (load { 7.04 5.68 3.59 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 10), rss max 529 MB
+10:31:29 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label lg-round4 (load { 6.81 5.67 3.62 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:31:33 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --logits-rank0 --label lg-round4 (load { 6.81 5.67 3.62 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 19), rss max 646 MB
+10:31:37 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --label lg-round4 (load { 6.75 5.68 3.63 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 364 MB
+10:31:49 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --logits-rank0 --label lg-round4 (load { 7.48 5.89 3.74 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 5), rss max 294 MB
+10:32:01 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label lg-round5 (load { 7.87 6.02 3.81 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 559 MB
+10:32:05 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --logits-rank0 --label lg-round5 (load { 7.48 5.97 3.81 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 19), rss max 559 MB
+10:32:10 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --label lg-round5 (load { 7.36 5.97 3.82 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 530 MB
+10:32:16 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --logits-rank0 --label lg-round5 (load { 7.17 5.96 3.83 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 10), rss max 530 MB
+10:32:22 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --label lg-round5 (load { 7.24 5.99 3.85 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:32:26 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --logits-rank0 --label lg-round5 (load { 7.14 5.99 3.86 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 19), rss max 643 MB
+10:32:30 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --label lg-round5 (load { 7.13 6.01 3.88 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 527 MB
+10:32:41 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --logits-rank0 --label lg-round5 (load { 7.26 6.07 3.93 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits rank0, rank 0 holds layers [0, 5), rss max 528 MB
+# Mon Dec 21 10:32:52 EST 2026 arm64 Apple M4
+mpirun (Open MPI) 5.0.11
+af28ae6
+10:32:52 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 7.38 6.13 3.98 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 558 MB
+10:32:55 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 7.02 6.08 3.97 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:32:57 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 7.02 6.08 3.97 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:32:59 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 7.02 6.08 3.97 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:33:01 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.78 6.05 3.97 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:33:02 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.78 6.05 3.97 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:33:05 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.64 6.03 3.98 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:33:07 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.64 6.03 3.98 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:33:09 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.43 6.00 3.98 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 10), rss max 531 MB
+10:33:11 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.43 6.00 3.98 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 10), rss max 532 MB
+10:33:13 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.43 6.00 3.98 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 644 MB
+10:33:15 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.31 5.98 3.98 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:33:17 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.31 5.98 3.98 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:33:18 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.31 5.98 3.98 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 646 MB
+10:33:20 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.13 5.95 3.98 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:33:22 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.13 5.95 3.98 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 526 MB
+10:33:27 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.44 6.01 4.02 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 5), rss max 526 MB
+10:33:30 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.56 6.05 4.04 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 5), rss max 527 MB
+10:33:33 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.56 6.05 4.04 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 5), rss max 527 MB
+10:33:36 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round1 (load { 6.68 6.08 4.06 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:33:38 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 6.68 6.08 4.06 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:33:46 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 6.04 5.96 4.04 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:33:53 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.79 5.91 4.04 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:33:59 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.57 5.86 4.03 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:34:05 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.17 5.77 4.02 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:34:11 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.00 5.72 4.01 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 537 MB
+10:34:20 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 4.92 5.68 4.02 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 10), rss max 537 MB
+10:34:28 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 4.93 5.67 4.02 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 10), rss max 539 MB
+10:34:33 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 4.93 5.66 4.03 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 10), rss max 537 MB
+10:34:39 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.02 5.66 4.04 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 10), rss max 538 MB
+10:34:43 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.02 5.65 4.05 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:34:49 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.09 5.65 4.06 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 653 MB
+10:34:55 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.01 5.62 4.06 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:34:59 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.00 5.61 4.07 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 653 MB
+10:35:04 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.00 5.61 4.07 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:35:09 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.24 5.65 4.09 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 527 MB
+10:35:25 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 5.92 5.77 4.17 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 5), rss max 524 MB
+10:35:35 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 6.32 5.86 4.22 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 5), rss max 527 MB
+10:35:43 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 6.45 5.89 4.24 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 5), rss max 527 MB
+10:35:48 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round1 (load { 6.58 5.93 4.26 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:35:54 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.77 5.98 4.29 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:35:56 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.39 5.91 4.28 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:35:58 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.39 5.91 4.28 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:36:00 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.36 5.91 4.29 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:36:02 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.36 5.91 4.29 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:36:04 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.36 5.91 4.29 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:36:06 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.25 5.90 4.29 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:36:09 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.25 5.90 4.29 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:36:11 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.07 5.87 4.29 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:36:13 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.07 5.87 4.29 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:36:14 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.07 5.87 4.29 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 645 MB
+10:36:16 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 5.98 5.85 4.29 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 644 MB
+10:36:18 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 5.98 5.85 4.29 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 646 MB
+10:36:20 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 5.82 5.82 4.29 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:36:21 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 5.82 5.82 4.29 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:36:23 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 5.82 5.82 4.29 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:36:28 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.00 5.86 4.31 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 5), rss max 527 MB
+10:36:31 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.24 5.91 4.34 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 5), rss max 524 MB
+10:36:34 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.46 5.96 4.36 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 5), rss max 526 MB
+10:36:37 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round2 (load { 6.46 5.96 4.36 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 5), rss max 524 MB
+10:36:40 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 6.74 6.03 4.40 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:36:48 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 6.44 5.98 4.39 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:36:55 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.91 5.88 4.37 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:37:01 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.60 5.81 4.36 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:37:07 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.39 5.77 4.35 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:37:12 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.20 5.72 4.34 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 538 MB
+10:37:23 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.32 5.73 4.36 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 10), rss max 538 MB
+10:37:31 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.36 5.72 4.37 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 10), rss max 537 MB
+10:37:37 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.25 5.69 4.37 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 10), rss max 537 MB
+10:37:43 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.47 5.73 4.39 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 10), rss max 537 MB
+10:37:48 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.43 5.72 4.40 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:37:55 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.53 5.73 4.41 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:38:00 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.49 5.72 4.42 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:38:05 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.45 5.70 4.42 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:38:10 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.41 5.69 4.42 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:38:15 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.30 5.66 4.42 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:38:31 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 5.96 5.79 4.49 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:38:41 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 6.36 5.88 4.53 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 5), rss max 527 MB
+10:38:49 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 6.49 5.92 4.55 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 5), rss max 526 MB
+10:38:55 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round2 (load { 6.61 5.95 4.57 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 5), rss max 528 MB
+10:39:00 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.60 5.97 4.60 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:39:02 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.60 5.97 4.60 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:39:04 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.60 5.97 4.60 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:39:06 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.31 5.92 4.59 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:39:08 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.31 5.92 4.59 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 563 MB
+10:39:10 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.21 5.90 4.59 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:39:13 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.21 5.90 4.59 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:39:15 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.27 5.92 4.60 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:39:17 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.27 5.92 4.60 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:39:19 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.27 5.92 4.60 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 10), rss max 529 MB
+10:39:21 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.09 5.89 4.60 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:39:23 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.09 5.89 4.60 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:39:25 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.16 5.91 4.61 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 644 MB
+10:39:27 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.16 5.91 4.61 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:39:29 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.16 5.91 4.61 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 643 MB
+10:39:31 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 1 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.15 5.91 4.62 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 392 MB
+10:39:37 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 2 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.54 5.99 4.66 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 5), rss max 526 MB
+10:39:40 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 4 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.89 6.08 4.69 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:39:43 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 8 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 6.89 6.08 4.69 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:39:46 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 16 --prompt-tokens 128 --decode-tokens 8 --label mb-round3 (load { 7.38 6.19 4.74 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:39:49 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 7.38 6.19 4.74 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 575 MB
+10:39:57 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 7.10 6.17 4.75 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:40:04 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 6.77 6.12 4.74 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:40:10 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 6.63 6.10 4.74 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:40:16 np=2 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 6.23 6.03 4.73 })
+minillm_mpi_bench: grid 1 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 574 MB
+10:40:21 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.97 5.98 4.72 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 10), rss max 537 MB
+10:40:32 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.83 5.95 4.73 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 10), rss max 537 MB
+10:40:40 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.70 5.91 4.73 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 10), rss max 537 MB
+10:40:47 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.64 5.90 4.73 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 10), rss max 539 MB
+10:40:52 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 4 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.51 5.87 4.73 })
+minillm_mpi_bench: grid 1 TP x 4 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 10), rss max 537 MB
+10:40:57 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.47 5.85 4.73 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:41:04 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.35 5.82 4.72 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:41:09 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.40 5.82 4.73 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 19), rss max 653 MB
+10:41:14 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.29 5.79 4.73 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 19), rss max 654 MB
+10:41:19 np=4 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 2 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.27 5.78 4.73 })
+minillm_mpi_bench: grid 2 TP x 2 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 19), rss max 653 MB
+10:41:24 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 1 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.16 5.75 4.72 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 1, logits broadcast, rank 0 holds layers [0, 5), rss max 333 MB
+10:41:40 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 2 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 5.98 5.90 4.80 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 2, logits broadcast, rank 0 holds layers [0, 5), rss max 527 MB
+10:41:51 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 4 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 6.29 5.96 4.83 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 4, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:41:59 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 8 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 6.43 6.00 4.85 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 8, logits broadcast, rank 0 holds layers [0, 5), rss max 525 MB
+10:42:05 np=8 build/mpi/bench/minillm_mpi_bench --mode model --threads 1 --grid --pp 8 --microbatches 16 --prompt-tokens 512 --decode-tokens 8 --label mb-round3 (load { 6.64 6.05 4.88 })
+minillm_mpi_bench: grid 1 TP x 8 stages, bf16, mb 16, logits broadcast, rank 0 holds layers [0, 5), rss max 526 MB

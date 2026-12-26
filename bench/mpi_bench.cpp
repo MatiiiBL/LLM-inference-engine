@@ -17,6 +17,15 @@
 //              slowest rank from the transfer itself; the barrier's own
 //              latency, measured idle once per run (barrier_us), is
 //              reported so it can be told apart from imbalance.
+//              --pp S runs a TP x PP grid instead (docs/pipeline.md): S
+//              pipeline stages of np / S tensor-parallel ranks each, with
+//              --microbatches M for the prefill; the line then also carries
+//              each rank's time in send and recv (recv includes waiting for
+//              the previous stage: the pipeline bubble) and in the logits
+//              broadcast, and its resident memory after loading.
+//              --logits-rank0 (bench only, needs --pp) replaces the logits
+//              broadcast by the last stage's argmax and a 4-byte broadcast
+//              of the token, to measure what the broadcast costs.
 //   synthetic  weak scaling: a random-weight Llama whose heads, MLP width
 //              and vocabulary grow with the rank count, so the weights each
 //              rank streams per token (its layer slices and its LM-head
@@ -44,6 +53,12 @@
 // build. Each rank uses --threads kernel threads (default 1).
 
 #include <mpi.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#endif
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -94,6 +109,10 @@ struct Options {
   bool sync_timing = false;
   bool plain = false;  ///< np 1 only: a single-process Model, no communicator at all
   int overlap = 1;     ///< Model::set_overlap_chunks; 1 is off
+  int pp = 1;          ///< pipeline stages; 1 is tensor parallelism alone
+  int microbatches = 1;
+  bool logits_rank0 = false;
+  bool grid = false;  ///< build the TP x PP grid even at --pp 1
   std::string label;
   // synthetic, per rank
   std::int64_t syn_layers = 16;
@@ -120,6 +139,10 @@ constexpr std::string_view kUsage = R"(usage: mpirun -np N minillm_mpi_bench [op
   --sync-timing         barrier before each blocking collective: split wait from transfer
   --overlap K           cut each row-parallel matmul into K chunks and overlap
                         their allreduces with compute (default 1: off)
+  --pp S                pipeline stages: a grid of S stages x np / S TP ranks
+  --microbatches M      prefill micro-batches with --pp (default 1)
+  --grid                the grid path (and its memory fields) even at --pp 1
+  --logits-rank0        with --pp: broadcast the last stage's argmax, not its logits
   --plain               np 1 only: a plain single-process Model, no communicator
   --label TEXT          copied into every MPIBENCH line
   --syn-layers/-hidden/-heads/-kv/-ffn/-vocab N
@@ -155,6 +178,10 @@ Options parse(int argc, char** argv) {
     else if (a == "--plain") o.plain = true;
     else if (a == "--overlap") o.overlap = static_cast<int>(parse_int(value()));
     else if (a == "--label") o.label = value();
+    else if (a == "--pp") o.pp = static_cast<int>(parse_int(value()));
+    else if (a == "--microbatches") o.microbatches = static_cast<int>(parse_int(value()));
+    else if (a == "--logits-rank0") o.logits_rank0 = true;
+    else if (a == "--grid") o.grid = true;
     else if (a == "--syn-layers") o.syn_layers = parse_int(value());
     else if (a == "--syn-hidden") o.syn_hidden = parse_int(value());
     else if (a == "--syn-heads") o.syn_heads = parse_int(value());
@@ -178,6 +205,9 @@ Options parse(int argc, char** argv) {
     throw std::invalid_argument(
         "--reps, --threads, --prompt-tokens, --decode-tokens, --overlap must be >= 1");
   }
+  if (o.pp < 1 || o.microbatches < 1) throw std::invalid_argument("--pp and --microbatches must be >= 1");
+  if (o.logits_rank0 && o.pp < 2) throw std::invalid_argument("--logits-rank0 needs --pp >= 2");
+  if (o.plain && o.pp > 1) throw std::invalid_argument("--pp cannot go with --plain");
   if (o.plain && o.overlap > 1) {
     throw std::invalid_argument("--overlap needs a communicator: it cannot go with --plain");
   }
@@ -207,9 +237,11 @@ std::string head(const Options& o, const char* mode, int np) {
   char buf[512];
   std::snprintf(buf, sizeof(buf),
                 "{\"mode\":\"%s\",\"np\":%d,\"threads\":%d,\"weights\":\"%s\",\"sync_timing\":%s,"
-                "\"plain\":%s,\"overlap\":%d,\"label\":\"%s\",\"load1\":%.2f",
+                "\"plain\":%s,\"overlap\":%d,\"pp\":%d,\"tp\":%d,\"microbatches\":%d,"
+                "\"logits\":\"%s\",\"label\":\"%s\",\"load1\":%.2f",
                 mode, np, o.threads, o.weights.c_str(), o.sync_timing ? "true" : "false",
-                o.plain ? "true" : "false", o.overlap, o.label.c_str(), load_average());
+                o.plain ? "true" : "false", o.overlap, o.pp, np / o.pp, o.microbatches,
+                o.logits_rank0 ? "rank0" : "broadcast", o.label.c_str(), load_average());
   return buf;
 }
 
@@ -313,8 +345,9 @@ struct PhaseSample {
   double iallreduce_issue = 0;  ///< inside MPI_Iallreduce and progress()'s MPI_Test
   double iallreduce_wait = 0;   ///< blocked in wait(): communication not hidden, and rank skew
   double iallreduce_done_before_wait = 0;
+  double send = 0, recv = 0, pp_broadcast = 0;  ///< the pipeline group's
 };
-constexpr int kFields = 14;
+constexpr int kFields = 17;
 
 void record(PhaseSample& s, const MpiCommunicator::Stats& st) {
   s.allreduce = st.allreduce.seconds;
@@ -332,6 +365,12 @@ void record(PhaseSample& s, const MpiCommunicator::Stats& st) {
   s.iallreduce_done_before_wait = static_cast<double>(st.iallreduce.done_before_wait);
 }
 
+void record_pipeline(PhaseSample& s, const MpiCommunicator::Stats& st) {
+  s.send = st.send.seconds;
+  s.recv = st.recv.seconds;
+  s.pp_broadcast = st.broadcast.seconds;
+}
+
 /// Prints one phase of one repetition: the slowest rank's wall time, and
 /// the mean and max over ranks of the time in collectives.
 void emit_phase(const Options& o, const char* mode, int np, int rep, const char* phase,
@@ -341,7 +380,8 @@ void emit_phase(const Options& o, const char* mode, int np, int rep, const char*
                                   mine.broadcast,        mine.wait,            mine.allreduce_calls,
                                   mine.allreduce_bytes,  mine.allgather_bytes, mine.syncs,
                                   mine.iallreduce_calls, mine.iallreduce_bytes, mine.iallreduce_issue,
-                                  mine.iallreduce_wait,  mine.iallreduce_done_before_wait};
+                                  mine.iallreduce_wait,  mine.iallreduce_done_before_wait,
+                                  mine.send,             mine.recv,            mine.pp_broadcast};
   int rank = 0;
   MPI_Comm_rank(world, &rank);
   std::vector<double> all(static_cast<std::size_t>(np) * kFields);
@@ -362,6 +402,16 @@ void emit_phase(const Options& o, const char* mode, int np, int rep, const char*
       head(o, mode, np).c_str(), rep, phase, static_cast<long long>(tokens), wall,
       static_cast<double>(tokens) / wall);
   for (int r = 0; r < np; ++r) std::printf("%s%.6f", r ? "," : "", all[static_cast<std::size_t>(r * kFields)]);
+  // Per rank, so a figure can split each stage's time.
+  const auto per_rank = [&](const char* name, int f) {
+    std::printf("],\"%s\":[", name);
+    for (int r = 0; r < np; ++r) std::printf("%s%.6f", r ? "," : "", all[static_cast<std::size_t>(r * kFields + f)]);
+  };
+  per_rank("send_s", 14);
+  per_rank("recv_s", 15);
+  per_rank("pp_broadcast_s", 16);
+  per_rank("allreduce_s", 1);
+  per_rank("allgather_s", 2);
   std::printf(
       "],\"allreduce_s_mean\":%.6f,\"allreduce_s_max\":%.6f,\"allgather_s_mean\":%.6f,"
       "\"broadcast_s_mean\":%.6f,\"wait_s_mean\":%.6f,\"wait_s_max\":%.6f,\"allreduce_calls\":%.0f,"
@@ -376,7 +426,7 @@ void emit_phase(const Options& o, const char* mode, int np, int rep, const char*
 
 /// Times prefill and decode on `model`; `comm` is null for --plain.
 void time_model(const Options& o, const char* mode, Model& model, MpiCommunicator* comm,
-                int np, const std::string& extra) {
+                int np, const std::string& extra, MpiCommunicator* pipe = nullptr) {
   const std::int64_t vocab = model.config().vocab_size;
   std::vector<std::int32_t> prompt(static_cast<std::size_t>(o.prompt_tokens));
   for (std::size_t i = 0; i < prompt.size(); ++i) {
@@ -384,6 +434,7 @@ void time_model(const Options& o, const char* mode, Model& model, MpiCommunicato
   }
   MPI_Comm world = MPI_COMM_WORLD;
   model.set_overlap_chunks(o.overlap);
+  model.set_pipeline_microbatches(o.microbatches);
   const auto stats = [&]() { return comm ? comm->stats() : MpiCommunicator::Stats{}; };
   // An idle barrier's latency, the slowest rank's mean over many: part of
   // every sync-timing wait even when the ranks arrive together.
@@ -404,13 +455,16 @@ void time_model(const Options& o, const char* mode, Model& model, MpiCommunicato
     model.reset();
     MPI_Barrier(world);
     if (comm) comm->reset_stats();
+    if (pipe) pipe->reset_stats();
     double t0 = MPI_Wtime();
     std::span<const float> logits = model.forward(prompt, 0);
     pre.seconds = MPI_Wtime() - t0;
     record(pre, stats());
+    if (pipe) record_pipeline(pre, pipe->stats());
 
     MPI_Barrier(world);
     if (comm) comm->reset_stats();
+    if (pipe) pipe->reset_stats();
     t0 = MPI_Wtime();
     for (std::int64_t i = 0; i < o.decode_tokens; ++i) {
       const Tensor row = Tensor::wrap(const_cast<float*>(logits.data()), Shape{vocab});
@@ -419,6 +473,7 @@ void time_model(const Options& o, const char* mode, Model& model, MpiCommunicato
     }
     dec.seconds = MPI_Wtime() - t0;
     record(dec, stats());
+    if (pipe) record_pipeline(dec, pipe->stats());
     if (rep < 0) continue;
     emit_phase(o, mode, np, rep, "prefill", o.prompt_tokens, pre, world, tail);
     emit_phase(o, mode, np, rep, "decode", o.decode_tokens, dec, world, tail);
@@ -434,8 +489,136 @@ std::string shard_note(const Model& m) {
   return buf;
 }
 
+/// Resident memory of this process, MB; -1 where it cannot be read.
+double resident_mb() {
+#if defined(__APPLE__)
+  mach_task_basic_info_data_t info{};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info),
+                &count) != KERN_SUCCESS) {
+    return -1.0;
+  }
+  return static_cast<double>(info.resident_size) / 1e6;
+#elif defined(__linux__)
+  // /proc/self/statm: total and resident pages.
+  long pages = 0, resident = 0;
+  std::FILE* f = std::fopen("/proc/self/statm", "r");
+  if (f == nullptr) return -1.0;
+  const int got = std::fscanf(f, "%ld %ld", &pages, &resident);
+  std::fclose(f);
+  if (got != 2) return -1.0;
+  return static_cast<double>(resident) * static_cast<double>(sysconf(_SC_PAGESIZE)) / 1e6;
+#else
+  return -1.0;
+#endif
+}
+
+/// The pipeline group, except that the logits broadcast becomes the last
+/// stage's argmax and a 4-byte broadcast of the token (--logits-rank0).
+/// Receivers turn the token into a one-hot row in the logits buffer, which
+/// no non-last stage writes otherwise, so only two floats change per step.
+/// What forward() then returns on other stages is not the logits: it is a
+/// bench-only measurement of what the broadcast costs, not a mode of the
+/// engine.
+class TokenBroadcast final : public Communicator {
+ public:
+  TokenBroadcast(MpiCommunicator& c, std::int64_t vocab) : c_(c), vocab_(vocab) {}
+  int rank() const override { return c_.rank(); }
+  int size() const override { return c_.size(); }
+  void allreduce_sum(float* d, std::int64_t n) override { c_.allreduce_sum(d, n); }
+  void allgatherv(const float* s, float* r, std::span<const std::int64_t> counts,
+                  std::span<const std::int64_t> displs) override {
+    c_.allgatherv(s, r, counts, displs);
+  }
+  void send(const float* d, std::int64_t n, int dest) override { c_.send(d, n, dest); }
+  void recv(float* d, std::int64_t n, int src) override { c_.recv(d, n, src); }
+  void broadcast(void* data, std::int64_t bytes, int root) override {
+    if (bytes != vocab_ * static_cast<std::int64_t>(sizeof(float))) {
+      c_.broadcast(data, bytes, root);
+      return;
+    }
+    auto* logits = static_cast<float*>(data);
+    std::int32_t token = 0;
+    if (c_.rank() == root) {
+      token = ops::argmax(Tensor::wrap(logits, Shape{vocab_}));
+    }
+    c_.broadcast(&token, sizeof(token), root);
+    if (c_.rank() == root) return;
+    if (logits != buffer_) {
+      std::fill(logits, logits + vocab_, 0.0f);
+      buffer_ = logits;
+      last_ = -1;
+    }
+    if (last_ >= 0) logits[last_] = 0.0f;
+    logits[token] = 1.0f;
+    last_ = token;
+  }
+
+ private:
+  MpiCommunicator& c_;
+  std::int64_t vocab_;
+  float* buffer_ = nullptr;
+  std::int32_t last_ = -1;
+};
+
+/// --pp: a TP x PP grid of the world (grid_position's layout).
+void run_grid(const Options& o, int rank, int np) {
+  if (np % o.pp != 0) throw std::invalid_argument("--pp must divide the rank count");
+  const int tp = np / o.pp;
+  const std::int64_t max_seq = o.prompt_tokens + o.decode_tokens;
+  const GridPosition at = grid_position(rank, tp, o.pp);
+  MpiCommunicator tensor(at.stage, at.tp_rank);
+  MpiCommunicator pipeline(at.tp_rank, at.stage);
+  tensor.set_sync_timing(o.sync_timing);
+  const ModelConfig cfg = ModelConfig::from_json_file(o.model_dir / "config.json");
+  TokenBroadcast token_only(pipeline, cfg.vocab_size);
+  Communicator* pipe = o.logits_rank0 ? static_cast<Communicator*>(&token_only) : &pipeline;
+  // What from_dir does, spelled out so the weights this rank keeps can be
+  // counted: resident memory after loading also holds freed checkpoint
+  // pages macOS malloc keeps (docs/distributed.md), so it overstates them.
+  Weights w = load_checkpoint(o.model_dir);
+  const ShardRange layers = plan_pipeline(cfg, o.pp)[static_cast<std::size_t>(at.stage)];
+  w = stage_weights(w, cfg, layers, at.stage, o.pp);
+  if (tp > 1) {
+    w = shard_weights(w, cfg,
+                      plan_tensor_parallel(cfg, tp)[static_cast<std::size_t>(at.tp_rank)]);
+  }
+  if (dtype_of(o.weights) == DType::BF16) convert_weights_bf16(w, cfg);
+  if (dtype_of(o.weights) == DType::Q8_0) quantize_weights_q8_0(w, cfg);
+  const double weights_mb = static_cast<double>(w.bytes()) / 1e6;
+  Model m(cfg, std::move(w), max_seq, ParallelGroups{tp > 1 ? &tensor : nullptr, pipe});
+  double weights_max = 0;
+  MPI_Reduce(&weights_mb, &weights_max, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+  MPI_Barrier(MPI_COMM_WORLD);
+  const double rss = resident_mb();
+  double rss_max = 0, rss_sum = 0;
+  MPI_Reduce(&rss, &rss_max, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+  MPI_Reduce(&rss, &rss_sum, 1, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+  if (rank == 0) {
+    std::fprintf(stderr,
+                 "minillm_mpi_bench: grid %d TP x %d stages, %s, mb %d, logits %s, rank 0 holds "
+                 "layers [%lld, %lld), rss max %.0f MB\n",
+                 tp, o.pp, o.weights.c_str(), o.microbatches,
+                 o.logits_rank0 ? "rank0" : "broadcast",
+                 static_cast<long long>(m.layers().begin), static_cast<long long>(m.layers().end),
+                 rss_max);
+  }
+  char extra[200];
+  std::snprintf(extra, sizeof(extra),
+                ",\"rank0_layers\":%lld,\"weights_mb_max\":%.1f,\"rss_mb_max\":%.1f,"
+                "\"rss_mb_mean\":%.1f,\"kv_mb\":%.2f",
+                static_cast<long long>(m.layers().size()), weights_max, rss_max, rss_sum / np,
+                static_cast<double>(m.kv_cache().bytes()) / 1e6);
+  time_model(o, "model", m, &tensor, np, shard_note(m) + extra, &pipeline);
+}
+
 void run_model(const Options& o, int rank, int np) {
   const std::int64_t max_seq = o.prompt_tokens + o.decode_tokens;
+  if (o.pp > 1 || o.grid) {
+    if (o.plain) throw std::invalid_argument("--grid cannot go with --plain");
+    run_grid(o, rank, np);
+    return;
+  }
   if (o.plain) {
     if (np != 1) throw std::invalid_argument("--plain needs exactly one rank");
     Model m = Model::from_dir(o.model_dir, max_seq, dtype_of(o.weights));
