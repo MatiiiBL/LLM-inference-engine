@@ -56,8 +56,10 @@ struct ModelConfig {
   // ---- Construction --------------------------------------------------------
   /// Parses config.json. Calls validate() before returning.
   /// Throws std::runtime_error if the file cannot be read or parsed, or if it
-  /// contains a non-null "rope_scaling" (unimplemented — the only check that
-  /// cannot live in validate(), since no field records it).
+  /// contains a non-null "rope_scaling", or a "rope_parameters" whose
+  /// rope_type is not "default" or whose rope_theta contradicts the top-level
+  /// one (unimplemented — the checks that cannot live in validate(), since no
+  /// field records either key). rope_theta may be in either place.
   static ModelConfig from_json_file(const std::filesystem::path& path);
   /// Parses a config.json document already in memory. Same checks as above.
   static ModelConfig from_json_string(std::string_view json);
@@ -65,7 +67,9 @@ struct ModelConfig {
   /// Throws std::runtime_error describing the first problem found. Rejects:
   /// non-positive dimensions; num_attention_heads not divisible by
   /// num_key_value_heads; num_key_value_heads > num_attention_heads;
-  /// hidden_act != "silu"; attention_bias or mlp_bias set (unimplemented);
+  /// hidden_act != "silu"; a model_type other than "llama" (empty, for a
+  /// config that names none, is accepted); attention_bias or mlp_bias set
+  /// (unimplemented);
   /// max_position_embeddings <= 0.
   void validate() const;
 

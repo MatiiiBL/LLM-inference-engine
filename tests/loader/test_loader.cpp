@@ -576,6 +576,45 @@ TEST_CASE("a non-null rope_scaling is rejected at parse time") {
       doctest::Contains("rope_scaling"), std::runtime_error);
 }
 
+TEST_CASE("rope_parameters may only repeat what the engine implements") {
+  // transformers 5 writes the RoPE settings here instead of in rope_scaling.
+  const auto parse_with = [](std::string_view rope) {
+    return ModelConfig::from_json_string(config_json({{"rope_parameters", rope}}));
+  };
+  CHECK_NOTHROW(parse_with("null"));
+  CHECK_NOTHROW(parse_with(R"({"rope_type": "default", "rope_theta": 500000.0})"));
+  CHECK_NOTHROW(parse_with(R"({"rope_theta": 500000})"));
+  // config_json()'s rope_theta is 500000: a second, different one is a
+  // contradiction, and any other rope_type changes the frequencies.
+  for (const char* rope : {R"({"rope_type": "linear", "factor": 4.0, "rope_theta": 500000.0})",
+                           R"({"rope_type": "llama3", "factor": 8.0, "rope_theta": 500000.0})",
+                           R"({"type": "dynamic", "factor": 2.0})",
+                           R"({"rope_type": "default", "rope_theta": 10000.0})",
+                           R"({"rope_type": 1})", R"({"rope_theta": "500000"})", R"("default")"}) {
+    CAPTURE(std::string(rope));
+    CHECK_THROWS_WITH_AS(parse_with(rope), doctest::Contains("rope_parameters"),
+                         std::runtime_error);
+  }
+}
+
+TEST_CASE("rope_theta is read from rope_parameters when only that has it") {
+  // How transformers 5 saves a Llama config: no top-level rope_theta.
+  const auto parse_with = [](std::string_view rope) {
+    return ModelConfig::from_json_string(
+        config_json({{"rope_theta", ""}, {"rope_parameters", rope}}));
+  };
+  CHECK(parse_with(R"({"rope_theta": 100000.0, "rope_type": "default"})").rope_theta == 100000.0f);
+  CHECK(parse_with(R"({"rope_theta": 10000})").rope_theta == 10000.0f);
+  // Still required, still a number, and still only the default type.
+  for (const char* rope : {R"({"rope_type": "default"})", R"({"rope_theta": null})",
+                           R"({"rope_theta": "10000"})", R"({"rope_theta": 1e300})",
+                           R"({"rope_theta": 0})",
+                           R"({"rope_theta": 10000.0, "rope_type": "linear", "factor": 4.0})"}) {
+    CAPTURE(std::string(rope));
+    CHECK_THROWS_WITH_AS(parse_with(rope), doctest::Contains("rope_"), std::runtime_error);
+  }
+}
+
 TEST_CASE("every hyperparameter the math depends on is required") {
   for (const char* key : {"vocab_size", "hidden_size", "intermediate_size", "num_hidden_layers",
                           "num_attention_heads", "max_position_embeddings", "rms_norm_eps",
@@ -651,6 +690,26 @@ TEST_CASE("validate() rejects a hidden_act other than silu") {
   CHECK_THROWS_WITH_AS(c.validate(), doctest::Contains("hidden_act"), std::runtime_error);
   CHECK_THROWS_AS(ModelConfig::from_json_string(config_json({{"hidden_act", R"("relu")"}})),
                   std::runtime_error);
+}
+
+TEST_CASE("validate() rejects a model_type other than llama") {
+  // These share Llama's tensor names, shapes and silu, so nothing later in
+  // the load would notice: Granite scales the embeddings, the residuals, the
+  // attention scores and the logits, Mistral can attend through a sliding
+  // window, and SmolLM3 leaves RoPE out of every 4th layer.
+  for (const char* type : {"granite", "mistral", "smollm3"}) {
+    CAPTURE(std::string(type));
+    ModelConfig c = valid_config();
+    c.model_type = type;
+    CHECK_THROWS_WITH_AS(c.validate(), doctest::Contains(type), std::runtime_error);
+    const std::string quoted = "\"" + std::string(type) + "\"";
+    CHECK_THROWS_WITH_AS(ModelConfig::from_json_string(config_json({{"model_type", quoted}})),
+                         doctest::Contains("model_type"), std::runtime_error);
+  }
+  // A config that does not say is taken at its word: it is Llama's fields.
+  ModelConfig unnamed = valid_config();
+  unnamed.model_type.clear();
+  CHECK_NOTHROW(unnamed.validate());
 }
 
 TEST_CASE("validate() rejects attention_bias") {

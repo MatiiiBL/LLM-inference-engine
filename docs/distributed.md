@@ -185,7 +185,7 @@ agreement. Those values are 7.71e-3, 2.89e-3 and 1.86e-3 nats
 per position on the oracle prompts, a prose corpus and a code corpus, with
 top-1 agreement of 97.7%, 97.2% and 98.6%. The `minillm-mpi` CLI at 4
 ranks prints the same continuation as the single-process `minillm` for the
-same prompt.
+same prompt (ctest `mpi_cli`, on two prompts).
 
 ## Performance study
 
@@ -611,8 +611,10 @@ The conclusion is the standard one, and the numbers say why:
   pipeline and data parallelism across nodes.
 
 Rank counts that are not powers of two pay two extra steps per
-allreduce, so for SmolLM2 they do worse than their neighbours: on the fast
-network 3 nodes give 2.4x, 6 give 3.3x and 9 give 3.5x.
+allreduce, so for SmolLM2 an extra node can make the step slower. On the
+fast network 5 nodes give 2.8x against 3.1x at 4, and 9 give 3.5x against
+4.1x at 8. On the slow one every such count is slower than the power of two
+below it: 3 nodes give 1.3x, 2 give 1.5x.
 
 What the model leaves out:
 
@@ -686,7 +688,7 @@ What the model leaves out:
 ```sh
 brew install open-mpi                       # or: apt install libopenmpi-dev openmpi-bin
 cmake --preset mpi && cmake --build --preset mpi
-ctest --preset mpi -L mpi                   # mpi_np1, mpi_np2, mpi_np4
+ctest --preset mpi -L mpi                   # mpi_np1, mpi_np2, mpi_np4, mpi_cli
 
 mpirun -np 4 build/mpi/src/minillm-mpi --model models/SmolLM2-135M \
   --prompt "The capital of France is" --max-tokens 24

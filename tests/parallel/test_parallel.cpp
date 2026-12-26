@@ -228,6 +228,14 @@ TEST_CASE("plan: whole groups when the world divides them, MHA balanced by head 
     CHECK(r.q_heads.size() == 2);
     CHECK(r.kv_heads.size() == 1);
   }
+  // Where the world does not divide the groups, a rank can touch three or
+  // more of them, and must then hold the ones at both ends whole.
+  for (int world : {3, 7}) {
+    CAPTURE(world);
+    check_plan(gqa, plan_tensor_parallel(gqa, world), world);
+  }
+  const ModelConfig fifteen = layout(15, 5);
+  check_plan(fifteen, plan_tensor_parallel(fifteen, 2), 2);
   // Multi-head attention (group 1): 8 heads over 3 ranks as 3 + 3 + 2.
   const ModelConfig mha = layout(8, 8);
   const std::vector<RankShard> plan = plan_tensor_parallel(mha, 3);
@@ -519,6 +527,78 @@ TEST_CASE("shard_weights refuses a projection that is not f32") {
   } catch (const std::invalid_argument& e) {
     CHECK(contains(e.what(), "model.layers.0.self_attn.q_proj.weight' is bf16"));
   }
+}
+
+TEST_CASE("shard_weights refuses a full tensor that is not the shape the config describes") {
+  // A slice of too large a tensor has the shard's shape, so once it is cut
+  // nothing can tell that the checkpoint and config.json disagree. The
+  // single-process constructor refuses the same pair.
+  const auto error_of = [](const Weights& w, const ModelConfig& c, int world) -> std::string {
+    for (const RankShard& r : plan_tensor_parallel(c, world)) {
+      try {
+        shard_weights(w, c, r);
+      } catch (const std::runtime_error& e) {
+        return e.what();
+      }
+    }
+    return "accepted on every rank";
+  };
+  const ModelConfig c = tiny_config(/*tied=*/false);
+  const Weights full = tiny_weights(c);
+
+  struct Change {
+    const char* what;
+    std::int64_t ModelConfig::*member;
+    std::int64_t value;
+    const char* tensor;  ///< the first tensor that contradicts the config
+    const char* shapes;
+  };
+  for (const Change& x : {
+           Change{"narrower MLP", &ModelConfig::intermediate_size, 96, "mlp.gate_proj.weight",
+                  "f32[128, 64], expected f32[96, 64]"},
+           Change{"wider MLP", &ModelConfig::intermediate_size, 160, "mlp.gate_proj.weight",
+                  "f32[128, 64], expected f32[160, 64]"},
+           Change{"fewer query heads", &ModelConfig::num_attention_heads, 2,
+                  "self_attn.q_proj.weight", "f32[128, 64], expected f32[64, 64]"},
+           Change{"more query heads", &ModelConfig::num_attention_heads, 8,
+                  "self_attn.q_proj.weight", "f32[128, 64], expected f32[256, 64]"},
+           Change{"fewer KV heads", &ModelConfig::num_key_value_heads, 1,
+                  "self_attn.k_proj.weight", "f32[64, 64], expected f32[32, 64]"},
+           Change{"smaller head_dim", &ModelConfig::head_dim, 16, "self_attn.q_proj.weight",
+                  "f32[128, 64], expected f32[64, 64]"},
+           Change{"smaller vocabulary", &ModelConfig::vocab_size, 30, "lm_head.weight",
+                  "f32[40, 64], expected f32[30, 64]"},
+           Change{"larger vocabulary", &ModelConfig::vocab_size, 50, "lm_head.weight",
+                  "f32[40, 64], expected f32[50, 64]"},
+       }) {
+    CAPTURE(std::string(x.what));
+    ModelConfig other = c;
+    other.*x.member = x.value;
+    for (const int world : {1, 2}) {
+      CAPTURE(world);
+      const std::string error = error_of(full, other, world);
+      CHECK_MESSAGE(contains(error, x.tensor), error);
+      CHECK_MESSAGE(contains(error, x.shapes), error);
+    }
+  }
+
+  // Every tensor that is cut is checked, in both dimensions.
+  for (const char* suffix : {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
+                             "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+                             "lm_head"}) {
+    const std::string name = std::string(suffix) == "lm_head"
+                                 ? "lm_head.weight"
+                                 : "model.layers.1." + std::string(suffix) + ".weight";
+    const std::int64_t rows = full.get(name).dim(0);
+    const std::int64_t cols = full.get(name).dim(1);
+    for (const Shape& shape : {Shape{rows + 1, cols}, Shape{rows, cols + 1}}) {
+      Weights w = full;
+      w.replace(name, Tensor::zeros(shape));
+      const std::string error = error_of(w, c, 2);
+      CHECK_MESSAGE(contains(error, "tensor '" + name + "' is f32" + shape.to_string()), error);
+    }
+  }
+  CHECK(error_of(full, c, 2) == "accepted on every rank");
 }
 
 TEST_CASE("tensor parallel, ranks as threads: the tiny model matches the single-process model") {

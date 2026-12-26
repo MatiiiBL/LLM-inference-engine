@@ -184,6 +184,9 @@ void matmul(const Tensor& x, const Tensor& w, Tensor& out) {
   require_dim("w", w, 1, k, "in_features must match x width");
   require_dim("out", out, 0, m, "rows of x");
   require_dim("out", out, 1, n, "out_features of w");
+  // Nothing to write, and out may be a wrap() of nullptr, which the panels
+  // below would offset.
+  if (m == 0 || n == 0) return;
 
   const float* px = x.f32();
   const float* pw = w.f32();

@@ -291,19 +291,24 @@ TEST_CASE("ops::rmsnorm, ops::silu_mul and ops::add are bitwise identical at eve
 }
 
 TEST_CASE("ops::softmax is exactly shift-invariant") {
-  // Multiples of 1/8 below 8 in magnitude: adding 64 is exact, so x - max is
-  // bit-identical before and after the shift, and so must the output be.
+  // Multiples of 1/8 below 8 in magnitude: adding any of these shifts is
+  // exact, so x - max is bit-identical before and after it, and so must the
+  // output be. Downward too: the max of a row can be far below zero.
   for (const std::int64_t cols : {std::int64_t{9}, std::int64_t{128}, std::int64_t{577}}) {
     Tensor x = random_tensor({4, cols}, 122);
     for (std::int64_t i = 0; i < x.numel(); ++i) {
       x.f32()[i] = std::round(x.f32()[i] * 8.0f) / 8.0f;
     }
-    Tensor shifted = x.copy_contiguous();
-    for (std::int64_t i = 0; i < shifted.numel(); ++i) shifted.f32()[i] += 64.0f;
-
-    ops::softmax(x);
-    ops::softmax(shifted);
-    assert_identical(shifted, x, "ops::softmax exact shift [4, " + std::to_string(cols) + "]");
+    Tensor unshifted = x.copy_contiguous();
+    ops::softmax(unshifted);
+    for (const float shift : {64.0f, -64.0f, -1024.0f}) {
+      Tensor shifted = x.copy_contiguous();
+      for (std::int64_t i = 0; i < shifted.numel(); ++i) shifted.f32()[i] += shift;
+      ops::softmax(shifted);
+      assert_identical(shifted, unshifted,
+                       "ops::softmax exact shift by " + std::to_string(shift) + " [4, " +
+                           std::to_string(cols) + "]");
+    }
   }
 
   // An inexact shift, as in ref's test: only the rounding of x + 100 differs.
@@ -346,6 +351,25 @@ TEST_CASE("ops::softmax survives extreme logits") {
   // Empty rows are a no-op, as in ref.
   Tensor empty = Tensor::zeros({3, 0});
   ops::softmax(empty);
+}
+
+TEST_CASE("ops::silu_mul agrees with ref at gates far outside the usual range") {
+  // silu(v) = v / (1 + exp(-v)), and exp(-v) overflows float below v = -88.7,
+  // where the result must go to 0. Random N(0, 1) gates never get there. 19
+  // columns, so that each gate goes through the vector body and the tail.
+  for (const float v : {-88.0f, -88.5f, -89.0f, -100.0f, -150.0f, -200.0f, -1e4f, 100.0f, 1e4f}) {
+    Tensor gate = Tensor::empty({1, 19});
+    Tensor up = Tensor::empty({1, 19});
+    for (std::int64_t i = 0; i < gate.numel(); ++i) {
+      gate.f32()[i] = v;
+      up.f32()[i] = 1.0f;
+    }
+    Tensor expected = Tensor::empty({1, 19});
+    Tensor actual = Tensor::empty({1, 19});
+    ref::silu_mul(gate, up, expected);
+    ops::silu_mul(gate, up, actual);
+    assert_allclose(actual, expected, tol::kElementwise, "ops::silu_mul gate " + std::to_string(v));
+  }
 }
 
 TEST_CASE("ops::add and ops::silu_mul support aliasing out onto an input") {

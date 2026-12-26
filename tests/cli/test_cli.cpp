@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cerrno>
 #include <cstdint>
@@ -1721,6 +1722,80 @@ TEST_CASE("end to end: --weights auto keeps an f32-stored checkpoint bf16 cannot
     CHECK(r.err == "minillm: error: Model: missing tensor '" + late +
                        "': expected f32[64, 128], the checkpoint has none\n");
   }
+}
+
+// The three cases below need no real checkpoint: they run the binary on the
+// tiny one, whose tokenizer has one token per byte.
+
+TEST_CASE("end to end: prompt plus --max-tokens may fill the model's context, not exceed it") {
+  if (!have_cli()) return;
+  // kTinyConfig's context is 64 positions, and "hi" is 2 tokens.
+  const fs::path dir = write_tiny_checkpoint("tiny_context", "BF16");
+  const auto run = [&](const std::string& max_tokens) {
+    return run_cli({"--model", dir.string(), "--prompt", "hi", "--max-tokens", max_tokens,
+                    "--threads", "1", "--ignore-eos", "--print-ids"});
+  };
+  CHECK(generated_ids(run("62")).size() == 62);
+
+  const RunResult over = run("63");
+  CHECK_FALSE(over.signaled);
+  CHECK(over.exit_code == 1);
+  CHECK(over.out.empty());
+  CHECK(over.err == "minillm: error: the prompt (2 tokens) plus --max-tokens 63 exceeds the "
+                    "model's context of 64 tokens\n");
+}
+
+TEST_CASE("end to end: without an eos in config.json, tokenizer_config.json's stops generation") {
+  if (!have_cli()) return;
+  const fs::path dir = write_tiny_checkpoint("tiny_eos", "BF16");
+  const std::string eos_key = R"(, "eos_token_id": 0)";
+  std::string config(kTinyConfig);
+  REQUIRE(contains(config, eos_key));
+  config.erase(config.find(eos_key), eos_key.size());
+  write_file(dir / "config.json", config);
+  const auto run = [&](std::initializer_list<std::string> extra) {
+    std::vector<std::string> args = {"--model",      dir.string(), "--prompt",  "hi",
+                                     "--max-tokens", "5",          "--threads", "1",
+                                     "--print-ids"};
+    args.insert(args.end(), extra);
+    return run_cli(args);
+  };
+
+  // No eos anywhere: it runs to --max-tokens. Then name the first token it
+  // generates as the tokenizer's eos.
+  const RunResult free_run = run({});
+  const std::vector<std::int32_t> ids = generated_ids(free_run);
+  REQUIRE(ids.size() == 5);
+  const std::string token = byte_tokenizer().decode_token(ids[0]);
+  REQUIRE(token.size() == 1);
+  REQUIRE(std::isalnum(static_cast<unsigned char>(token[0])) != 0);  // needs no JSON escape
+  write_file(dir / "tokenizer_config.json", R"({"eos_token": ")" + token + "\"}");
+
+  const RunResult stopped = run({});
+  CHECK(generated_ids(stopped).empty());
+  CHECK(contains(stopped.err, "stopped at eos after 0 tokens"));
+  CHECK(stopped.out == "\n");
+  CHECK(generated_ids(run({"--ignore-eos"})) == ids);
+}
+
+TEST_CASE("end to end: output that stops inside a character ends in U+FFFD, as decode() does") {
+  if (!have_cli()) return;
+  // Near-uniform sampling over single bytes: most runs hold ill-formed
+  // UTF-8, and some end on a lead byte, which only the flush at the end of
+  // the stream can write.
+  const fs::path dir = write_tiny_checkpoint("tiny_flush", "BF16");
+  int ended_inside = 0;
+  for (int seed = 1; seed <= 12; ++seed) {
+    CAPTURE(seed);
+    const RunResult run = run_cli({"--model", dir.string(), "--prompt", "hi", "--max-tokens", "8",
+                                   "--temperature", "100", "--seed", std::to_string(seed),
+                                   "--threads", "1", "--ignore-eos", "--print-ids"});
+    const std::vector<std::int32_t> ids = generated_ids(run);
+    REQUIRE(ids.size() == 8);
+    CHECK(run.out == byte_tokenizer().decode(ids) + "\n");
+    ended_inside += ids.back() >= 0xC2 && ids.back() <= 0xF4;  // a UTF-8 lead byte
+  }
+  CHECK_MESSAGE(ended_inside > 0, "no run ended inside a character; this test needs one that does");
 }
 
 // Not under TSan (see kTsanTokens): eos is 55 tokens into prompt 1, and stopping

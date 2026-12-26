@@ -572,6 +572,32 @@ TEST_CASE("top-p keeps the shortest prefix whose mass reaches top_p") {
   CHECK(drawn(draw_counts(p, row, 2000)) == std::set<std::int32_t>{37});
 }
 
+TEST_CASE("top-p cuts a nucleus of hundreds of tokens exactly, on every platform") {
+  // The sampler sorts candidates lazily, 64 first and then in growing chunks,
+  // so a nucleus this size ends inside a later chunk. 1024 equal logits at
+  // scattered ids among 4096, the rest impossible: every weight is exactly 1
+  // or 0 on any libm, and top_p = 0.5 is met exactly by the first 512. A draw
+  // is then the top 9 bits of one engine output, as in the test above.
+  std::vector<std::int32_t> ids(4096);
+  std::iota(ids.begin(), ids.end(), 0);
+  std::mt19937_64 shuffler(3);
+  for (std::size_t i = ids.size(); i > 1; --i) std::swap(ids[i - 1], ids[shuffler() % i]);
+  std::vector<std::int32_t> heavy(ids.begin(), ids.begin() + 1024);
+  std::sort(heavy.begin(), heavy.end());  // ties go to the lowest ids
+  std::vector<float> row(ids.size(), -kInf);
+  for (const std::int32_t id : heavy) row[static_cast<std::size_t>(id)] = 0.0f;
+
+  SamplingParams p = with_temperature(1.0f, 11);
+  p.top_p = 0.5f;
+  Sampler sampler(p);
+  std::mt19937_64 engine(11);
+  int wrong = 0;
+  for (int i = 0; i < 1000; ++i) {
+    wrong += sample_copy(sampler, row) != heavy[static_cast<std::size_t>(engine() >> (64 - 9))];
+  }
+  CHECK(wrong == 0);
+}
+
 TEST_CASE("top-p always keeps at least one token") {
   SamplingParams p = with_temperature(1.0f);
   p.top_p = 1e-9f;
