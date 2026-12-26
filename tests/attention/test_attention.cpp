@@ -388,6 +388,18 @@ TEST_CASE("ops::attention keeps the softmax stable for large logits") {
   }
   check_against_ref(ones, rising, v, n_kv - 1, 1.0f, "rising scores");
   check_against_ref(ones, falling, v, n_kv - 1, 1.0f, "falling scores");
+
+  // The same shapes with every score far below zero, still exact: the
+  // largest is -106.25 rising and -206 falling. exp() of an unshifted score
+  // underflows to 0 here, and a row of nothing but zeros is 0/0.
+  for (std::int64_t j = 0; j < n_kv; ++j) {
+    for (std::int64_t g = 0; g < 3; ++g) {
+      rising.f32()[rising.offset(j, g, 0)] -= 256.0f;
+      falling.f32()[falling.offset(j, g, 0)] -= 356.0f;
+    }
+  }
+  check_against_ref(ones, rising, v, n_kv - 1, 1.0f, "rising scores, all below -100");
+  check_against_ref(ones, falling, v, n_kv - 1, 1.0f, "falling scores, all below -200");
 }
 
 TEST_CASE("ops::attention accepts an empty pass") {
