@@ -162,9 +162,38 @@ Tensor columns(const std::string& name, const Tensor& t, ShardRange r, std::int6
   return t.slice(1, r.begin * unit, r.size() * unit).copy_contiguous();
 }
 
+/// Throws unless every tensor shard_weights cuts has the shape `cfg` gives
+/// it. This is the only place that can tell: a slice of too large a tensor
+/// has the shard's shape, so the Model constructor would accept it and
+/// compute fluent garbage. A tensor that is absent is left for whoever needs
+/// it to report.
+void check_full_shapes(const Weights& full, const ModelConfig& cfg) {
+  const auto check = [&](const std::string& name, const Shape& expected) {
+    const Tensor* t = full.find(name);
+    if (t == nullptr || t->shape() == expected) return;
+    throw std::runtime_error("shard_weights: tensor '" + name + "' is " + dtype_name(t->dtype()) +
+                             t->shape().to_string() + ", expected " + dtype_name(t->dtype()) +
+                             expected.to_string());
+  };
+  const std::int64_t hidden = cfg.hidden_size;
+  const std::int64_t inter = cfg.intermediate_size;
+  for (std::int64_t i = 0; i < cfg.num_hidden_layers; ++i) {
+    const std::string p = "model.layers." + std::to_string(i) + ".";
+    check(p + "self_attn.q_proj.weight", Shape{cfg.q_dim(), hidden});
+    check(p + "self_attn.k_proj.weight", Shape{cfg.kv_dim(), hidden});
+    check(p + "self_attn.v_proj.weight", Shape{cfg.kv_dim(), hidden});
+    check(p + "self_attn.o_proj.weight", Shape{hidden, cfg.q_dim()});
+    check(p + "mlp.gate_proj.weight", Shape{inter, hidden});
+    check(p + "mlp.up_proj.weight", Shape{inter, hidden});
+    check(p + "mlp.down_proj.weight", Shape{hidden, inter});
+  }
+  check("lm_head.weight", Shape{cfg.vocab_size, hidden});
+}
+
 }  // namespace
 
 Weights shard_weights(const Weights& full, const ModelConfig& cfg, const RankShard& shard) {
+  check_full_shapes(full, cfg);
   const std::int64_t hd = cfg.head_dim;
   Weights out;
   std::vector<std::string> sliced;

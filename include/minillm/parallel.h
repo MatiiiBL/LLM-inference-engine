@@ -159,6 +159,9 @@ ModelConfig shard_config(const ModelConfig& cfg, const RankShard& shard);
 /// shard can differ from the whole tensor's blocks, or fail to quantize. So
 /// convert the shard, not the checkpoint.
 ///
+/// A projection or LM head whose full shape is not the one `cfg` describes is
+/// a std::runtime_error: once cut, it would look right.
+///
 /// Throws std::invalid_argument for a projection that is not F32, and
 /// std::runtime_error (Weights::get) for a missing one.
 Weights shard_weights(const Weights& full, const ModelConfig& cfg, const RankShard& shard);
