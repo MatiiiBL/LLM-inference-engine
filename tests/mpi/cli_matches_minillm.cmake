@@ -40,6 +40,36 @@ if(nowhere_code EQUAL 0 OR NOT nowhere_err MATCHES "/nonexistent")
   message(FATAL_ERROR "a missing model: exit status ${nowhere_code}:\n${nowhere_err}")
 endif()
 
+# A number that is malformed or out of range: every one of the 4 ranks must
+# exit with status 2. The shell around each rank reports its status and then
+# exits 0, because mpiexec kills the remaining ranks once one of them fails.
+foreach(bad "--max-tokens 1e3" "--max-tokens 99999999999999999999" "--max-tokens 0"
+            "--threads 2x" "--threads 4294967297" "--pp 2.0" "--microbatches 1e3")
+  separate_arguments(bad)
+  list(GET bad 0 flag)
+  list(GET bad 1 value)
+  run(number ${LAUNCH} sh -c [["$@" || echo "status $?"]] sh
+      ${MINILLM_MPI} --model /nonexistent --prompt x ${flag} ${value} ${POSTFLAGS})
+  string(REGEX MATCHALL "status 2" exits "${number_out}")
+  list(LENGTH exits n_exits)
+  string(FIND "${number_err}" "${flag} must be an integer" message)
+  string(FIND "${number_err}" "got '${value}'" got)
+  if(NOT n_exits EQUAL 4 OR message EQUAL -1 OR got EQUAL -1)
+    message(FATAL_ERROR "${flag} ${value}: ${n_exits} of 4 ranks exited with status 2:\n"
+                        "${number_out}\n${number_err}")
+  endif()
+endforeach()
+
+# mpiexec can give ranks different arguments. Only the fifth rank's are bad
+# here: it must say so, and the other four must stop too, not wait for it.
+list(GET LAUNCH 1 numproc_flag)
+run(mixed ${LAUNCH} ${MINILLM_MPI} --model /nonexistent --prompt x
+    : ${numproc_flag} 1 ${MINILLM_MPI} --max-tokens 1e3 ${POSTFLAGS} TIMEOUT 30)
+if(NOT mixed_code EQUAL 2 OR NOT mixed_err MATCHES "--max-tokens must be an integer >= 1, got '1e3'")
+  message(FATAL_ERROR "a bad number on one rank only: exit status ${mixed_code}, expected 2:\n"
+                      "${mixed_err}")
+endif()
+
 if(NOT EXISTS "${MODEL}/model.safetensors")
   # The form ci/run.sh's skip audit reads.
   message("\n[minillm] 1 check(s) skipped:\n"

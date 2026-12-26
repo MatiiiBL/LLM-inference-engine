@@ -1,8 +1,9 @@
 // Command-line parsing for the `minillm` executable.
 //
-// Private to src/cli/. Header-only because src/cli/main.cpp is the only source
-// file the minillm target compiles, and tests/cli/test_cli.cpp includes this
-// header directly so the parser can be tested without spawning a process.
+// Private to src/cli/, except that src/mpi/main.cpp shares parse_number.
+// Header-only because src/cli/main.cpp is the only source file the minillm
+// target compiles, and tests/cli/test_cli.cpp includes this header directly so
+// the parser can be tested without spawning a process.
 
 #ifndef MINILLM_SRC_CLI_ARGS_H
 #define MINILLM_SRC_CLI_ARGS_H
