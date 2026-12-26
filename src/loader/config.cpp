@@ -56,8 +56,9 @@ class ConfigReader {
 
   std::int64_t int64(const char* key) const { return as_int64(key, require(key)); }
 
-  float number(const char* key) const {
-    const json& v = require(key);
+  float number(const char* key) const { return as_number(key, require(key)); }
+
+  float as_number(const char* key, const json& v) const {
     if (!v.is_number()) fail(std::string("\"") + key + "\" must be a number, got " + v.dump());
     const double value = v.get<double>();
     // Casting an out-of-range double to float is undefined behaviour.
@@ -118,17 +119,21 @@ ModelConfig parse(std::string_view text, const std::string& source) {
   if (const json* scaling = r.find("rope_scaling")) {
     r.fail("\"rope_scaling\" is " + scaling->dump() + "; RoPE scaling is not implemented");
   }
-  // Nor "rope_parameters", where transformers 5 keeps the same settings. The
-  // plain form only repeats rope_theta; anything else means other positions.
+  // Nor "rope_parameters", where transformers 5 keeps the same settings, and
+  // rope_theta with them instead of at the top level. A file with both must
+  // agree, and any type but the default means other positions.
+  const json* theta = r.find("rope_theta");
   if (const json* rope = r.find("rope_parameters")) {
     const auto differs = [&](const char* key, const json& expected) {
       return rope->contains(key) && (*rope)[key] != expected;
     };
     if (!rope->is_object() || differs("rope_type", "default") || differs("type", "default") ||
-        differs("rope_theta", r.require("rope_theta"))) {
+        (theta != nullptr && differs("rope_theta", *theta))) {
       r.fail("\"rope_parameters\" is " + rope->dump() +
-             "; only rope_type \"default\" with the top-level rope_theta is implemented");
+             "; only rope_type \"default\", with no other rope_theta than the top-level one, is "
+             "implemented");
     }
+    if (theta == nullptr && rope->contains("rope_theta")) theta = &(*rope)["rope_theta"];
   }
 
   ModelConfig cfg;
@@ -152,7 +157,7 @@ ModelConfig parse(std::string_view text, const std::string& source) {
   }  // else head_dim stays 0 and validate() reports the head count
   cfg.max_position_embeddings = r.int64("max_position_embeddings");
   cfg.rms_norm_eps = r.number("rms_norm_eps");
-  cfg.rope_theta = r.number("rope_theta");
+  cfg.rope_theta = theta ? r.as_number("rope_theta", *theta) : r.number("rope_theta");
   cfg.tie_word_embeddings = r.boolean("tie_word_embeddings", false);
   cfg.attention_bias = r.boolean("attention_bias", false);
   cfg.mlp_bias = r.boolean("mlp_bias", false);

@@ -597,6 +597,24 @@ TEST_CASE("rope_parameters may only repeat what the engine implements") {
   }
 }
 
+TEST_CASE("rope_theta is read from rope_parameters when only that has it") {
+  // How transformers 5 saves a Llama config: no top-level rope_theta.
+  const auto parse_with = [](std::string_view rope) {
+    return ModelConfig::from_json_string(
+        config_json({{"rope_theta", ""}, {"rope_parameters", rope}}));
+  };
+  CHECK(parse_with(R"({"rope_theta": 100000.0, "rope_type": "default"})").rope_theta == 100000.0f);
+  CHECK(parse_with(R"({"rope_theta": 10000})").rope_theta == 10000.0f);
+  // Still required, still a number, and still only the default type.
+  for (const char* rope : {R"({"rope_type": "default"})", R"({"rope_theta": null})",
+                           R"({"rope_theta": "10000"})", R"({"rope_theta": 1e300})",
+                           R"({"rope_theta": 0})",
+                           R"({"rope_theta": 10000.0, "rope_type": "linear", "factor": 4.0})"}) {
+    CAPTURE(std::string(rope));
+    CHECK_THROWS_WITH_AS(parse_with(rope), doctest::Contains("rope_"), std::runtime_error);
+  }
+}
+
 TEST_CASE("every hyperparameter the math depends on is required") {
   for (const char* key : {"vocab_size", "hidden_size", "intermediate_size", "num_hidden_layers",
                           "num_attention_heads", "max_position_embeddings", "rms_norm_eps",

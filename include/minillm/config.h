@@ -56,9 +56,10 @@ struct ModelConfig {
   // ---- Construction --------------------------------------------------------
   /// Parses config.json. Calls validate() before returning.
   /// Throws std::runtime_error if the file cannot be read or parsed, or if it
-  /// contains a non-null "rope_scaling", or a "rope_parameters" that is not
-  /// rope_type "default" with the same rope_theta (unimplemented — the checks
-  /// that cannot live in validate(), since no field records either key).
+  /// contains a non-null "rope_scaling", or a "rope_parameters" whose
+  /// rope_type is not "default" or whose rope_theta contradicts the top-level
+  /// one (unimplemented — the checks that cannot live in validate(), since no
+  /// field records either key). rope_theta may be in either place.
   static ModelConfig from_json_file(const std::filesystem::path& path);
   /// Parses a config.json document already in memory. Same checks as above.
   static ModelConfig from_json_string(std::string_view json);
