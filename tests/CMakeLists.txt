@@ -117,3 +117,17 @@ if(MINILLM_MPI)
                    -P "${CMAKE_CURRENT_SOURCE_DIR}/mpi/cli_matches_minillm.cmake")
   set_tests_properties(mpi_cli PROPERTIES TIMEOUT 600 LABELS mpi PROCESSORS 4)
 endif()
+
+# --- the benchmarks' command lines (no benchmark runs) ----------------------
+if(TARGET minillm_bench)
+  set(bench_args "-DBENCH=$<TARGET_FILE:minillm_bench>")
+  if(TARGET minillm_mpi_bench)
+    list(APPEND bench_args "-DMPI_BENCH=$<TARGET_FILE:minillm_mpi_bench>"
+         "-DLAUNCH=${MPIEXEC_EXECUTABLE}\;${MPIEXEC_NUMPROC_FLAG}\;2\;${MINILLM_MPIEXEC_FLAGS}\;${MPIEXEC_PREFLAGS}"
+         "-DPOSTFLAGS=${MPIEXEC_POSTFLAGS}")
+  endif()
+  add_test(NAME bench_args
+           COMMAND "${CMAKE_COMMAND}" ${bench_args}
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/bench/rejects_bad_numbers.cmake")
+  set_tests_properties(bench_args PROPERTIES TIMEOUT 600)
+endif()
