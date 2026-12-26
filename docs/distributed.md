@@ -858,17 +858,17 @@ the step: a large vocabulary over a slow network.
   attention kernel maps query head h to KV head h / group with a single
   group size, so such a rank would need one attention call per group (or a
   per-head KV map). That is possible, but not implemented.
-- **No pipeline parallelism.** Splitting the 30 layers across ranks was
-  not built. For one stream of greedy decoding, pipeline stages run one
-  after another: every rank waits for the previous one, so latency does
-  not improve. Its speed gains need several sequences or micro-batches in
-  flight, which minillm's single-sequence `Model` does not have. Its other
-  uses, fitting a model larger than one node's memory and sending less
-  traffic across a slow network (one activation per stage boundary instead
-  of two allreduces per layer), do not arise for a 135M model on one
-  machine. Tensor parallelism is the form of model
-  parallelism that can lower a single request's latency, so it was built
-  first.
+- **Pipeline parallelism runs one sequence at a time.** It is built
+  ([pipeline.md](pipeline.md)) and measured
+  [above](#pipeline-parallelism-and-tp-x-pp), but `Model` holds a single
+  sequence, so in decode the stages run one after another and latency does
+  not improve. Decode would gain only with several sequences in flight, one
+  per stage; micro-batches overlap the stages in a prefill only. Its other
+  uses, fitting a model larger than one node's memory and sending fewer
+  messages across a slow network (one activation per stage boundary and a
+  logits broadcast, instead of two allreduces per layer), do not arise for
+  a 135M model on one machine. Tensor parallelism is the form of model
+  parallelism that can lower a single request's latency.
 - **CPU only, fp32 arithmetic.** The communication is fp32 partial sums
   (2.3 KB per allreduce in decode). Reducing in bf16 would halve the bytes
   and cut each allreduce by roughly 12-24%, but the allreduces are 2.5% of
