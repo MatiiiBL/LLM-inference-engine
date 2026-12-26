@@ -679,6 +679,20 @@ TEST_CASE("added tokens match leftmost-longest, raw before normalized") {
   CHECK(tok.decode(Ids{kX, 'a', kXY, kZZ}, true) == "a<x>yzz");
 }
 
+TEST_CASE("a raw added token wins over a normalized one that starts before it") {
+  // The fixture's normalized token spelled "z<", so that it overlaps "<x>".
+  // One pass over both kinds would take the leftmost, "z<"; tokenizers cuts
+  // out the raw ones first, and encodes "z<x>" to ["z", "<x>"].
+  std::string json = TinyTokenizer{}.json();
+  for (std::size_t at = 0; (at = json.find("\"zz\"", at)) != std::string::npos;) {
+    json.replace(at, 4, "\"z<\"");
+  }
+  const TempDir dir;
+  const Tokenizer tok = Tokenizer::from_file(dir.write("tokenizer.json", json));
+  check_ids(tok.encode("z<"), {kZZ}, "z< alone");
+  check_ids(tok.encode("z<x>"), {'z', kX}, "z<x>");
+}
+
 TEST_CASE("decode replaces ill-formed UTF-8 with U+FFFD; decode_token does not") {
   const Tokenizer tok = load_tiny();
   const std::string wave = "\xF0\x9F\x91\x8B";  // U+1F44B
