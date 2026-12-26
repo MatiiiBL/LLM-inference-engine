@@ -4,7 +4,7 @@
 // both laid out [layer][position][kv_head][head_dim], allocated once for
 // max_seq_len positions and never resized or reallocated during generation.
 //
-// THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md.
+// THIS HEADER IS FROZEN. See "How it was built" in README.md.
 
 #ifndef MINILLM_KV_CACHE_H
 #define MINILLM_KV_CACHE_H

@@ -27,7 +27,7 @@
 //   * Ops are pure w.r.t. global state and must be safe to call concurrently
 //     on disjoint data.
 //
-// THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md.
+// THIS HEADER IS FROZEN. See "How it was built" in README.md.
 
 #ifndef MINILLM_OPS_H
 #define MINILLM_OPS_H

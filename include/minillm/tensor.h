@@ -4,7 +4,7 @@
 // dtype and a pointer into some storage. Copying a Tensor is cheap and shares
 // the storage (views keep the owning buffer alive via a shared reference).
 //
-// Global conventions (see docs/ARCHITECTURE.md):
+// Global conventions:
 //   * Row-major. strides() are in ELEMENTS, not bytes.
 //   * Rank is 1..4. Rank 0 means "no tensor" (default-constructed, is_empty()).
 //     Scalars are not modelled; use shape {1}.
@@ -15,7 +15,7 @@
 //     overloading, lazy evaluation, device/stream abstraction, type erasure
 //     beyond the dtype tag. Ops are free functions in ops.h.
 //
-// THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md.
+// THIS HEADER IS FROZEN. See "How it was built" in README.md.
 
 #ifndef MINILLM_TENSOR_H
 #define MINILLM_TENSOR_H

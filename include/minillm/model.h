@@ -2,10 +2,10 @@
 //
 // The Llama forward pass. One sequence, no batching, fp32 compute.
 //
-// THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md. The tensor-parallel
-// constructor and from_dir overload below were added with parallel.h, and
-// set_overlap_chunks after them; they leave every single-process declaration
-// as it was.
+// THIS HEADER IS FROZEN. See "How it was built" in README.md. The
+// tensor-parallel constructor and from_dir overload below were added with
+// parallel.h, and set_overlap_chunks after them; they leave every
+// single-process declaration as it was.
 
 #ifndef MINILLM_MODEL_H
 #define MINILLM_MODEL_H
@@ -55,7 +55,7 @@ struct ParallelGroups {
 
 /// A loaded model plus its KV cache.
 ///
-/// One forward pass (see docs/ARCHITECTURE.md for the full data flow):
+/// One forward pass:
 ///   h = embed_tokens[tokens]
 ///   for each layer: h += attn(rmsnorm(h)); h += mlp(rmsnorm(h))
 ///   h = rmsnorm(h); logits = h · lm_headᵀ   (last token only)

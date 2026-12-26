@@ -5,7 +5,7 @@
 // reproduce `transformers`' fast tokenizer exactly on the oracle corpus,
 // including accents, CJK, emoji, whitespace runs and the empty string.
 //
-// THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md.
+// THIS HEADER IS FROZEN. See "How it was built" in README.md.
 
 #ifndef MINILLM_TOKENIZER_H
 #define MINILLM_TOKENIZER_H

@@ -3,7 +3,7 @@
 // Turns a logits row into a token id. Seeded and deterministic: the same
 // params, logits and history always produce the same id on every platform.
 //
-// THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md.
+// THIS HEADER IS FROZEN. See "How it was built" in README.md.
 
 #ifndef MINILLM_SAMPLER_H
 #define MINILLM_SAMPLER_H

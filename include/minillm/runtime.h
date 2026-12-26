@@ -4,7 +4,7 @@
 // and a bump-allocated scratch arena. No work-stealing, no futures, no task
 // graph — parallel_for is the only parallel primitive the engine needs.
 //
-// THIS HEADER IS FROZEN. See docs/ARCHITECTURE.md.
+// THIS HEADER IS FROZEN. See "How it was built" in README.md.
 
 #ifndef MINILLM_RUNTIME_H
 #define MINILLM_RUNTIME_H
