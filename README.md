@@ -21,7 +21,7 @@ that is checked against PyTorch, and an optimized version that is checked
 against the reference. Nothing gets faster before it is right.
 
 ```
-include/minillm/   the interfaces — nine headers, no implementation
+include/minillm/   the interfaces — eleven headers, no implementation
 src/ops_ref/       naive scalar reference ops (the in-repo oracle)
 src/ops/           the optimized kernels
 src/mpi/           optional: MPI communicator and the minillm-mpi CLI
@@ -41,10 +41,8 @@ Target: SmolLM2-135M (30 layers, hidden 576, vocab 49152).
   checked against torch layer by layer (`tests/model/`).
 - **Logits within 4.6e-5 of torch** (max abs error, worst oracle prompt, f32
   weights; 4.7e-5 with bf16), measured in the `release` preset on arm64
-  (AppleClang 21), where `tests/model/` prints the error per prompt.
-  Prefixes of a 444-token text up to 256 tokens peak at 9.3e-5
-  (`tests/common/tolerances.h`). The tests hold the logits to
-  3e-4 + 1e-4 × |logit|.
+  (AppleClang 21), where `tests/model/` prints the error per prompt. The
+  tests hold the logits to 3e-4 + 1e-4 × |logit|.
 - **Weights in 538 → 269 → 143 MB of memory** for `f32` → `bf16` → `q8_0`.
   `bf16` is lossless for this checkpoint; `q8_0` costs a mean KL divergence
   from the fp32 engine of 7.71e-3 / 2.89e-3 / 1.86e-3 nats per position on
@@ -56,8 +54,10 @@ Target: SmolLM2-135M (30 layers, hidden 576, vocab 49152).
 
 Throughput (prefill/decode tok/s, per-op speedups over the reference, peak
 RSS) is measured by `minillm_bench`; see [Benchmarks](#benchmarks). No
-numbers are quoted here yet; CI writes each run's numbers to its job
-summary.
+results from it are quoted here (the `BENCH` line there only shows the
+format); CI writes each run's to its job summary. The tok/s under
+[Distributed (MPI)](#distributed-mpi) come from a separate study, at one
+thread per rank.
 
 ## Tech stack
 
@@ -106,7 +106,7 @@ Run one module's tests directly for a faster loop:
 
 ```sh
 ./build/asan/tests/test_matmul              # all cases
-./build/asan/tests/test_matmul -ts="*rope*" # a subset (doctest flags)
+./build/asan/tests/test_matmul -tc="*BF16*" # a subset, by test case name
 ctest --preset asan -R matmul               # via ctest
 ```
 
@@ -387,7 +387,8 @@ While they ran, three rules held, in priority order:
    source file any workflow would own, stubs included.
 
 The rules were for that first wave. Later PRs changed `include/` (the thread
-pool, the bf16 and Q8_0 weight formats, and a few contract fixes),
+pool, the bf16 and Q8_0 weight formats, tensor parallelism with its two new
+headers, and a few contract fixes),
 `src/ops_ref/` (`e5fc729`, argmax of a NaN) and the build files.
 
 ## Status

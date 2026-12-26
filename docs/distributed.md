@@ -611,8 +611,10 @@ The conclusion is the standard one, and the numbers say why:
   pipeline and data parallelism across nodes.
 
 Rank counts that are not powers of two pay two extra steps per
-allreduce, so for SmolLM2 they do worse than their neighbours: on the fast
-network 3 nodes give 2.4x, 6 give 3.3x and 9 give 3.5x.
+allreduce, so for SmolLM2 an extra node can make the step slower. On the
+fast network 5 nodes give 2.8x against 3.1x at 4, and 9 give 3.5x against
+4.1x at 8. On the slow one every such count is slower than the power of two
+below it: 3 nodes give 1.3x, 2 give 1.5x.
 
 What the model leaves out:
 
