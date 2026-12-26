@@ -228,6 +228,14 @@ TEST_CASE("plan: whole groups when the world divides them, MHA balanced by head 
     CHECK(r.q_heads.size() == 2);
     CHECK(r.kv_heads.size() == 1);
   }
+  // Where the world does not divide the groups, a rank can touch three or
+  // more of them, and must then hold the ones at both ends whole.
+  for (int world : {3, 7}) {
+    CAPTURE(world);
+    check_plan(gqa, plan_tensor_parallel(gqa, world), world);
+  }
+  const ModelConfig fifteen = layout(15, 5);
+  check_plan(fifteen, plan_tensor_parallel(fifteen, 2), 2);
   // Multi-head attention (group 1): 8 heads over 3 ranks as 3 + 3 + 2.
   const ModelConfig mha = layout(8, 8);
   const std::vector<RankShard> plan = plan_tensor_parallel(mha, 3);
