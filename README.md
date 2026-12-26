@@ -158,7 +158,7 @@ only where balance needs it.
 ```sh
 brew install open-mpi            # or: apt install libopenmpi-dev openmpi-bin
 cmake --preset mpi && cmake --build --preset mpi
-ctest --preset mpi -L mpi        # test_mpi under mpiexec at 1, 2 and 4 ranks
+ctest --preset mpi -L mpi        # test_mpi at 1, 2 and 4 ranks; minillm-mpi against minillm
 mpirun -np 4 build/mpi/src/minillm-mpi --model models/SmolLM2-135M --prompt "The capital of France is"
 ```
 
@@ -267,8 +267,9 @@ A third job, `mpi (ubuntu-24.04)`, installs Open MPI and runs
 preset with zero warnings and runs the tensor-parallel tests in release:
 `test_mpi` under `mpiexec` at 1, 2 and 4 ranks, and `test_parallel` with
 its full oracle workload, which the sanitizer builds cut to one prompt. It
-fails unless each rank count printed the tensor-parallel q8_0 KL gate's
-three results.
+also runs the `minillm-mpi` binary at 4 ranks, which must print the ids and
+the text `minillm` prints. It fails unless each rank count printed the
+tensor-parallel q8_0 KL gate's three results.
 
 CI caches `oracle/data/` + `models/` (key: `oracle/generate.py` +
 `oracle/requirements.txt`), the FetchContent sources in `.cache/fetchcontent/`

@@ -105,4 +105,15 @@ if(MINILLM_MPI)
                      ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_mpi> ${MPIEXEC_POSTFLAGS})
     set_tests_properties(mpi_np${np} PROPERTIES TIMEOUT 600 LABELS mpi PROCESSORS ${np})
   endforeach()
+
+  # The minillm-mpi binary itself, at 4 ranks, against minillm.
+  add_test(NAME mpi_cli
+           COMMAND "${CMAKE_COMMAND}"
+                   "-DLAUNCH=${MPIEXEC_EXECUTABLE};${MPIEXEC_NUMPROC_FLAG};4;${MINILLM_MPIEXEC_FLAGS};${MPIEXEC_PREFLAGS}"
+                   "-DPOSTFLAGS=${MPIEXEC_POSTFLAGS}"
+                   "-DMINILLM=$<TARGET_FILE:minillm_cli>"
+                   "-DMINILLM_MPI=$<TARGET_FILE:minillm_mpi_cli>"
+                   "-DMODEL=${MINILLM_MODELS_DIR}/SmolLM2-135M"
+                   -P "${CMAKE_CURRENT_SOURCE_DIR}/mpi/cli_matches_minillm.cmake")
+  set_tests_properties(mpi_cli PROPERTIES TIMEOUT 600 LABELS mpi PROCESSORS 4)
 endif()

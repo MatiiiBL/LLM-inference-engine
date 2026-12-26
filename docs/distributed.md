@@ -185,7 +185,7 @@ agreement. Those values are 7.71e-3, 2.89e-3 and 1.86e-3 nats
 per position on the oracle prompts, a prose corpus and a code corpus, with
 top-1 agreement of 97.7%, 97.2% and 98.6%. The `minillm-mpi` CLI at 4
 ranks prints the same continuation as the single-process `minillm` for the
-same prompt.
+same prompt (ctest `mpi_cli`, on two prompts).
 
 ## Performance study
 
@@ -686,7 +686,7 @@ What the model leaves out:
 ```sh
 brew install open-mpi                       # or: apt install libopenmpi-dev openmpi-bin
 cmake --preset mpi && cmake --build --preset mpi
-ctest --preset mpi -L mpi                   # mpi_np1, mpi_np2, mpi_np4
+ctest --preset mpi -L mpi                   # mpi_np1, mpi_np2, mpi_np4, mpi_cli
 
 mpirun -np 4 build/mpi/src/minillm-mpi --model models/SmolLM2-135M \
   --prompt "The capital of France is" --max-tokens 24

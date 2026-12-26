@@ -25,7 +25,8 @@
 #           test_parallel (ranks as threads) with the full oracle workload,
 #           which the sanitizer stages cut short; then fail unless the
 #           release-only tensor-parallel KL gate printed its 3 KL means in
-#           each of mpi_np1, mpi_np2, mpi_np4
+#           each of mpi_np1, mpi_np2, mpi_np4. Also mpi_cli: the minillm-mpi
+#           binary at 4 ranks must print what minillm prints
 #
 # Environment:
 #   MINILLM_ALLOW_ORACLE_SKIPS=1  report those skips instead of failing
@@ -294,8 +295,9 @@ check_mpi_kl_gate() {
 stage_mpi() {
   build_preset mpi
   # One ctest run, so that LastTest.log, which the audit and the gate check
-  # read, holds all of it.
-  test_preset mpi -R '^(parallel|mpi_np[0-9]+)$'
+  # read, holds all of it. mpi_cli is the minillm-mpi binary at 4 ranks,
+  # which must print what minillm prints.
+  test_preset mpi -R '^(parallel|mpi_np[0-9]+|mpi_cli)$'
   check_mpi_kl_gate
 }
 
