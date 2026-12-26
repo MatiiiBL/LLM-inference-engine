@@ -33,7 +33,8 @@ namespace tol {
 
 /// Elementwise, no reduction: add, silu_mul, embedding. The same arithmetic in
 /// the same order as torch, so only exp() differs, by a couple of ulps.
-/// Measured: abs 3.6e-7, rel 2.2e-7 (silu_mul [8, 1536]).
+/// Measured: abs 3.6e-7, rel 2.2e-7 (silu_mul [8, 1536]); ops::silu_mul
+/// against ref:: abs 9.5e-7, 22% of this bound.
 inline constexpr Tolerance kElementwise{1e-6, 1e-7};
 
 /// One reduction per row: rmsnorm, softmax. torch reduces pairwise, we reduce
@@ -49,10 +50,17 @@ inline constexpr Tolerance kReduction{1e-5, 1e-6};
 /// come out near zero, where the relative error is unbounded and meaningless.
 /// atol 2e-4 is ~5e-6 relative to the natural output magnitude, so this still
 /// catches a real kernel bug by a wide margin.
-/// Measured: abs 6.9e-5, rel 7.5e-3 (lm_head [1, 576] x [4096, 576]) — the
-/// large rel is an output element of magnitude ~7e-3. The golden lm_head case
-/// trims the vocabulary from 49152 to 4096 rows, so the true max over the full
-/// matrix is somewhat higher than measured; hence 3x headroom rather than 1.5x.
+/// Measured (release), as the worst element's share of this bound:
+///   ref::matmul against torch   13%, abs 6.9e-5 (lm_head [1, 576] x
+///                               [4096, 576])
+///   ops::matmul against torch   28%, abs 2.4e-4 (mlp_down, k = 1536)
+///   ops::matmul against ref::   43%, abs 2.6e-4 (down_proj at m = 128,
+///                               k = 1536; tests/matmul)
+/// The largest abs is 3.4e-4, against ref:: at m = 8 and k = 1536. That is
+/// over atol but 30% of the bound, since rtol adds to it there. rel
+/// reaches 3e-2 against torch and 0.2 against ref::, on elements near zero.
+/// The golden lm_head case trims the vocabulary from 49152 to 4096 rows, so
+/// the true max over the full matrix is somewhat higher than measured.
 inline constexpr Tolerance kMatmul{1e-4, 2e-4};
 
 /// attention: a softmax plus a convex combination of V rows, so outputs stay
@@ -78,13 +86,11 @@ inline constexpr Tolerance kRope{1e-5, 1e-6};
 /// weights, with room for inputs that already carry error. Real projection
 /// outputs reach ~16 in magnitude but most sit well below 1, so unlike
 /// kMatmul's N(0, 1) case rtol does real work here.
-/// Measured (layers 0 and 15, oracle/data/attention/): abs 2.9e-6, rel 2.0e-3
-/// for q/k/v/o_proj each fed its golden input, the large rel coming from
-/// elements near zero; abs 1.4e-5, rel 7.8e-3 for the whole block chained
-/// from hidden_in. Those are release numbers — debug and asan reproduce the
-/// single-stage projections bit for bit. At this bound the worst single
-/// stage uses 4% of the tolerance and the chained block 21%, which leaves
-/// ~5x for a reassociating matmul.
+/// Measured (release; layers 0 and 15, oracle/data/attention/): abs 1.2e-5,
+/// rel 3.9e-3 for q/k/v/o_proj each fed its golden input, the large rel
+/// coming from elements near zero; abs 1.7e-5, rel 8.7e-3 for the whole block
+/// chained from hidden_in. The worst single stage uses 10% of this bound and
+/// the chained block 28%.
 inline constexpr Tolerance kProjection{1e-4, 1e-5};
 
 /// Per-layer hidden states. 30 layers of residual accumulation; the error at
@@ -107,6 +113,8 @@ inline constexpr Tolerance kProjection{1e-4, 1e-5};
 /// prompt length: against torch on prefixes of one 444-token text (n = 32,
 /// 64, 128, 256) the worst element uses 12-13% at every n, and past row 0 the
 /// max abs error per position is 2e-4 to 1.5e-3, flat from position 8 to 255.
+/// (A one-off measurement: neither that text nor its torch run is in the
+/// repository, here or under kLogits.)
 inline constexpr Tolerance kHiddenState{1e-4, 6e-3};
 
 /// Final logits (the last row): hidden-state drift plus a [vocab, hidden]
@@ -117,7 +125,8 @@ inline constexpr Tolerance kHiddenState{1e-4, 6e-3};
 /// 1.8e-3 / 3.1e-2 for p0 / p1 / p2, at most 10% of this bound. The same
 /// 444-token text at n = 32-256 peaks at 9.3e-5 (22%, n = 128). Prefill then
 /// one decode step against a one-shot prefill of the same tokens — the m = 1
-/// and m = n matmul paths — differ by at most 5.5e-5 (17%).
+/// and m = n matmul paths — differ by at most 3.8e-5 (at most 10% of this
+/// bound) over the three prompts in f32, bf16 and q8_0.
 inline constexpr Tolerance kLogits{1e-4, 3e-4};
 
 /// Q8_0 weights need no tolerance of their own against

@@ -17,7 +17,8 @@ namespace minillm {
 
 /// Decoding parameters. The defaults are greedy decoding.
 struct SamplingParams {
-  /// <= 0 means greedy (argmax); the other knobs are then ignored.
+  /// <= 0 means greedy (argmax); top_k, top_p and seed are then ignored,
+  /// repetition_penalty is not.
   float temperature = 0.0f;
   /// Keep only the top_k highest-probability tokens. 0 disables.
   std::int64_t top_k = 0;
